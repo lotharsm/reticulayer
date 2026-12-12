@@ -11,6 +11,11 @@
 // (under Wine / Proton also reticulayer-wine.dll, see below).
 // Every version.dll function is forwarded to the system's version.dll.
 //
+// The same file also works renamed to msvfw32.dll, for when another mod already uses version.dll: Sims.exe imports
+// msvfw32.dll as well (not a KnownDLL either), so that name is also loaded from the game folder before the game's code
+// runs. The file exports the functions of both DLLs, each forwarded to its own system DLL. Installed under both names,
+// only the first copy loaded does anything; the other only forwards.
+//
 // It only does this inside <folder of this DLL>\Sims.exe, and not when DISABLE_RETICULAYER=1. It writes
 // what it did to <game>\reticulayer\version_proxy.log (overwritten each start).
 //
@@ -66,31 +71,50 @@ static bool WriteIfDifferent(const std::wstring& path, const void* data, size_t 
     return fclose(f) == 0 && ok;
 }
 
-// ---- Forwarding to the system version.dll ----
+// ---- Forwarding to the system version.dll and msvfw32.dll ----
+// This file exports both DLLs' functions, so it works installed as either name; each export goes to its own system DLL.
 static const char* const kNames[] = {
     "GetFileVersionInfoA",      "GetFileVersionInfoByHandle", "GetFileVersionInfoExA",   "GetFileVersionInfoExW",
     "GetFileVersionInfoSizeA",  "GetFileVersionInfoSizeExA",  "GetFileVersionInfoSizeExW", "GetFileVersionInfoSizeW",
     "GetFileVersionInfoW",      "VerFindFileA",               "VerFindFileW",            "VerInstallFileA",
     "VerInstallFileW",          "VerLanguageNameA",           "VerLanguageNameW",        "VerQueryValueA",
     "VerQueryValueW",
+    // msvfw32.dll from here on (kVersionCount)
+    "DrawDibBegin",             "DrawDibChangePalette",     "DrawDibClose",             "DrawDibDraw",
+    "DrawDibEnd",               "DrawDibGetBuffer",         "DrawDibGetPalette",        "DrawDibOpen",
+    "DrawDibProfileDisplay",    "DrawDibRealize",           "DrawDibSetPalette",        "DrawDibStart",
+    "DrawDibStop",              "DrawDibTime",              "GetOpenFileNamePreview",   "GetOpenFileNamePreviewA",
+    "GetOpenFileNamePreviewW",  "GetSaveFileNamePreviewA",  "GetSaveFileNamePreviewW",  "ICClose",
+    "ICCompress",               "ICCompressorChoose",       "ICCompressorFree",         "ICDecompress",
+    "ICDraw",                   "ICDrawBegin",              "ICGetDisplayFormat",       "ICGetInfo",
+    "ICImageCompress",          "ICImageDecompress",        "ICInfo",                   "ICInstall",
+    "ICLocate",                 "ICMThunk32",               "ICOpen",                   "ICOpenFunction",
+    "ICRemove",                 "ICSendMessage",            "ICSeqCompressFrame",       "ICSeqCompressFrameEnd",
+    "ICSeqCompressFrameStart",  "MCIWndCreate",             "MCIWndCreateA",            "MCIWndCreateW",
+    "MCIWndRegisterClass",      "StretchDIB",               "VideoForWindowsVersion",
 };
-static FARPROC g_fn[17];
+static const int kVersionCount = 17;
+static FARPROC g_fn[sizeof kNames / sizeof kNames[0]];
 
 // Called by the stubs below; returns the real function (cdecl: preserves ebx, esi, edi, ebp).
 extern "C" FARPROC __cdecl ProxyResolve(int i) {
     FARPROC f = g_fn[i];
     if (f) return f;
-    static HMODULE real = nullptr;
-    if (!real) {
+    static const wchar_t* const kDll[2] = {L"\\version.dll", L"\\msvfw32.dll"};
+    static HMODULE real[2] = {};
+    const int d = i < kVersionCount ? 0 : 1;
+    if (!real[d]) {
         wchar_t path[MAX_PATH];
         UINT n = GetSystemDirectoryW(path, MAX_PATH);  // System32; WOW64 redirects it to SysWOW64
         if (n && n < MAX_PATH - 16) {
-            wcscpy_s(path + n, MAX_PATH - n, L"\\version.dll");
-            real = LoadLibraryW(path);
+            wcscpy_s(path + n, MAX_PATH - n, kDll[d]);
+            real[d] = LoadLibraryW(path);  // by full path: a different module from this file, even under the same name
         }
     }
-    f = real ? GetProcAddress(real, kNames[i]) : nullptr;
-    if (!f) FatalAppExitA(0, "version.dll proxy (Reticulayer): the system version.dll could not be loaded");
+    f = real[d] ? GetProcAddress(real[d], kNames[i]) : nullptr;
+    if (!f)
+        FatalAppExitA(0, d ? "Reticulayer proxy: the system msvfw32.dll could not be loaded"
+                           : "Reticulayer proxy: the system version.dll could not be loaded");
     g_fn[i] = f;
     return f;
 }
@@ -120,6 +144,53 @@ STUB(13, VerLanguageNameA)
 STUB(14, VerLanguageNameW)
 STUB(15, VerQueryValueA)
 STUB(16, VerQueryValueW)
+STUB(17, DrawDibBegin)
+STUB(18, DrawDibChangePalette)
+STUB(19, DrawDibClose)
+STUB(20, DrawDibDraw)
+STUB(21, DrawDibEnd)
+STUB(22, DrawDibGetBuffer)
+STUB(23, DrawDibGetPalette)
+STUB(24, DrawDibOpen)
+STUB(25, DrawDibProfileDisplay)
+STUB(26, DrawDibRealize)
+STUB(27, DrawDibSetPalette)
+STUB(28, DrawDibStart)
+STUB(29, DrawDibStop)
+STUB(30, DrawDibTime)
+STUB(31, GetOpenFileNamePreview)
+STUB(32, GetOpenFileNamePreviewA)
+STUB(33, GetOpenFileNamePreviewW)
+STUB(34, GetSaveFileNamePreviewA)
+STUB(35, GetSaveFileNamePreviewW)
+STUB(36, ICClose)
+STUB(37, ICCompress)
+STUB(38, ICCompressorChoose)
+STUB(39, ICCompressorFree)
+STUB(40, ICDecompress)
+STUB(41, ICDraw)
+STUB(42, ICDrawBegin)
+STUB(43, ICGetDisplayFormat)
+STUB(44, ICGetInfo)
+STUB(45, ICImageCompress)
+STUB(46, ICImageDecompress)
+STUB(47, ICInfo)
+STUB(48, ICInstall)
+STUB(49, ICLocate)
+STUB(50, ICMThunk32)
+STUB(51, ICOpen)
+STUB(52, ICOpenFunction)
+STUB(53, ICRemove)
+STUB(54, ICSendMessage)
+STUB(55, ICSeqCompressFrame)
+STUB(56, ICSeqCompressFrameEnd)
+STUB(57, ICSeqCompressFrameStart)
+STUB(58, MCIWndCreate)
+STUB(59, MCIWndCreateA)
+STUB(60, MCIWndCreateW)
+STUB(61, MCIWndRegisterClass)
+STUB(62, StretchDIB)
+STUB(63, VideoForWindowsVersion)
 
 // ---- Wine / Proton ----
 static HANDLE g_dbgLog = INVALID_HANDLE_VALUE;
@@ -500,6 +571,13 @@ static void Activate(HMODULE self) {
     GetModuleFileNameW(nullptr, exe, MAX_PATH * 2);
     if (_wcsicmp(exe, (dir + L"\\Sims.exe").c_str()) != 0) return;  // another program in this folder
 
+    // once per process: the same file may be installed as version.dll and as msvfw32.dll at once; the first one loaded
+    // marks the process (by its id, as child processes inherit the variable) and the other only forwards
+    wchar_t pid[16];
+    swprintf_s(pid, L"%lu", GetCurrentProcessId());
+    if (GetEnv(L"RETICULAYER_PROXY") == pid) return;
+    SetEnvironmentVariableW(L"RETICULAYER_PROXY", pid);
+
     std::wstring layerDir = dir;  // reticulayer.dll, reticulayer.ini and the manifest sit next to Sims.exe
     std::wstring outDir = dir + L"\\reticulayer";
     CreateDirectoryW(outDir.c_str(), nullptr);
@@ -512,8 +590,8 @@ static void Activate(HMODULE self) {
     };
     SYSTEMTIME st;
     GetLocalTime(&st);
-    say(L"version.dll proxy (Reticulayer) %04d-%02d-%02d %02d:%02d:%02d in %ls", st.wYear, st.wMonth, st.wDay, st.wHour,
-        st.wMinute, st.wSecond, exe);
+    say(L"Reticulayer proxy %ls %04d-%02d-%02d %02d:%02d:%02d in %ls", buf + dir.size() + 1, st.wYear, st.wMonth,
+        st.wDay, st.wHour, st.wMinute, st.wSecond, exe);
 
     if (GetEnv(L"DISABLE_RETICULAYER") == L"1") {
         say(L"DISABLE_RETICULAYER=1: layer not enabled");
