@@ -1,0 +1,4 @@
+// reticulayer-wine.dll, only needed under Wine / Proton: no code, just the official Vulkan loader from vendor\vulkan-loader
+// (unchanged) and its licence. version.dll unpacks the loader to <game>\reticulayer\vulkan-1.dll (version_proxy.cpp).
+VULKAN_LOADER RCDATA "vendor/vulkan-loader/vulkan-1.dll"
+LICENSE RCDATA "vendor/vulkan-loader/LICENSE.txt"

@@ -7,7 +7,8 @@
 //   VK_INSTANCE_LAYERS = ...;VK_LAYER_reticulayer  (enables it like an application-requested layer)
 // The Vulkan loader only finds layers through manifest files, so the manifest is part of this DLL: each start
 // writes it to <game>\VkLayer_reticulayer.json (only when its content differs), pointing at .\reticulayer.dll,
-// i.e. <game>\reticulayer.dll. Nothing to install besides the two DLLs and reticulayer.ini, all next to Sims.exe.
+// i.e. <game>\reticulayer.dll. Nothing to install besides the two DLLs and reticulayer.ini, all next to Sims.exe
+// (under Wine / Proton also reticulayer-wine.dll, see below).
 // Every version.dll function is forwarded to the system's version.dll.
 //
 // It only does this inside <folder of this DLL>\Sims.exe, and not when DISABLE_RETICULAYER=1. It writes
@@ -18,8 +19,9 @@
 // loader ignores VK_ADD_LAYER_PATH and finds layers only through HKLM. There the proxy also
 //   - writes HKLM\SOFTWARE\Khronos\Vulkan\ExplicitLayers: <manifest path> = 0 (REG_DWORD; the 32-bit view, in the
 //     game's own Wine prefix; only when it is not already there),
-//   - loads the official loader from <game>\reticulayer-wine\vulkan-1.dll by its full path, so that the game's later
-//     LoadLibrary("vulkan-1.dll") gets that module instead of Wine's,
+//   - unpacks the official loader from <game>\reticulayer-wine.dll to <game>\reticulayer\vulkan-1.dll (only when that
+//     file differs) and loads it by its full path, so that the game's later LoadLibrary("vulkan-1.dll") gets that
+//     module instead of Wine's,
 //   - logs the registered Vulkan drivers, sets VK_LOADER_DEBUG=error,warn,layer and copies the loader's messages
 //     (OutputDebugString) to <game>\reticulayer\vulkan_loader.log (overwritten each start, at most 1 MiB).
 //
@@ -49,19 +51,18 @@ static const char kManifest[] =
     "    }\n"
     "}\n";
 
-// Writes kManifest to path unless the file already holds exactly that. Returns false if it could not.
-static bool WriteManifest(const std::wstring& path) {
-    const size_t len = sizeof kManifest - 1;
+// Writes data to path unless the file already holds exactly that. Returns false if it could not.
+static bool WriteIfDifferent(const std::wstring& path, const void* data, size_t len) {
     FILE* f = nullptr;
     if (_wfopen_s(&f, path.c_str(), L"rb") == 0 && f) {
-        char buf[sizeof kManifest + 1];
-        size_t got = fread(buf, 1, sizeof buf, f);
+        std::string buf(len + 1, '\0');
+        size_t got = fread(&buf[0], 1, buf.size(), f);
         fclose(f);
-        if (got == len && memcmp(buf, kManifest, len) == 0) return true;
+        if (got == len && memcmp(buf.data(), data, len) == 0) return true;
     }
     f = nullptr;
     if (_wfopen_s(&f, path.c_str(), L"wb") != 0 || !f) return false;
-    bool ok = fwrite(kManifest, 1, len, f) == len;
+    bool ok = fwrite(data, 1, len, f) == len;
     return fclose(f) == 0 && ok;
 }
 
@@ -141,6 +142,34 @@ static LONG CALLBACK DebugStringToLog(EXCEPTION_POINTERS* e) {
     return EXCEPTION_CONTINUE_EXECUTION;
 }
 
+// The bundled loader: <game>\reticulayer-wine.dll carries it as resource VULKAN_LOADER (proxy\reticulayer-wine.rc, no
+// code). It is written to <outDir>\vulkan-1.dll unless that file already holds exactly those bytes; the file must keep
+// the name vulkan-1.dll, as the game's LoadLibrary("vulkan-1.dll") matches loaded modules by name. Returns its path, or
+// an empty string when there is no loader to load.
+template <class Say>
+static std::wstring UnpackLoader(const std::wstring& dir, const std::wstring& outDir, Say say) {
+    const std::wstring pack = dir + L"\\reticulayer-wine.dll", loader = outDir + L"\\vulkan-1.dll";
+    HMODULE h = LoadLibraryExW(pack.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+    if (!h) {
+        say(L"%ls could not be opened (error %lu): the game gets Wine's own vulkan-1.dll, which loads no layers",
+            pack.c_str(), GetLastError());
+        return L"";
+    }
+    HRSRC r = FindResourceW(h, L"VULKAN_LOADER", RT_RCDATA);
+    HGLOBAL g = r ? LoadResource(h, r) : nullptr;
+    const void* data = g ? LockResource(g) : nullptr;
+    const DWORD size = r ? SizeofResource(h, r) : 0;
+    std::wstring ok;
+    if (!data || !size)
+        say(L"%ls holds no VULKAN_LOADER resource", pack.c_str());
+    else if (!WriteIfDifferent(loader, data, size))
+        say(L"%ls could NOT be written from %ls", loader.c_str(), pack.c_str());
+    else
+        ok = loader;
+    FreeLibrary(h);
+    return ok;
+}
+
 // Under Wine: registry entry for the manifest, the registered drivers, loader messages, the bundled loader.
 template <class Say>
 static void WineSetup(const std::wstring& dir, const std::wstring& outDir, const std::wstring& manifest, Say say) {
@@ -186,10 +215,8 @@ static void WineSetup(const std::wstring& dir, const std::wstring& outDir, const
     if (!drivers) say(L"driver: none registered under HKLM\\SOFTWARE\\Khronos\\Vulkan\\Drivers (the official loader would find no GPU)");
 
     // the official loader, loaded by its full path before the game asks for vulkan-1.dll
-    const std::wstring loader = dir + L"\\reticulayer-wine\\vulkan-1.dll";
-    if (GetFileAttributesW(loader.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        say(L"%ls not found: the game gets Wine's own vulkan-1.dll, which loads no layers", loader.c_str());
-    } else {
+    const std::wstring loader = UnpackLoader(dir, outDir, say);
+    if (!loader.empty()) {
         HMODULE m = LoadLibraryW(loader.c_str());
         const DWORD err = m ? 0 : GetLastError();
         wchar_t got[MAX_PATH * 2] = L"(none)";
@@ -492,7 +519,7 @@ static void Activate(HMODULE self) {
         say(L"DISABLE_RETICULAYER=1: layer not enabled");
     } else if (GetFileAttributesW((layerDir + L"\\" LAYER_DLL).c_str()) == INVALID_FILE_ATTRIBUTES) {
         say(L"%ls not found: layer not enabled", (layerDir + L"\\" LAYER_DLL).c_str());
-    } else if (!WriteManifest(layerDir + L"\\" LAYER_JSON)) {
+    } else if (!WriteIfDifferent(layerDir + L"\\" LAYER_JSON, kManifest, sizeof kManifest - 1)) {
         say(L"%ls could not be written: layer not enabled", (layerDir + L"\\" LAYER_JSON).c_str());
     } else {
         say(L"manifest %ls", (layerDir + L"\\" LAYER_JSON).c_str());

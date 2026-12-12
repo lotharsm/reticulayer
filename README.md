@@ -132,14 +132,17 @@ copy into the game folder, next to `Sims.exe`:
 
 - `version.dll` and `reticulayer.dll` from `out\`
 - `reticulayer.ini` (optional, only needed to turn features off)
-- on Linux with Proton / Wine also the `reticulayer-wine\` folder
+- on Linux with Proton / Wine also `reticulayer-wine.dll` from `out\`
+
+On Linux, also set the game's launch options in Steam (Properties > General) to
+`WINEDLLOVERRIDES="version=n,b" %command%`, so that Wine uses Reticulayer's `version.dll` instead of its own.
 
 Start the game as usual. Reticulayer switches itself on for The Sims only and leaves every other program alone.
 
 ## Uninstalling
-Delete `version.dll`, `reticulayer.dll`, `reticulayer.ini`, `VkLayer_reticulayer.json` and the `reticulayer\` and
-`reticulayer-wine\` folders from the game folder. With Proton / Wine, also delete the value named after the manifest's
-path under `HKLM\SOFTWARE\Khronos\Vulkan\ExplicitLayers` in the game's prefix.
+Delete `version.dll`, `reticulayer.dll`, `reticulayer.ini`, `reticulayer-wine.dll`, `VkLayer_reticulayer.json` and the
+`reticulayer\` folder from the game folder. With Proton / Wine, also remove the launch option and delete the value named
+after the manifest's path under `HKLM\SOFTWARE\Khronos\Vulkan\ExplicitLayers` in the game's prefix.
 
 ## Building from source
 You need Visual Studio with the C++ x86 build tools.

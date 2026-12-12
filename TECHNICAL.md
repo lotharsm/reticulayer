@@ -302,8 +302,15 @@ The layer writes into `reticulayer\` next to `Sims.exe`:
 | `reticulayer_summary.txt` | a table of the draws by shader, sampler and texture size, with counts per feature. Rewritten every 600 frames and at exit. |
 | `version_proxy.log` | what the proxy did. Rewritten at each start. |
 | `vulkan_loader.log` | Wine / Proton only: the Vulkan loader's messages. Rewritten at each start, at most 1 MiB. |
+| `vulkan-1.dll` | Wine / Proton only: the official Vulkan loader, unpacked from `reticulayer-wine.dll`. Rewritten only when it differs. |
 
 ## Wine / Proton
+
+Wine prefers its own built-in `version.dll`, so the proxy only loads with `WINEDLLOVERRIDES="version=n,b"` (the
+game's Steam launch options: `WINEDLLOVERRIDES="version=n,b" %command%`). No other DLL can stand in for it: of the
+game's imports, all but `steam_api.dll` are Windows DLLs Wine builds in, and `steam_api.dll` is the game's own file.
+The one DLL the game looks for and does not ship, `ijl15.dll` (it tries `ijl15`, `ijl11`, then its own `ijl10`, the
+Intel JPEG Library), is loaded only about 6 s after start, after `vulkan-1.dll` (measured 2026-12-12): too late.
 
 Two things stop the normal path under Wine. Wine's own `vulkan-1.dll` loads no Windows layers, and the game runs
 elevated, so the official loader ignores `VK_ADD_LAYER_PATH` and finds layers only in the registry. When `ntdll`
@@ -311,13 +318,14 @@ exports `wine_get_version`, the proxy therefore also:
 
 - writes `HKLM\SOFTWARE\Khronos\Vulkan\ExplicitLayers`, value `<path of VkLayer_reticulayer.json>` = 0 (`REG_DWORD`,
   32-bit view, in the game's prefix), unless it is already there;
-- loads the official 32-bit loader from `reticulayer-wine\vulkan-1.dll` by its full path, so that the game's later
-  load of `vulkan-1.dll` gets that module instead of Wine's;
+- unpacks the official 32-bit loader from `reticulayer-wine.dll` to `reticulayer\vulkan-1.dll` (only when that file
+  differs) and loads it by its full path, so that the game's later load of `vulkan-1.dll` gets that module instead of
+  Wine's (modules are matched by name, so the file must be called `vulkan-1.dll`);
 - logs the Vulkan drivers registered in the prefix, sets `VK_LOADER_DEBUG=error,warn,layer` and copies the loader's
   messages to `reticulayer\vulkan_loader.log`.
 
-`reticulayer-wine\vulkan-1.dll` in this repository is the Khronos Vulkan loader 1.3.250.0 for 32-bit Windows,
-unchanged, with its licence next to it.
+`reticulayer-wine.dll` has no code: it carries `vendor\vulkan-loader\vulkan-1.dll`, the Khronos Vulkan loader 1.3.250.0
+for 32-bit Windows, unchanged (so its signature still holds), and its licence as resources (`proxy\reticulayer-wine.rc`).
 
 ## Build and test
 
@@ -328,11 +336,12 @@ unchanged, with its licence next to it.
 - `reticulayer.dll` from `reticulayer.cpp`, with `reticulayer.def` (exports) and `reticulayer.rc` (the font);
 - `version.dll` from `proxy\version_proxy.cpp` and `proxy\version.def`;
 - `ovtest.exe` from `ovtest.cpp`;
-- `trtest.exe` from `trtest.cpp`.
+- `trtest.exe` from `trtest.cpp`;
+- `reticulayer-wine.dll` from `proxy\reticulayer-wine.rc` (only needed under Wine / Proton).
 
-The two DLLs are the files to install. They use `/O2 /MT` with the C runtime from Windows' `ucrtbase.dll`, so nothing
-has to be installed with them. Set `VCVARS` to the path of `vcvars32.bat` when Visual Studio is not at the default path
-in the script.
+The two DLLs are the files to install, plus `reticulayer-wine.dll` under Wine / Proton. The DLLs use `/O2 /MT` with the C
+runtime from Windows' `ucrtbase.dll`, so nothing has to be installed with them. Set `VCVARS` to the path of
+`vcvars32.bat` when Visual Studio is not at the default path in the script.
 
 The layer is one translation unit: `reticulayer.cpp` holds the Vulkan hooks and includes the rest.
 

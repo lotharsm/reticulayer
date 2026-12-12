@@ -33,10 +33,11 @@ Apache License 2.0 (SPDX-License-Identifier: Apache-2.0; the text is in `include
 
 ## Vulkan loader
 
-`reticulayer-wine/vulkan-1.dll` is the Khronos Vulkan loader for 32-bit Windows (Vulkan-Loader, "Vulkan Runtime"
+`vendor/vulkan-loader/vulkan-1.dll` is the Khronos Vulkan loader for 32-bit Windows (Vulkan-Loader, "Vulkan Runtime"
 1.3.250.0, Copyright (C) 2015-2023, https://github.com/KhronosGroup/Vulkan-Loader), unchanged: the signed build the GPU
 driver installs into `C:\Windows\SysWOW64`. Licensed under the Apache License 2.0 (the text is in
-`reticulayer-wine/LICENSE.txt`). Only used under Wine / Proton.
+`vendor/vulkan-loader/LICENSE.txt`). The build carries both inside `reticulayer-wine.dll`. Only used under Wine /
+Proton.
 
 ## Comic Sans MS
 
