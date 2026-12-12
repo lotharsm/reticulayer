@@ -9,9 +9,9 @@ written: each feature's field in `struct Rule` in `spvpatch.h` carries its full 
 The game is a 32-bit Vulkan program. Reticulayer is a Vulkan layer (`reticulayer.dll`, layer name
 `VK_LAYER_reticulayer`) that the Vulkan loader places between the game and the driver.
 
-`Sims.exe` imports `version.dll`, which Windows looks for in the game folder first. The proxy
-(`proxy\version_proxy.cpp`) is that `version.dll`. It forwards every `version.dll` function to the system's copy, and
-when it is loaded:
+`Sims.exe` imports `msvfw32.dll` (video codec functions), which is not a KnownDLL, so Windows looks for it in the game
+folder first. The proxy (`proxy\version_proxy.cpp`) is that `msvfw32.dll`. It forwards every function to the system's
+copy, and when it is loaded:
 
 1. In any process other than the `Sims.exe` in its own folder, it does nothing more. If another copy of the proxy has
    already done the steps below in this process, neither does this one (see the fallback name below).
@@ -23,12 +23,13 @@ when it is loaded:
    process only. Under Wine it also does the steps in [Wine / Proton](#wine--proton).
 5. It applies `res_1080_15x` (see [1920x1080 at 1.5x](#1920x1080-at-15x)), with or without the layer.
 
-**Fallback name `msvfw32.dll`.** For when another mod already uses `version.dll`, the same file also works renamed to
-`msvfw32.dll`. `Sims.exe` imports that DLL too (video codec functions), it is not a KnownDLL, so Windows also loads it
-from the game folder before the game's code runs. The proxy exports the functions of both DLLs (`proxy\version.def`),
-each forwarded to its own system DLL, whatever name it is installed under. With both names installed, the first copy
-loaded marks the process (`RETICULAYER_PROXY` = the process id) and the other one only forwards. The other imports
-were checked as candidates too (2026-12-12): the rest are KnownDLLs (`kernel32`, `user32`, `gdi32`, `shell32`, `ole32`,
+**Fallback name `version.dll`.** For when another mod already uses `msvfw32.dll`, the same file also works renamed to
+`version.dll` (until 2026-12-12 the default name). `Sims.exe` imports that DLL too, it is not a KnownDLL either. The
+proxy exports the functions of both DLLs (`proxy\version.def`), each forwarded to its own system DLL, whatever name it
+is installed under. With both names installed, the first copy loaded marks the process (`RETICULAYER_PROXY` = the
+process id) and the other one only forwards. `msvfw32.dll` is the default because other mods rarely use it, while
+`version.dll` is a common proxy name. The other imports were checked as candidates too (2026-12-12): the rest are
+KnownDLLs (`kernel32`, `user32`, `gdi32`, `shell32`, `ole32`,
 `oleaut32`, `advapi32`, `imm32`), the game's own `steam_api.dll`, or widely used by other mods with many more exports
 (`winmm.dll` 192, `wininet.dll` 327, `dwmapi.dll` with 74 exports by ordinal only). The game does not load `ddraw.dll`.
 
@@ -234,7 +235,7 @@ streaming at another size), and the 1-pixel RGB stripes assume an RGB-stripe pan
 ### 1920x1080 at 1.5x
 
 Key `res_1080_15x`, applied by the proxy. The game's UI scale is a whole number, the screen height divided by 600 and rounded down, so 1920x1080 draws the UI at
-1x. With `res_1080_15x`, `version.dll` makes the game read the 1920x1080 mode as 1280x720: the game then lays out
+1x. With `res_1080_15x`, the proxy makes the game read the 1920x1080 mode as 1280x720: the game then lays out
 for 1280x720 and draws at 2x, and the result is shown at 1.5x on the 1080-line screen. The settings list still shows
 and saves 1920x1080.
 
@@ -316,8 +317,8 @@ The layer writes into `reticulayer\` next to `Sims.exe`:
 
 ## Wine / Proton
 
-Wine prefers its own built-in `version.dll`, so the proxy only loads with `WINEDLLOVERRIDES="version=n,b"` (the
-game's Steam launch options: `WINEDLLOVERRIDES="version=n,b" %command%`; for the fallback name `msvfw32=n,b`). No
+Wine prefers its own built-in `msvfw32.dll`, so the proxy only loads with `WINEDLLOVERRIDES="msvfw32=n,b"` (the
+game's Steam launch options: `WINEDLLOVERRIDES="msvfw32=n,b" %command%`; for the fallback name `version=n,b`). No
 other DLL can do without the override: of the game's imports, all but `steam_api.dll` are Windows DLLs Wine builds in,
 and `steam_api.dll` is the game's own file.
 The one DLL the game looks for and does not ship, `ijl15.dll` (it tries `ijl15`, `ijl11`, then its own `ijl10`, the
@@ -345,14 +346,15 @@ for 32-bit Windows, unchanged (so its signature still holds), and its licence as
 `build.bat` compiles everything with MSVC for x86 into `out\`:
 
 - `reticulayer.dll` from `reticulayer.cpp`, with `reticulayer.def` (exports) and `reticulayer.rc` (the font);
-- `version.dll` from `proxy\version_proxy.cpp` and `proxy\version.def` (also works renamed to `msvfw32.dll`);
+- `msvfw32.dll` from `proxy\version_proxy.cpp` and `proxy\version.def` (also works renamed to `version.dll`);
 - `ovtest.exe` from `ovtest.cpp`;
 - `trtest.exe` from `trtest.cpp`;
 - `reticulayer-wine.dll` from `proxy\reticulayer-wine.rc` (only needed under Wine / Proton).
 
 The two DLLs are the files to install, plus `reticulayer-wine.dll` under Wine / Proton. The DLLs use `/O2 /MT` with the C
-runtime from Windows' `ucrtbase.dll`, so nothing has to be installed with them. Set `VCVARS` to the path of
-`vcvars32.bat` when Visual Studio is not at the default path in the script.
+runtime from Windows' `ucrtbase.dll`, so nothing has to be installed with them. The script finds the newest Visual Studio
+with the C++ x86 tools through `vswhere.exe` and calls its `vcvars32.bat`; run from an x86 developer command prompt, it
+uses that one.
 
 The layer is one translation unit: `reticulayer.cpp` holds the Vulkan hooks and includes the rest.
 

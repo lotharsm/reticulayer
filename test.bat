@@ -3,6 +3,7 @@ rem Runs ovtest.exe against a copy of out\reticulayer.dll in out\test-layer (nev
 setlocal
 cd /d "%~dp0"
 rem the game's shaders are not in the repository: extracted once from Sims.exe (SIMS_EXE, else the one a folder up)
+if not exist out\ovtest.exe (echo Run build.bat first& exit /b 1)
 if not defined SIMS_EXE set SIMS_EXE=..\Sims.exe
 if not exist test\shader_15.spv out\ovtest.exe extract "%SIMS_EXE%" test || (echo The tests need the game's shaders: set SIMS_EXE to the Sims.exe of The Sims Legacy Collection& exit /b 1)
 set M=%~dp0out\test-layer

@@ -130,30 +130,30 @@ neighbourhoods, families, lots and options) somewhere safe. To go back, close th
 This repository contains the source code; build it first (see [Building from source](#building-from-source)). Then
 copy into the game folder, next to `Sims.exe`:
 
-- `version.dll` and `reticulayer.dll` from `out\`
+- `msvfw32.dll` and `reticulayer.dll` from `out\`
 - `reticulayer.ini` (optional, only needed to turn features off)
 - on Linux with Proton / Wine also `reticulayer-wine.dll` from `out\`
 
 On Linux, also set the game's launch options in Steam (Properties > General) to
-`WINEDLLOVERRIDES="version=n,b" %command%`, so that Wine uses Reticulayer's `version.dll` instead of its own.
+`WINEDLLOVERRIDES="msvfw32=n,b" %command%`, so that Wine uses Reticulayer's `msvfw32.dll` instead of its own.
 
-If another mod already puts a `version.dll` in the game folder, keep that one and copy Reticulayer's `version.dll` as
-`msvfw32.dll` instead (on Linux, use `WINEDLLOVERRIDES="msvfw32=n,b" %command%` then). Both mods then load.
+If another mod already puts an `msvfw32.dll` in the game folder, keep that one and copy Reticulayer's `msvfw32.dll` as
+`version.dll` instead (on Linux, use `WINEDLLOVERRIDES="version=n,b" %command%` then). Both mods then load.
 
 Start the game as usual. Reticulayer switches itself on for The Sims only and leaves every other program alone.
 
 ## Uninstalling
-Delete `version.dll` (or `msvfw32.dll`), `reticulayer.dll`, `reticulayer.ini`, `reticulayer-wine.dll`,
-`VkLayer_reticulayer.json` and the `reticulayer\` folder from the game folder. With Proton / Wine, also remove the launch option and delete the value named
-after the manifest's path under `HKLM\SOFTWARE\Khronos\Vulkan\ExplicitLayers` in the game's prefix.
+Delete `msvfw32.dll` (or `version.dll`), `reticulayer.dll`, `reticulayer.ini`, `reticulayer-wine.dll`,
+`VkLayer_reticulayer.json` and the `reticulayer\` folder from the game folder. With Proton / Wine, also remove the
+launch option and delete the value named after the manifest's path under `HKLM\SOFTWARE\Khronos\Vulkan\ExplicitLayers`
+in the game's prefix.
 
 ## Building from source
-You need Visual Studio with the C++ x86 build tools.
+You need Visual Studio 2017 or newer (any edition, or the Build Tools) with the C++ x86 build tools. `build.bat` finds it
+by itself.
 
-- `build.bat` builds `reticulayer.dll` and `version.dll` into `out\`.
+- `build.bat` builds `reticulayer.dll`, `msvfw32.dll` and `reticulayer-wine.dll` into `out\`.
 - `test.bat` runs the test suite on your graphics card, using the shaders it extracts from your own `Sims.exe`.
-
-If Visual Studio is not installed at the default path, set `VCVARS` to its `vcvars32.bat` first.
 [TECHNICAL.md](TECHNICAL.md) explains how everything works, every setting, and the build and tests in detail.
 
 ## Licence

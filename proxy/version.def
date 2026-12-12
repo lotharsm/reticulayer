@@ -1,4 +1,4 @@
-LIBRARY version
+LIBRARY msvfw32
 EXPORTS
     GetFileVersionInfoA=Proxy_GetFileVersionInfoA @1
     GetFileVersionInfoByHandle=Proxy_GetFileVersionInfoByHandle @2

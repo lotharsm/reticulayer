@@ -1,20 +1,17 @@
-// version.dll proxy: switches the Reticulayer Vulkan layer on in the stock game.
+// The Reticulayer proxy (built as msvfw32.dll): switches the Reticulayer Vulkan layer on in the stock game.
 //
-// Sims.exe imports VERSION.dll, which is not a KnownDLL, so Windows loads this copy from the game folder
-// before the game's own code runs (and long before the game loads vulkan-1.dll). DllMain then sets the Vulkan
-// loader's environment variables for this process:
+// Sims.exe imports MSVFW32.dll and VERSION.dll, neither a KnownDLL, so Windows loads a copy of either from the game
+// folder before the game's own code runs (and long before the game loads vulkan-1.dll). This file works under both
+// names: msvfw32.dll is the default, version.dll the fallback for when another mod already uses msvfw32.dll (and the
+// other way round). DllMain then sets the Vulkan loader's environment variables for this process:
 //   VK_ADD_LAYER_PATH  = <game>;...                 (where it writes the layer manifest, see below)
 //   VK_INSTANCE_LAYERS = ...;VK_LAYER_reticulayer  (enables it like an application-requested layer)
 // The Vulkan loader only finds layers through manifest files, so the manifest is part of this DLL: each start
 // writes it to <game>\VkLayer_reticulayer.json (only when its content differs), pointing at .\reticulayer.dll,
 // i.e. <game>\reticulayer.dll. Nothing to install besides the two DLLs and reticulayer.ini, all next to Sims.exe
 // (under Wine / Proton also reticulayer-wine.dll, see below).
-// Every version.dll function is forwarded to the system's version.dll.
-//
-// The same file also works renamed to msvfw32.dll, for when another mod already uses version.dll: Sims.exe imports
-// msvfw32.dll as well (not a KnownDLL either), so that name is also loaded from the game folder before the game's code
-// runs. The file exports the functions of both DLLs, each forwarded to its own system DLL. Installed under both names,
-// only the first copy loaded does anything; the other only forwards.
+// The file exports the functions of both DLLs, each forwarded to its own system DLL, whatever name it has. Installed
+// under both names, only the first copy loaded does anything; the other only forwards.
 //
 // It only does this inside <folder of this DLL>\Sims.exe, and not when DISABLE_RETICULAYER=1. It writes
 // what it did to <game>\reticulayer\version_proxy.log (overwritten each start).
@@ -51,7 +48,7 @@ static const char kManifest[] =
     "        \"library_path\": \".\\\\reticulayer.dll\",\n"
     "        \"api_version\": \"1.3.231\",\n"
     "        \"implementation_version\": \"3\",\n"
-    "        \"description\": \"Reticulayer: filter override for The Sims Legacy Collection (reticulayer.ini); written by version.dll\",\n"
+    "        \"description\": \"Reticulayer: filter override for The Sims Legacy Collection (reticulayer.ini); written by the Reticulayer proxy\",\n"
     "        \"disable_environment\": { \"DISABLE_RETICULAYER\": \"1\" }\n"
     "    }\n"
     "}\n";
