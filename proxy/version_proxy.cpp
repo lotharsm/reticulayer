@@ -443,10 +443,12 @@ extern "C" __declspec(naked) DWORD __stdcall CallFromGame(FARPROC fn, const BYTE
     }
 }
 
-// The Sims: Seasons' mod loader (a winmm.dll in the game folder) checks a hash of the game's code at the game's first
-// winmm call (by its return address in the game's code); a code patch made before that check makes it refuse to load
-// any mod. So before patching, the game "calls" winmm's timeGetTime once, through its own import table and returning
-// through its own code: the loader checks the code unpatched. Harmless without such a loader, or when it has checked.
+// SimsModLoader (github.com/SimReMods/SimsModLoader, a winmm.dll in the game folder that loads every mod in mods\, e.g.
+// those of The Sims: Seasons, Visit Lots or Eyedropper) checks a hash of the game's code at the game's first winmm call
+// (by its return address in the game's code); a code patch made before that check makes it refuse to load any mod, and
+// it never checks again. So before patching, the game "calls" winmm's timeGetTime once, through its own import table
+// and returning through its own code: the loader checks the code unpatched. Harmless without the loader, or when it has
+// checked.
 static void R1080LetModLoaderCheck() {
     DWORD* slot = ImportSlot("winmm.dll", "timeGetTime");
     BYTE* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));

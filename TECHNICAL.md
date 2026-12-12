@@ -245,11 +245,19 @@ import table and patches at the first call of either. There it redirects the two
 its own stubs, only if their bytes are exactly the expected ones. A `Sims.exe` without the wrapper is left alone.
 `version_proxy.log` says whether the patch was applied, and at exit how often the game read the swapped size.
 
-The mod loader of The Sims: Seasons (a `winmm.dll` in the game folder) hashes the game's code at the game's first
-`winmm` call, found by its return address in the game's code, and loads no mod if the code was changed. So just before
-patching, the proxy calls the game's imported `timeGetTime` once, returning through a `ret` byte in the game's code:
-the loader checks the code unpatched, then the patch goes in. Without such a loader, or once it has checked, the call
-does nothing more. Checked in the game (2026-12-12): the hash matches, all Seasons mods load, the patch is applied.
+## SimsModLoader (other mods)
+
+[SimsModLoader](https://github.com/SimReMods/SimsModLoader) is a mod loader for The Sims 1: a `winmm.dll` in the game
+folder that loads every DLL in `mods\` exporting `SimsMod_Init`. Mods such as Visit Lots, 4 Stories, Eyedropper and The
+Sims: Seasons (which ships the loader) are built on it. Reticulayer runs next to it, and its mods load too.
+
+The loader hashes the game's code at the game's first `winmm` call, found by its return address in the game's code. If
+the code was changed, it loads no mod, shows a message and never checks again in that run. `res_1080_15x` changes the
+game's code, so just before patching, the proxy calls the game's imported `timeGetTime` once, returning through a `ret`
+byte in the game's code: the loader checks the code unpatched, then the patch goes in. Without the loader, or once it
+has checked, the call does nothing more. Checked in the game (2026-12-12, loader 1.4.7 with the mods of The Sims:
+Seasons): the hash matches, every mod loads, the patch is applied. The proxy and SimsModLoader use different DLL names
+(`msvfw32.dll` or `version.dll`, and `winmm.dll`), so both can be installed.
 
 ## Settings
 
