@@ -427,8 +427,41 @@ static EnumDisplayDevicesAFn g_r1080DevNext = nullptr;
 static EnumDisplaySettingsAFn g_r1080SetNext = nullptr;
 static volatile LONG g_r1080Waiting = 0;  // 1: the patch waits for the first hooked call
 
+static DWORD* ImportSlot(const char* dll, const char* name);
+
+// Calls fn (no arguments) so that it returns through "ret", a 0xC3 byte in Sims.exe's code, then back here: to fn the
+// call comes from the game's own code.
+extern "C" __declspec(naked) DWORD __stdcall CallFromGame(FARPROC fn, const BYTE* ret) {
+    __asm {
+        mov eax, [esp + 4]
+        mov edx, [esp + 8]
+        call setup  // pushes the address of the next instruction, where the game's ret returns to
+        ret 8
+    setup:
+        push edx  // fn returns to the game's ret
+        jmp eax
+    }
+}
+
+// The Sims: Seasons' mod loader (a winmm.dll in the game folder) checks a hash of the game's code at the game's first
+// winmm call (by its return address in the game's code); a code patch made before that check makes it refuse to load
+// any mod. So before patching, the game "calls" winmm's timeGetTime once, through its own import table and returning
+// through its own code: the loader checks the code unpatched. Harmless without such a loader, or when it has checked.
+static void R1080LetModLoaderCheck() {
+    DWORD* slot = ImportSlot("winmm.dll", "timeGetTime");
+    BYTE* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
+    const BYTE* ret = nullptr;
+    for (WORD i = 0; i < nt->FileHeader.NumberOfSections && !ret; ++i)
+        if (!strncmp(reinterpret_cast<const char*>(sec[i].Name), ".text", 8))
+            ret = static_cast<const BYTE*>(memchr(base + sec[i].VirtualAddress, 0xC3, sec[i].Misc.VirtualSize));
+    if (slot && ret) CallFromGame(reinterpret_cast<FARPROC>((UINT_PTR)*slot), ret);
+}
+
 static void R1080Late(const char* via) {
     if (!InterlockedExchange(&g_r1080Waiting, 0)) return;  // once, at the first hooked call
+    R1080LetModLoaderCheck();
     bool notRestored = false;
     const char* why = R1080Apply(&notRestored);
     if (notRestored) ProxyLogLater(kR1080NotRestored);
@@ -446,16 +479,17 @@ static BOOL WINAPI R1080EnumDisplaySettingsA(LPCSTR device, DWORD mode, DEVMODEA
     return g_r1080SetNext(device, mode, dm);
 }
 
-// Sims.exe's import table slot of user32!"name" (by name where the table has names, else by the address the loader
+// Sims.exe's import table slot of dll!"name" (by name where the table has names, else by the address the loader
 // put there), or null
-static DWORD* User32ImportSlot(const char* name) {
+static DWORD* ImportSlot(const char* dll, const char* name) {
     BYTE* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
     const IMAGE_DATA_DIRECTORY& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
     if (!dir.VirtualAddress) return nullptr;
-    const FARPROC real = GetProcAddress(GetModuleHandleW(L"user32.dll"), name);
+    HMODULE mod = GetModuleHandleA(dll);
+    const FARPROC real = mod ? GetProcAddress(mod, name) : nullptr;
     for (auto* d = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress); d->Name; ++d) {
-        if (_stricmp(reinterpret_cast<const char*>(base + d->Name), "user32.dll") != 0) continue;
+        if (_stricmp(reinterpret_cast<const char*>(base + d->Name), dll) != 0) continue;
         auto* slot = reinterpret_cast<DWORD*>(base + d->FirstThunk);
         const auto* names = d->OriginalFirstThunk ? reinterpret_cast<const DWORD*>(base + d->OriginalFirstThunk) : nullptr;
         for (size_t i = 0; slot[i]; ++i) {
@@ -478,8 +512,8 @@ static bool SetImportSlot(DWORD* slot, void* hook) {
 
 // both hooks: the forward pointers and the waiting flag first, then the slots. False if neither could be set.
 static bool R1080HookLate() {
-    DWORD* dev = User32ImportSlot("EnumDisplayDevicesA");
-    DWORD* set = User32ImportSlot("EnumDisplaySettingsA");
+    DWORD* dev = ImportSlot("user32.dll", "EnumDisplayDevicesA");
+    DWORD* set = ImportSlot("user32.dll", "EnumDisplaySettingsA");
     if (dev) g_r1080DevNext = reinterpret_cast<EnumDisplayDevicesAFn>((UINT_PTR)*dev);
     if (set) g_r1080SetNext = reinterpret_cast<EnumDisplaySettingsAFn>((UINT_PTR)*set);
     if (!dev && !set) return false;
