@@ -18,11 +18,6 @@ card and redraws all of it properly: smooth surfaces, clean outlines, crisp text
 
 Taken at 4K (3840x2160). Click a picture to see it at full size.
 
-### Sims and furniture
-| Without Reticulayer | With Reticulayer |
-|---|---|
-| ![Sims and furniture without Reticulayer](docs/screenshots/sims-without.png) | ![Sims and furniture with Reticulayer](docs/screenshots/sims-with.png) |
-
 ### Conversations
 | Without Reticulayer | With Reticulayer |
 |---|---|
@@ -33,15 +28,15 @@ Taken at 4K (3840x2160). Click a picture to see it at full size.
 |---|---|
 | ![A day at the beach without Reticulayer](docs/screenshots/beach-without.png) | ![A day at the beach with Reticulayer](docs/screenshots/beach-with.png) |
 
-### Living room
+### Furniture and floors
 | Without Reticulayer | With Reticulayer |
 |---|---|
-| ![Living room without Reticulayer](docs/screenshots/living-without.png) | ![Living room with Reticulayer](docs/screenshots/living-with.png) |
+| ![Furniture and floors without Reticulayer](docs/screenshots/living-without.png) | ![Furniture and floors with Reticulayer](docs/screenshots/living-with.png) |
 
-### Kitchen
+### Wall edges
 | Without Reticulayer | With Reticulayer |
 |---|---|
-| ![Kitchen without Reticulayer](docs/screenshots/kitchen-without.png) | ![Kitchen with Reticulayer](docs/screenshots/kitchen-with.png) |
+| ![Wall edges without Reticulayer](docs/screenshots/kitchen-without.png) | ![Wall edges with Reticulayer](docs/screenshots/kitchen-with.png) |
 
 ### Dining patio
 | Without Reticulayer | With Reticulayer |
@@ -57,11 +52,6 @@ Taken at 4K (3840x2160). Click a picture to see it at full size.
 | Without Reticulayer | With Reticulayer |
 |---|---|
 | ![Fences and plants without Reticulayer](docs/screenshots/fence-without.png) | ![Fences and plants with Reticulayer](docs/screenshots/fence-with.png) |
-
-### Dialogs
-| Without Reticulayer | With Reticulayer |
-|---|---|
-| ![Dialogs without Reticulayer](docs/screenshots/dialog-without.png) | ![Dialogs with Reticulayer](docs/screenshots/dialog-with.png) |
 
 ### Control panel
 | Without Reticulayer | With Reticulayer |
