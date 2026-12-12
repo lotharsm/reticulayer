@@ -1,0 +1,7 @@
+LIBRARY reticulayer
+EXPORTS
+    vkNegotiateLoaderLayerInterfaceVersion
+    vkGetInstanceProcAddr
+    vkGetDeviceProcAddr
+    reticulayerTestSetOverride
+    reticulayerTestSpriteCache

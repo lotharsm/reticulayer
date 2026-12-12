@@ -1,0 +1,532 @@
+// version.dll proxy: switches the Reticulayer Vulkan layer on in the stock game.
+//
+// Sims.exe imports VERSION.dll, which is not a KnownDLL, so Windows loads this copy from the game folder
+// before the game's own code runs (and long before the game loads vulkan-1.dll). DllMain then sets the Vulkan
+// loader's environment variables for this process:
+//   VK_ADD_LAYER_PATH  = <game>;...                 (where it writes the layer manifest, see below)
+//   VK_INSTANCE_LAYERS = ...;VK_LAYER_reticulayer  (enables it like an application-requested layer)
+// The Vulkan loader only finds layers through manifest files, so the manifest is part of this DLL: each start
+// writes it to <game>\VkLayer_reticulayer.json (only when its content differs), pointing at .\reticulayer.dll,
+// i.e. <game>\reticulayer.dll. Nothing to install besides the two DLLs and reticulayer.ini, all next to Sims.exe.
+// Every version.dll function is forwarded to the system's version.dll.
+//
+// It only does this inside <folder of this DLL>\Sims.exe, and not when DISABLE_RETICULAYER=1. It writes
+// what it did to <game>\reticulayer\version_proxy.log (overwritten each start).
+//
+// Under Wine / Proton (ntdll exports wine_get_version; nothing of this runs on Windows) two things stand in the way:
+// Wine's own vulkan-1.dll loads no Windows layers, and the game runs elevated (integrity 0x3000), so the official
+// loader ignores VK_ADD_LAYER_PATH and finds layers only through HKLM. There the proxy also
+//   - writes HKLM\SOFTWARE\Khronos\Vulkan\ExplicitLayers: <manifest path> = 0 (REG_DWORD; the 32-bit view, in the
+//     game's own Wine prefix; only when it is not already there),
+//   - loads the official loader from <game>\reticulayer-wine\vulkan-1.dll by its full path, so that the game's later
+//     LoadLibrary("vulkan-1.dll") gets that module instead of Wine's,
+//   - logs the registered Vulkan drivers, sets VK_LOADER_DEBUG=error,warn,layer and copies the loader's messages
+//     (OutputDebugString) to <game>\reticulayer\vulkan_loader.log (overwritten each start, at most 1 MiB).
+//
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string>
+
+#define LAYER_NAME L"VK_LAYER_reticulayer"
+#define LAYER_JSON L"VkLayer_reticulayer.json"
+#define LAYER_DLL L"reticulayer.dll"
+
+// The layer manifest, written to <game>\VkLayer_reticulayer.json (next to reticulayer.dll). library_path is relative to
+// the manifest's folder.
+static const char kManifest[] =
+    "{\n"
+    "    \"file_format_version\": \"1.1.2\",\n"
+    "    \"layer\": {\n"
+    "        \"name\": \"VK_LAYER_reticulayer\",\n"
+    "        \"type\": \"GLOBAL\",\n"
+    "        \"library_path\": \".\\\\reticulayer.dll\",\n"
+    "        \"api_version\": \"1.3.231\",\n"
+    "        \"implementation_version\": \"3\",\n"
+    "        \"description\": \"Reticulayer: filter override for The Sims Legacy Collection (reticulayer.ini); written by version.dll\",\n"
+    "        \"disable_environment\": { \"DISABLE_RETICULAYER\": \"1\" }\n"
+    "    }\n"
+    "}\n";
+
+// Writes kManifest to path unless the file already holds exactly that. Returns false if it could not.
+static bool WriteManifest(const std::wstring& path) {
+    const size_t len = sizeof kManifest - 1;
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path.c_str(), L"rb") == 0 && f) {
+        char buf[sizeof kManifest + 1];
+        size_t got = fread(buf, 1, sizeof buf, f);
+        fclose(f);
+        if (got == len && memcmp(buf, kManifest, len) == 0) return true;
+    }
+    f = nullptr;
+    if (_wfopen_s(&f, path.c_str(), L"wb") != 0 || !f) return false;
+    bool ok = fwrite(kManifest, 1, len, f) == len;
+    return fclose(f) == 0 && ok;
+}
+
+// ---- Forwarding to the system version.dll ----
+static const char* const kNames[] = {
+    "GetFileVersionInfoA",      "GetFileVersionInfoByHandle", "GetFileVersionInfoExA",   "GetFileVersionInfoExW",
+    "GetFileVersionInfoSizeA",  "GetFileVersionInfoSizeExA",  "GetFileVersionInfoSizeExW", "GetFileVersionInfoSizeW",
+    "GetFileVersionInfoW",      "VerFindFileA",               "VerFindFileW",            "VerInstallFileA",
+    "VerInstallFileW",          "VerLanguageNameA",           "VerLanguageNameW",        "VerQueryValueA",
+    "VerQueryValueW",
+};
+static FARPROC g_fn[17];
+
+// Called by the stubs below; returns the real function (cdecl: preserves ebx, esi, edi, ebp).
+extern "C" FARPROC __cdecl ProxyResolve(int i) {
+    FARPROC f = g_fn[i];
+    if (f) return f;
+    static HMODULE real = nullptr;
+    if (!real) {
+        wchar_t path[MAX_PATH];
+        UINT n = GetSystemDirectoryW(path, MAX_PATH);  // System32; WOW64 redirects it to SysWOW64
+        if (n && n < MAX_PATH - 16) {
+            wcscpy_s(path + n, MAX_PATH - n, L"\\version.dll");
+            real = LoadLibraryW(path);
+        }
+    }
+    f = real ? GetProcAddress(real, kNames[i]) : nullptr;
+    if (!f) FatalAppExitA(0, "version.dll proxy (Reticulayer): the system version.dll could not be loaded");
+    g_fn[i] = f;
+    return f;
+}
+
+// Each export jumps to the real function with the caller's stack untouched.
+#define STUB(i, name)                                \
+    extern "C" __declspec(naked) void Proxy_##name() { \
+        __asm push i                                 \
+        __asm call ProxyResolve                      \
+        __asm add esp, 4                             \
+        __asm jmp eax                                \
+    }
+STUB(0, GetFileVersionInfoA)
+STUB(1, GetFileVersionInfoByHandle)
+STUB(2, GetFileVersionInfoExA)
+STUB(3, GetFileVersionInfoExW)
+STUB(4, GetFileVersionInfoSizeA)
+STUB(5, GetFileVersionInfoSizeExA)
+STUB(6, GetFileVersionInfoSizeExW)
+STUB(7, GetFileVersionInfoSizeW)
+STUB(8, GetFileVersionInfoW)
+STUB(9, VerFindFileA)
+STUB(10, VerFindFileW)
+STUB(11, VerInstallFileA)
+STUB(12, VerInstallFileW)
+STUB(13, VerLanguageNameA)
+STUB(14, VerLanguageNameW)
+STUB(15, VerQueryValueA)
+STUB(16, VerQueryValueW)
+
+// ---- Wine / Proton ----
+static HANDLE g_dbgLog = INVALID_HANDLE_VALUE;
+static volatile LONG g_dbgBytes = 0;
+
+// Copies OutputDebugStringA text (DBG_PRINTEXCEPTION_C: [0] = length with the terminator, [1] = the string) to the
+// loader log; other exceptions pass on untouched.
+static LONG CALLBACK DebugStringToLog(EXCEPTION_POINTERS* e) {
+    const EXCEPTION_RECORD* r = e->ExceptionRecord;
+    if (r->ExceptionCode != 0x40010006 /*DBG_PRINTEXCEPTION_C*/ || r->NumberParameters < 2) return EXCEPTION_CONTINUE_SEARCH;
+    const char* s = reinterpret_cast<const char*>(r->ExceptionInformation[1]);
+    DWORD n = (DWORD)r->ExceptionInformation[0];
+    if (!s || !n) return EXCEPTION_CONTINUE_EXECUTION;
+    if (s[n - 1] == 0) --n;
+    if (g_dbgLog != INVALID_HANDLE_VALUE && InterlockedExchangeAdd(&g_dbgBytes, (LONG)n) < (1 << 20)) {
+        DWORD w = 0;
+        WriteFile(g_dbgLog, s, n, &w, nullptr);
+        if (n && s[n - 1] != '\n') WriteFile(g_dbgLog, "\r\n", 2, &w, nullptr);
+    }
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+// Under Wine: registry entry for the manifest, the registered drivers, loader messages, the bundled loader.
+template <class Say>
+static void WineSetup(const std::wstring& dir, const std::wstring& outDir, const std::wstring& manifest, Say say) {
+    // the loader's messages
+    g_dbgLog = CreateFileW((outDir + L"\\vulkan_loader.log").c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (g_dbgLog != INVALID_HANDLE_VALUE) AddVectoredExceptionHandler(1, DebugStringToLog);
+    if (GetEnv(L"VK_LOADER_DEBUG").empty()) SetEnvironmentVariableW(L"VK_LOADER_DEBUG", L"error,warn,layer");
+    say(L"VK_LOADER_DEBUG=%ls, loader messages -> %ls\\vulkan_loader.log%ls", GetEnv(L"VK_LOADER_DEBUG").c_str(),
+        outDir.c_str(), g_dbgLog == INVALID_HANDLE_VALUE ? L" (could NOT be created)" : L"");
+
+    // the manifest in HKLM (the elevated loader reads layers only from there)
+    HKEY k = nullptr;
+    LONG rc = RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Khronos\\Vulkan\\ExplicitLayers", 0, nullptr, 0,
+                              KEY_QUERY_VALUE | KEY_SET_VALUE, nullptr, &k, nullptr);
+    if (rc == ERROR_SUCCESS) {
+        DWORD v = 1, type = 0, len = sizeof v;
+        const bool have = RegQueryValueExW(k, manifest.c_str(), nullptr, &type, (BYTE*)&v, &len) == ERROR_SUCCESS &&
+                          type == REG_DWORD && v == 0;
+        if (!have) {
+            const DWORD zero = 0;
+            rc = RegSetValueExW(k, manifest.c_str(), 0, REG_DWORD, (const BYTE*)&zero, sizeof zero);
+        }
+        say(L"registry: HKLM\\SOFTWARE\\Khronos\\Vulkan\\ExplicitLayers: %ls = 0 %ls", manifest.c_str(),
+            have ? L"(already there)" : rc == ERROR_SUCCESS ? L"(written)" : L"(write FAILED)");
+        RegCloseKey(k);
+    } else {
+        say(L"registry: HKLM\\SOFTWARE\\Khronos\\Vulkan\\ExplicitLayers could NOT be opened (error %ld)", rc);
+    }
+
+    // the drivers the official loader will find (Wine registers its own, winevulkan)
+    int drivers = 0;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Khronos\\Vulkan\\Drivers", 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+        for (DWORD i = 0;; ++i) {
+            wchar_t name[1024];
+            DWORD nl = 1024, type = 0, v = 0, vl = sizeof v;
+            if (RegEnumValueW(k, i, name, &nl, nullptr, &type, (BYTE*)&v, &vl) != ERROR_SUCCESS) break;
+            ++drivers;
+            say(L"driver: %ls = %lu%ls", name, v, GetFileAttributesW(name) == INVALID_FILE_ATTRIBUTES ? L" (file NOT found)" : L"");
+        }
+        RegCloseKey(k);
+    }
+    if (!drivers) say(L"driver: none registered under HKLM\\SOFTWARE\\Khronos\\Vulkan\\Drivers (the official loader would find no GPU)");
+
+    // the official loader, loaded by its full path before the game asks for vulkan-1.dll
+    const std::wstring loader = dir + L"\\reticulayer-wine\\vulkan-1.dll";
+    if (GetFileAttributesW(loader.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        say(L"%ls not found: the game gets Wine's own vulkan-1.dll, which loads no layers", loader.c_str());
+    } else {
+        HMODULE m = LoadLibraryW(loader.c_str());
+        const DWORD err = m ? 0 : GetLastError();
+        wchar_t got[MAX_PATH * 2] = L"(none)";
+        HMODULE byName = GetModuleHandleW(L"vulkan-1.dll");
+        if (byName) GetModuleFileNameW(byName, got, MAX_PATH * 2);
+        say(L"loader %ls: %ls; vulkan-1.dll by name -> %ls", loader.c_str(), m ? L"loaded" : L"load FAILED", got);
+        if (!m) say(L"  error %lu", err);
+    }
+}
+
+// ---- res_1080_15x (built in since 2026-12-10, user; res_1080_15x=0 or defaults=0 turns it off): the 1920x1080 setting draws the UI at 1.5x ----
+// The game's UI scale is a whole number, floor(height / 600), and its layout (canvas) is the chosen mode divided by
+// it: 1920x1080 gives scale 1 and a 1920x1080 layout, everything at 1x. With the key, the game gets 1280x720 as the
+// mode's size whenever the chosen mode is 1920x1080 (the list still shows 1920x1080, and saves it by that name): the
+// 1280x720 layout the game uses at 4K, drawn at 2x (2560x1440) and shrunk to the screen, i.e. the UI at 1.5x. On a 4K
+// screen 1920x1080 then looks like 3840x2160. The mode's size is read in two places (VA 0x6F2A3B, the mode found by
+// its saved name, and 0x6F2B1C, the fallback); both are redirected to the stubs below, only if their bytes are exactly
+// as in the known Sims.exe. Each stub does what the replaced code did, with 1920x1080 swapped for 1280x720. Only the
+// Steam release's Sims.exe, wrapped by Steam's DRM, is patched, at the game's first EnumDisplayDevicesA or
+// EnumDisplaySettingsA (see R1080Late); any other Sims.exe is left alone.
+static DWORD g_r1080RetA = 0, g_r1080RetB = 0;
+static volatile LONG g_r1080Hits = 0;
+
+extern "C" __declspec(naked) void R1080StubA() {
+    __asm {
+        movsx eax, word ptr [esi + 18h]
+        movsx ecx, word ptr [esi + 1Ah]
+        cmp eax, 1920
+        jne a_keep
+        cmp ecx, 1080
+        jne a_keep
+        mov eax, 1280
+        mov ecx, 720
+        lock inc dword ptr [g_r1080Hits]
+    a_keep:
+        mov dword ptr [ebp - 260h], eax
+        mov dword ptr [ebp - 26Ch], ecx
+        jmp dword ptr [g_r1080RetA]
+    }
+}
+
+extern "C" __declspec(naked) void R1080StubB() {
+    __asm {
+        movsx eax, word ptr [esi + 18h]
+        movsx ecx, word ptr [esi + 1Ah]
+        cmp eax, 1920
+        jne b_keep
+        cmp ecx, 1080
+        jne b_keep
+        mov eax, 1280
+        mov ecx, 720
+        lock inc dword ptr [g_r1080Hits]
+    b_keep:
+        mov dword ptr [ebp - 260h], eax
+        mov dword ptr [ebp - 26Ch], ecx
+        jmp dword ptr [g_r1080RetB]
+    }
+}
+
+static bool g_r1080On = false;
+static wchar_t g_proxyLog[MAX_PATH * 2] = L"";
+
+// one more line in version_proxy.log after the start (the file is closed then)
+static void ProxyLogLater(const wchar_t* fmt, ...) {
+    FILE* f = nullptr;
+    if (!g_proxyLog[0] || _wfopen_s(&f, g_proxyLog, L"a") != 0 || !f) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vfwprintf(f, fmt, ap);
+    va_end(ap);
+    fputwc(L'\n', f);
+    fclose(f);
+}
+
+static const char* const kR1080NotAsExpected = "the code that reads the mode's size is not as expected (another game version?)";
+
+// The patch itself: both sites checked byte for byte, then redirected to the stubs. Returns nullptr, or why not.
+// *notRestored: the code page's protection could not be put back.
+static const char* R1080Apply(bool* notRestored) {
+    *notRestored = false;
+    BYTE* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
+    const DWORD kA = 0x2F2A3B, kRetA = 0x2F2B68, kB = 0x2F2B1C, kRetB = 0x2F2B30;
+    // movsx eax,word ptr [esi+18h]; mov [ebp-260h],eax; movsx eax,word ptr [esi+1Ah]; mov [ebp-26Ch],eax
+    static const BYTE kLoads[20] = {0x0F, 0xBF, 0x46, 0x18, 0x89, 0x85, 0xA0, 0xFD, 0xFF, 0xFF,
+                                    0x0F, 0xBF, 0x46, 0x1A, 0x89, 0x85, 0x94, 0xFD, 0xFF, 0xFF};
+    static const BYTE kJmpA[5] = {0xE9, 0x14, 0x01, 0x00, 0x00};  // jmp 0x6F2B68 (at 0x6F2A4F)
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + dos->e_lfanew);
+    const char* why = nullptr;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.SizeOfImage < kRetA)
+        why = "not the known Sims.exe (image size)";
+    else if (memcmp(base + kA, kLoads, 20) != 0 || memcmp(base + kA + 20, kJmpA, 5) != 0 || memcmp(base + kB, kLoads, 20) != 0)
+        why = kR1080NotAsExpected;
+    if (!why) {
+        g_r1080RetA = (DWORD)(UINT_PTR)(base + kRetA);
+        g_r1080RetB = (DWORD)(UINT_PTR)(base + kRetB);
+        BYTE* sites[2] = {base + kA, base + kB};
+        const DWORD lens[2] = {25, 20};
+        void* stubs[2] = {(void*)&R1080StubA, (void*)&R1080StubB};
+        // both sites writable first, so that either both are patched or neither is
+        DWORD old[2] = {0, 0};
+        int open = 0;
+        while (open < 2 && VirtualProtect(sites[open], lens[open], PAGE_EXECUTE_READWRITE, &old[open])) ++open;
+        static char whyBuf[80];
+        if (open < 2) {
+            snprintf(whyBuf, sizeof whyBuf, "VirtualProtect FAILED (site %c, error %lu)", open ? 'B' : 'A', GetLastError());
+            why = whyBuf;
+        }
+        else
+            for (int i = 0; i < 2; ++i) {
+                BYTE patch[25];
+                memset(patch, 0x90, sizeof patch);
+                patch[0] = 0xE9;
+                const DWORD rel = (DWORD)((UINT_PTR)stubs[i] - ((UINT_PTR)sites[i] + 5));
+                memcpy(patch + 1, &rel, 4);
+                memcpy(sites[i], patch, lens[i]);
+            }
+        // in reverse: both sites share a page, so the second call's "old" is the first call's RWX
+        bool restored = true;
+        for (int i = open; i-- > 0;) restored &= VirtualProtect(sites[i], lens[i], old[i], &old[i]) != 0;
+        if (!why) FlushInstructionCache(GetCurrentProcess(), base + kA, kRetA - kA);
+        *notRestored = !restored;
+    }
+    if (!why) g_r1080On = true;
+    return why;
+}
+
+static const wchar_t kR1080Applied[] = L"res_1080_15x: the 1920x1080 setting uses the 1280x720 layout (UI at 1.5x on a 1080-line screen)";
+static const wchar_t kR1080NotRestored[] = L"res_1080_15x: the code page's protection could not be restored (it stays writable)";
+
+// A Sims.exe wrapped by Steam's DRM (Steam's own copy; the wrapper's section is .bind) holds its code encrypted until
+// the wrapper decrypts it, just before the game's entry point: at our DllMain the sites do not match yet. Then the patch
+// waits for the game's first call of EnumDisplayDevicesA or EnumDisplaySettingsA (through Sims.exe's import table): the
+// game's own code runs by then. The function that reads the chosen mode's size (VA 0x6F21A0, both sites) calls
+// EnumDisplayDevicesA before either site on every path; EnumDisplaySettingsA (an older display check, which can be
+// skipped) is hooked too, so whichever comes first applies it. The same byte check decides there.
+typedef BOOL(WINAPI* EnumDisplayDevicesAFn)(LPCSTR, DWORD, DISPLAY_DEVICEA*, DWORD);
+typedef BOOL(WINAPI* EnumDisplaySettingsAFn)(LPCSTR, DWORD, DEVMODEA*);
+static EnumDisplayDevicesAFn g_r1080DevNext = nullptr;
+static EnumDisplaySettingsAFn g_r1080SetNext = nullptr;
+static volatile LONG g_r1080Waiting = 0;  // 1: the patch waits for the first hooked call
+
+static void R1080Late(const char* via) {
+    if (!InterlockedExchange(&g_r1080Waiting, 0)) return;  // once, at the first hooked call
+    bool notRestored = false;
+    const char* why = R1080Apply(&notRestored);
+    if (notRestored) ProxyLogLater(kR1080NotRestored);
+    if (why) ProxyLogLater(L"res_1080_15x: NOT applied at the game's first %hs: %hs", via, why);
+    else ProxyLogLater(L"%ls (applied at the game's first %hs)", kR1080Applied, via);
+}
+
+static BOOL WINAPI R1080EnumDisplayDevicesA(LPCSTR device, DWORD i, DISPLAY_DEVICEA* dd, DWORD flags) {
+    R1080Late("EnumDisplayDevicesA");
+    return g_r1080DevNext(device, i, dd, flags);
+}
+
+static BOOL WINAPI R1080EnumDisplaySettingsA(LPCSTR device, DWORD mode, DEVMODEA* dm) {
+    R1080Late("EnumDisplaySettingsA");
+    return g_r1080SetNext(device, mode, dm);
+}
+
+// Sims.exe's import table slot of user32!"name" (by name where the table has names, else by the address the loader
+// put there), or null
+static DWORD* User32ImportSlot(const char* name) {
+    BYTE* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    const IMAGE_DATA_DIRECTORY& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!dir.VirtualAddress) return nullptr;
+    const FARPROC real = GetProcAddress(GetModuleHandleW(L"user32.dll"), name);
+    for (auto* d = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress); d->Name; ++d) {
+        if (_stricmp(reinterpret_cast<const char*>(base + d->Name), "user32.dll") != 0) continue;
+        auto* slot = reinterpret_cast<DWORD*>(base + d->FirstThunk);
+        const auto* names = d->OriginalFirstThunk ? reinterpret_cast<const DWORD*>(base + d->OriginalFirstThunk) : nullptr;
+        for (size_t i = 0; slot[i]; ++i) {
+            const bool byName = names && names[i] && !(names[i] & IMAGE_ORDINAL_FLAG32) &&
+                                !strcmp(reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base + names[i])->Name, name);
+            if (byName || (real && slot[i] == (DWORD)(UINT_PTR)real)) return &slot[i];
+        }
+    }
+    return nullptr;
+}
+
+// the import table slot (read-only memory) pointed at "hook"
+static bool SetImportSlot(DWORD* slot, void* hook) {
+    DWORD old = 0;
+    if (!VirtualProtect(slot, 4, PAGE_READWRITE, &old)) return false;
+    *slot = (DWORD)(UINT_PTR)hook;
+    VirtualProtect(slot, 4, old, &old);
+    return true;
+}
+
+// both hooks: the forward pointers and the waiting flag first, then the slots. False if neither could be set.
+static bool R1080HookLate() {
+    DWORD* dev = User32ImportSlot("EnumDisplayDevicesA");
+    DWORD* set = User32ImportSlot("EnumDisplaySettingsA");
+    if (dev) g_r1080DevNext = reinterpret_cast<EnumDisplayDevicesAFn>((UINT_PTR)*dev);
+    if (set) g_r1080SetNext = reinterpret_cast<EnumDisplaySettingsAFn>((UINT_PTR)*set);
+    if (!dev && !set) return false;
+    g_r1080Waiting = 1;
+    bool any = false;
+    if (dev) any |= SetImportSlot(dev, (void*)&R1080EnumDisplayDevicesA);
+    if (set) any |= SetImportSlot(set, (void*)&R1080EnumDisplaySettingsA);
+    if (!any) g_r1080Waiting = 0;
+    return any;
+}
+
+// Sims.exe carries the section of Steam's DRM wrapper (.bind): its code is encrypted until the game's entry point
+static bool SimsWrapped() {
+    BYTE* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
+    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i)
+        if (!strncmp(reinterpret_cast<const char*>(sec[i].Name), ".bind", 8)) return true;
+    return false;
+}
+
+static std::wstring GetEnv(const wchar_t* name);
+
+template <class Say>
+static void Res1080(const std::wstring& ini, Say say) {
+    const int def = GetPrivateProfileIntW(L"filter", L"defaults", 1, ini.c_str()) != 0 ? 1 : 0;  // like the layer
+    if (!GetPrivateProfileIntW(L"filter", L"res_1080_15x", def, ini.c_str())) {
+        say(L"res_1080_15x: off (res_1080_15x=0, or defaults=0 without the key)");
+        return;
+    }
+    // Only the Steam release is patched: its Sims.exe is wrapped by Steam's DRM, so the check waits for the first hooked
+    // call. RETICULAYER_R1080_DEFER=1 (tests) takes that path with any Sims.exe.
+    const bool defer = GetEnv(L"RETICULAYER_R1080_DEFER") == L"1";
+    if (defer) say(L"res_1080_15x: RETICULAYER_R1080_DEFER=1 (test): waits for the first hooked call");
+    const bool wrapped = SimsWrapped();
+    if (!wrapped && !defer) {
+        say(L"res_1080_15x: NOT applied: Sims.exe is not wrapped by Steam's DRM (not the Steam release)");
+    } else if (!R1080HookLate()) {
+        say(L"res_1080_15x: NOT applied: the code is encrypted at start, and Sims.exe's import table has no "
+            L"EnumDisplayDevicesA / EnumDisplaySettingsA entry to wait for");
+    } else {
+        say(L"res_1080_15x: %ls: checked and applied at the game's first EnumDisplayDevicesA or EnumDisplaySettingsA",
+            wrapped ? L"Sims.exe is wrapped by Steam's DRM (.bind), its code is encrypted at start" : L"test");
+    }
+}
+
+// ---- Layer activation ----
+static std::wstring GetEnv(const wchar_t* name) {
+    wchar_t buf[4096];
+    DWORD n = GetEnvironmentVariableW(name, buf, 4096);
+    return (n && n < 4096) ? std::wstring(buf, n) : std::wstring();
+}
+
+// Adds item to a ';'-separated variable (front or back) unless it is already there. Returns the new value.
+static std::wstring AddToList(const wchar_t* name, const std::wstring& item, bool front) {
+    std::wstring v = GetEnv(name);
+    std::wstring padded = L";" + v + L";";
+    if (padded.find(L";" + item + L";") == std::wstring::npos) {
+        v = v.empty() ? item : (front ? item + L";" + v : v + L";" + item);
+        SetEnvironmentVariableW(name, v.c_str());
+    }
+    return v;
+}
+
+static DWORD IntegrityRid() {
+    HANDLE tok = nullptr;
+    DWORD rid = 0, len = 0;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) {
+        BYTE buf[SECURITY_MAX_SID_SIZE + sizeof(TOKEN_MANDATORY_LABEL)];
+        if (GetTokenInformation(tok, TokenIntegrityLevel, buf, sizeof buf, &len)) {
+            auto* l = reinterpret_cast<TOKEN_MANDATORY_LABEL*>(buf);
+            rid = *GetSidSubAuthority(l->Label.Sid, *GetSidSubAuthorityCount(l->Label.Sid) - 1);
+        }
+        CloseHandle(tok);
+    }
+    return rid;
+}
+
+static void Activate(HMODULE self) {
+    wchar_t buf[MAX_PATH * 2] = {};
+    DWORD n = GetModuleFileNameW(self, buf, MAX_PATH * 2);
+    std::wstring dir(buf, n);
+    dir.resize(dir.find_last_of(L"\\/"));
+
+    wchar_t exe[MAX_PATH * 2] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH * 2);
+    if (_wcsicmp(exe, (dir + L"\\Sims.exe").c_str()) != 0) return;  // another program in this folder
+
+    std::wstring layerDir = dir;  // reticulayer.dll, reticulayer.ini and the manifest sit next to Sims.exe
+    std::wstring outDir = dir + L"\\reticulayer";
+    CreateDirectoryW(outDir.c_str(), nullptr);
+    FILE* log = nullptr;
+    _wfopen_s(&log, (outDir + L"\\version_proxy.log").c_str(), L"w");
+    auto say = [&](const wchar_t* fmt, auto... args) {
+        if (!log) return;
+        fwprintf(log, fmt, args...);
+        fputwc(L'\n', log);
+    };
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    say(L"version.dll proxy (Reticulayer) %04d-%02d-%02d %02d:%02d:%02d in %ls", st.wYear, st.wMonth, st.wDay, st.wHour,
+        st.wMinute, st.wSecond, exe);
+
+    if (GetEnv(L"DISABLE_RETICULAYER") == L"1") {
+        say(L"DISABLE_RETICULAYER=1: layer not enabled");
+    } else if (GetFileAttributesW((layerDir + L"\\" LAYER_DLL).c_str()) == INVALID_FILE_ATTRIBUTES) {
+        say(L"%ls not found: layer not enabled", (layerDir + L"\\" LAYER_DLL).c_str());
+    } else if (!WriteManifest(layerDir + L"\\" LAYER_JSON)) {
+        say(L"%ls could not be written: layer not enabled", (layerDir + L"\\" LAYER_JSON).c_str());
+    } else {
+        say(L"manifest %ls", (layerDir + L"\\" LAYER_JSON).c_str());
+        std::wstring path = AddToList(L"VK_ADD_LAYER_PATH", layerDir, true);
+        std::wstring layers = AddToList(L"VK_INSTANCE_LAYERS", LAYER_NAME, false);
+        say(L"VK_ADD_LAYER_PATH=%ls", path.c_str());
+        say(L"VK_INSTANCE_LAYERS=%ls", layers.c_str());
+        DWORD rid = IntegrityRid();
+        say(L"process integrity 0x%x%ls", rid,
+            rid > SECURITY_MANDATORY_MEDIUM_RID ? L": above medium, the Vulkan loader ignores VK_ADD_LAYER_PATH" : L"");
+        typedef const char*(__cdecl * WineVer)();
+        const auto wv = reinterpret_cast<WineVer>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version"));
+        if (wv) {
+            say(L"Wine %hs: registry entry and bundled loader instead", wv());
+            WineSetup(dir, outDir, layerDir + L"\\" LAYER_JSON, say);
+        }
+    }
+    if (GetEnv(L"DISABLE_RETICULAYER") != L"1") {
+        Res1080(layerDir + L"\\reticulayer.ini", say);
+        wcscpy_s(g_proxyLog, (outDir + L"\\version_proxy.log").c_str());
+    }
+    if (log) fclose(log);
+}
+
+BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID) {
+    if (reason == DLL_PROCESS_ATTACH) Activate(h);
+    if (reason == DLL_PROCESS_DETACH && g_r1080Waiting)  // the hooked calls never came
+        ProxyLogLater(L"res_1080_15x: NOT applied: the game never called EnumDisplayDevicesA / EnumDisplaySettingsA");
+    if (reason == DLL_PROCESS_DETACH && g_r1080On && g_proxyLog[0]) {  // how often the game asked, at the end
+        FILE* f = nullptr;
+        if (_wfopen_s(&f, g_proxyLog, L"a") == 0 && f) {
+            fwprintf(f, L"res_1080_15x: 1920x1080 given as 1280x720 %ld times this session\n", g_r1080Hits);
+            fclose(f);
+        }
+    }
+    return TRUE;
+}

@@ -1,0 +1,382 @@
+# Reticulayer: how it works
+
+This document describes the current code: how the layer is loaded, what each feature does to which of the game's draws,
+the settings, the logs, Wine / Proton, and the build and tests. The filter arithmetic itself is described where it is
+written: each feature's field in `struct Rule` in `spvpatch.h` carries its full description.
+
+## Loading
+
+The game is a 32-bit Vulkan program. Reticulayer is a Vulkan layer (`reticulayer.dll`, layer name
+`VK_LAYER_reticulayer`) that the Vulkan loader places between the game and the driver.
+
+`Sims.exe` imports `version.dll`, which Windows looks for in the game folder first. The proxy
+(`proxy\version_proxy.cpp`) is that `version.dll`. It forwards every `version.dll` function to the system's copy, and
+when it is loaded:
+
+1. In any process other than the `Sims.exe` in its own folder, it does nothing more.
+2. It creates `reticulayer\` next to `Sims.exe` and writes what it does to `reticulayer\version_proxy.log`.
+3. With `DISABLE_RETICULAYER=1` set, it stops here.
+4. If `reticulayer.dll` is there, it writes the layer manifest `VkLayer_reticulayer.json` next to `Sims.exe` (only
+   when its content differs; the manifest points at `.\reticulayer.dll` and names `DISABLE_RETICULAYER=1` as its
+   disable variable), then adds the game folder to `VK_ADD_LAYER_PATH` and the layer to `VK_INSTANCE_LAYERS`, for this
+   process only. Under Wine it also does the steps in [Wine / Proton](#wine--proton).
+5. It applies `res_1080_15x` (see [1920x1080 at 1.5x](#1920x1080-at-15x)), with or without the layer.
+
+The layer itself checks the process again: it is active only in the `Sims.exe` next to it (or when the test harness
+forces it). In any other process it passes every call straight through.
+
+The layer never modifies the game's Vulkan objects. It creates its own twins (patched shader modules, pipelines,
+images, descriptor sets) and binds them in place of the game's while recording. To know what to bind, it records what
+it needs about the game's buffers, images, samplers, pipelines and descriptor sets as the game creates them. One
+exception, at device creation: it adds the `dualSrcBlend` feature when the GPU has it (written into the game's own
+`VkPhysicalDeviceFeatures2` when its chain has one).
+
+## The game's shaders
+
+`Sims.exe` contains 33 SPIR-V modules. `known_shaders.h` lists them by index (`#00` to `#32`) with their size and
+FNV-1a 64 hash; the layer identifies each module the game creates by these two values. The ones the features use:
+
+| Shader | Stage | Draws |
+|---|---|---|
+| `#15` | fragment | 2D: pictures, the neighborhood, buttons, icons, text, and the copies of finished images (the world) |
+| `#21` | fragment | floors |
+| `#22` | fragment | walls (colour plus a mask texture) |
+| `#23` | fragment | speech bubbles and their icons |
+| `#26`, `#27`, `#28` | fragment | objects (colour plus a depth texture) |
+| `#31` | fragment | terrain (colour plus an 8-bit index texture) |
+
+The game samples its textures with `NEAREST` filtering, so magnified art shows hard pixel steps.
+
+## Features
+
+Each feature is switched by one key in `reticulayer.ini` (see [Settings](#settings)); all are on by default. The key is
+in brackets.
+
+### Sprites (`#21`, `#22`, `#23`, `#26`, `#27`, `#28`, `#31`)
+
+For each targeted fragment shader the layer builds a patched copy (`spvpatch::PatchSmooth`) and a twin of every
+pipeline that uses it. While the filters are on, draws bind the twin pipeline. The patch replaces the shader's texture
+read; each shader's own discard test (alpha, mask, depth or index texture) is mirrored, so texels the game throws away
+add no colour.
+
+- **Smooth colour** (`smooth`, all seven): colour is filtered bilinearly from the texels the shader would keep, while
+  alpha and coverage stay exactly as with `NEAREST`. Inside a sprite the colour is smooth; its cut-out edge is
+  unchanged.
+- **Smoother outlines** (`outline`, all seven): a pixel is drawn where the bilinear coverage of kept texels is at
+  least one half, instead of where its nearest texel is kept. Outlines follow the art's shape instead of its texel
+  grid.
+- **Soft edges** (`soften`, walls): outside that outline, alpha falls from 1 to 0 within one screen pixel. These edge
+  pixels store their depth slightly farther away (fixed 4 px of depth slope plus 0.002), so a wall cap drawn next to
+  the wall face still covers them.
+- **Wall Gauss** (`wall_gauss`, walls, with `fsr`): the coverage behind the soft edge is taken over the 12 EASU taps
+  with Gauss weights (sigma 0.7 texels) instead of the 2x2 bilinear corners, so curved and cut wall edges lose their
+  texel steps. Where the 12 taps hold one isolated texel (a lone texel or a 1-texel hole, as in iron fences) the cut
+  stays bilinear, so those keep their size. Both rules give complementary wall tiles coverages that add up to 1, so
+  seams stay closed.
+- **End bias** (`endbias`, walls): the pixel column at the nearer end of each wall quad stores its depth slightly
+  farther away, so at wall corners the wall that should be in front wins.
+- **FSR 1** (`fsr`, all seven): the colour comes from AMD FidelityFX Super Resolution 1's edge-adaptive upscaler (EASU)
+  over the kept texels, limited to the range of the four nearest kept texels, so there are no halos.
+- **Sprite sharpen** (`sprite_sharp`, all seven): after EASU, the colour moves 0.25 of its distance away from the mean
+  of the kept texels, scaled down so that no channel leaves the range of the four nearest kept texels (no halos, no
+  hue shift). The same sharpen as `upscale_sharp`.
+- **Coherence gate** (`fsr_coherence`, objects and terrain): EASU stretches its kernel along an edge only as far as the
+  local gradients agree, so noisy art such as foliage gets a round kernel instead of swirls.
+- **EASU alpha** (`fsr_alpha`, bubbles): the alpha of a drawn pixel is filtered by EASU too, so the half-transparent
+  ink of the bubble icons is smooth instead of blocky.
+- **Corner alpha** (`corner_alpha`, objects): the alpha of a drawn pixel is the bilinear alpha of the kept corners, so
+  translucent art (curtains, water) fades smoothly. Fully opaque art stays exactly opaque.
+- **Seam marks** (`seam_blend`, floors, walls, objects): every tile piece is its own draw and meets its neighbour with a
+  full texel step. Pixels at a piece's left or right end write a mark into the world image's alpha through a second
+  shader output (dual-source blending), so their colour and depth are unchanged. The world copy then blends across
+  where two marked ends meet (see below).
+- **Hole marks** (`hole_fill`, objects): opaque pixels of a draw magnified 2.62x or more write a different mark. The
+  world copy fills the 1- and 2-pixel holes that overlapping draws of one object can leave between their outlines.
+
+Seam and hole marks need dual-source blending on every device; without it they are left out and logged as not applied.
+
+### Sprite cache (`sprite_cache`, `#26`)
+
+When a `#26` object draw shows its texture at a whole scale, the patched shader computes the same result for the same
+texel over and over. When every quad of a draw shows its texture at a whole scale from 2 to 8, unflipped,
+axis-aligned, inside the texture and with its pixel centres exactly on the centres of a k-times copy, the draw reads a
+copy instead: the patched result for that texture pair, baked once into a 16-bit colour image plus a small image with
+the depth texel and the mark. The draw then runs the game's own shader with nearest sampling on the copy, plus the mark
+output.
+
+The bake runs at the start of the next primary command buffer, after the asking draw's command buffer has been
+submitted. Every other draw keeps the twin. A copy is dropped when either texture is uploaded again or destroyed, and
+after 600 frames without a draw. Fixed tie-breaking in the patched shader (`Rule::tieBias`) makes the twin and the bake
+decide texel ties the same way. Details: `rl_spcache.h`.
+
+### Pictures and UI (`#15`)
+
+- **Upscale** (`upscale`): `#15` draws that magnify their texture (a screen pixel spans less than 0.8 texels, i.e.
+  1.25x or more) get FSR 1 EASU for colour and alpha. The game's colour key (magenta) gives no colour. Pipelines that
+  blend straight alpha get a straight-alpha variant of the shader.
+- **Branch** (`upscale_branch`): the magnification test runs first and branches around the filter, so 1:1 copies and
+  minified draws skip it. Same image, less GPU time.
+- **Sharpen** (`upscale_sharp`): a single-pass sharpen after EASU, kept within the range of the nearby texels.
+- **Soft** (`upscale_soft`): the result moves 0.3 of the way towards plain bilinear, so icon and text outlines blend
+  into the background instead of ending in a hard step. Flat areas are unchanged.
+- **Portraits** (`upscale_portraits`): images of 180x135 (the family portraits) take their own twin: no sharpen, soft
+  0.4.
+
+Font atlases (images at least 512 wide and 10 times as wide as tall) are left to the text redraw while it has a twin
+for them.
+
+### The world copy (`#15`)
+
+The game draws the world into a full-size image and then copies it 1:1 into the frame with `#15` before drawing the UI
+on top. A `#15` draw that copies 1:1 into a target of at least 1280x720 that is not the swapchain takes the world twin
+instead, which runs the edge filters. The UI is drawn afterwards and is not touched.
+
+- **Edge AA** (`edge_aa`): smoothing along long straight edges only. A structure tensor of colour gradients over the
+  5x5 around each pixel gives the edge direction and how coherent it is; the pixel is averaged along the edge, never
+  across it. The staircase of an edge is averaged out while the edge stays sharp; texture detail is rarely coherent
+  enough to be touched.
+- **Energy weighting** (`edge_aa_energy`): the tensor's samples are weighted by their own gradient energy, so a strong
+  edge outweighs the grain of a texture next to it (such as a lawn).
+- **Depth edges** (`edge_depth`): object outlines found from the world's depth image, smoothed along the outline. The
+  layer copies the world pass's depth attachment into its own image after the pass; the world twin reads that copy
+  through an extra descriptor set. Without a copy the world copy falls back to edge AA alone.
+- **Creases** (`edge_crease`): lines where two flat surfaces meet without a depth step (a wall's top and face, a wall's
+  foot on the floor), found from the second difference of the depth and smoothed the same way. Rough depth such as the
+  terrain, and lines close to horizontal or vertical, are left alone.
+- **Seam blend** and **hole fill**: the world copy's half of `seam_blend` and `hole_fill` above. Where a right-end mark
+  meets a left-end mark in a row, the pixels move towards each other as one bilinear filter over both pieces would
+  move them. A pixel or pair of pixels enclosed by nearer, marked neighbours takes their mean. The world twin then
+  restores the marks to an alpha of 1, so nothing else ever sees them.
+
+`edge_depth` needs `edge_aa`; `edge_crease`, seam blend and hole fill need `edge_depth`. The rest of this list does not
+change the image, only the work it takes:
+
+- **Depth flags pass** (`crease_flags`): a compute pass after each depth copy (`spvpatch::DepthFlagsModule`) stores per
+  texel whether it is a depth step, a kink or a crease texel. The world copy reads those flags instead of working them
+  out from the depth per pixel.
+- **Products pass** (`edge_aa_prepass`): a compute pass (`spvpatch::EdgeProductsModule`) stores edge AA's gradient
+  products per texel in a 16-bit image, instead of 25 gradient computations per pixel.
+- **Mask pass** (`crease_mask`): a compute pass after the flag pass (`spvpatch::CreaseMaskModule`) stores each pixel's
+  blur branch, weight and direction, so the world copy runs a blur only where its weight is above zero.
+- **Tiles** (`pass_tiles`): the flag and mask passes load each 8x8 group's texels once into group-shared memory.
+- **Deferred copy** (`edge_defer_copy`): the depth copy and its passes are recorded as late as possible, and dropped
+  when the same world pass begins again first (with a pie menu open the game draws the world pass twice per frame).
+- **Off skip** (`edge_off_skip`): while the filters are off (Ctrl+F11 or `enabled=0`) the depth copy and its passes are
+  not recorded at all.
+- **1x skip** (`edge_skip_1x`): where the game's UI text is measured at 1x (a 1080-line screen), the world copy keeps
+  the game's own pipeline. The filters' reach is made for the game's 2x and 3x and would blur 1x art. While no scale
+  has been measured yet the filters run.
+
+Details: `rl_edge.h` (recording) and `spvpatch.h` (the shaders).
+
+### UI text (`text_redraw`, `text_redraw_simoleon`)
+
+The game's fonts are bitmaps: Comic Sans MS prerendered at fixed sizes in `UIGraphics\UIGraphics.far`
+(`Fonts\variablesans_NN.ffn`). At load the game packs each font's glyphs into a wide atlas texture.
+
+When the game uploads an image that could be a font atlas (at least 384 wide, at most 256 tall, at least 4:1), the
+layer matches its glyphs against the `.ffn` files in the game's `UIGraphics.far`. For a matched atlas it builds a twin
+per UI scale (1.25x to 8x, measured per draw from the vertex positions; whole or fractional): each glyph is rendered
+again with GDI+ from the TrueType outline at that scale, in place of the scaled bitmap. Glyphs that differ too much
+from the outline, or have no Unicode code, are scaled up smoothly instead. Magnified text draws then read the twin
+through the game's own pipeline. The redraw is in `textredraw.h`; the twins are managed in `rl_text.h`.
+
+The outline font is the `fonts\comic.ttf` built into `reticulayer.dll` as a resource and loaded privately from memory;
+if that fails, an installed Comic Sans MS is used. `text_redraw_simoleon` draws the game's Simoleon sign (the font's
+`$`) from the added glyph at U+E000 of the built-in font.
+
+### UI panels (`panel_scale`)
+
+Some UI elements (tooltips, dialogs, the clock and needs panels, the event inset) are drawn into small render targets at
+1x and then shown magnified. For every framebuffer smaller than 1280x720 that is not a swapchain image, the layer makes a
+twin at the UI scale, redirects the game's render passes into it (with viewports, scissors and clears scaled) and makes
+the draws that show it read the twin. The UI scale is the one measured on text drawn into a full-size target; before
+any text is measured, the swapchain height divided by 720 when that is whole. When the measured scale changes, the
+twins are made again. When the game destroys a panel, its twin is freed as soon as the GPU has finished the work
+submitted up to then (a fence of the layer's own behind the game's next submit), not after a number of frames: the
+first-launch expansion import remakes its panels thousands of times while it shows few frames. When the game reads a
+panel back (a copy to a buffer or another image, or a blit from it: the lot and Sim pictures it saves into the user
+data), the twin is first scaled into the game image (nearest, so the magenta colour key is not blended), so the saved
+picture shows what was drawn. For that, small colour targets the game can read back get the transfer-destination
+usage too. Details: `rl_panel.h`.
+
+Unlike every other feature, `panel_scale` is not switched by Ctrl+F11; only `panel_scale=0` or `enabled=0` turn it off.
+
+### CRT look (`crt`, `#15` into the swapchain)
+
+Opt-in: off unless `crt=on` (or `crt=1`) is set; `defaults=` does not turn it on. Every `#15` draw into the swapchain
+(the game's last draw of the frame, a copy of the finished frame with its UI, and the videos) takes a twin with a tail
+after the colour (`spvpatch::PatchCrt`), after ElementsNT's `crt.hlsl` but as an overlay on the drawn pixel in output
+pixels, so no detail is resampled away:
+
+- in linear light (gamma 2), each row gets the beam profile of its scanline, `exp(-d² / 2s²)` summed over the row's two
+  nearest lines, with `s = 0.28 + 0.2·c` lines per channel: dark lines are thin, bright ones widen and close the gaps;
+- the scanline period is 3 output rows at 2160 lines and above 1800, 2 below (`max(2, round(height / 720))`, at most
+  3), so at 4K every pixel row of the game's 1280x720 canvas is one line; the line sits on the middle row of each period;
+- an aperture grille of R, G and B stripes one pixel wide (the other two channels at 0.75), a gain of 1.45, clamped,
+  and back with a square root.
+
+Two twins are made per `#15` pipeline (period 2 and 3); `OnDraw` picks by the target's height. Ctrl+F11 switches it
+with the rest. Screenshots taken from the screen (Steam, Windows) include it; the game's own lot and Sim pictures do
+not. Moiré appears if anything rescales the output afterwards (a game resolution below the desktop's, a scaled window,
+streaming at another size), and the 1-pixel RGB stripes assume an RGB-stripe panel.
+
+### 1920x1080 at 1.5x
+
+Key `res_1080_15x`, applied by the proxy. The game's UI scale is a whole number, the screen height divided by 600 and rounded down, so 1920x1080 draws the UI at
+1x. With `res_1080_15x`, `version.dll` makes the game read the 1920x1080 mode as 1280x720: the game then lays out
+for 1280x720 and draws at 2x, and the result is shown at 1.5x on the 1080-line screen. The settings list still shows
+and saves 1920x1080.
+
+Only the Steam release's `Sims.exe` is patched. It is wrapped by Steam's DRM (a `.bind` section) and its code is
+decrypted only just before the game starts, so the proxy hooks `EnumDisplayDevicesA` and `EnumDisplaySettingsA` in its
+import table and patches at the first call of either. There it redirects the two places that read a mode's size to
+its own stubs, only if their bytes are exactly the expected ones. A `Sims.exe` without the wrapper is left alone.
+`version_proxy.log` says whether the patch was applied, and at exit how often the game read the swapped size.
+
+## Settings
+
+`reticulayer.ini` sits next to `Sims.exe`; the layer reads its `[filter]` section when the game creates its device, and
+the proxy reads `res_1080_15x` at start. Every value a feature uses is built in (the `kDef...` constants in
+`rl_config.h`). The ini only switches:
+
+- a key set to `0` turns its feature off;
+- a key set to `1`, or missing, leaves it on with its built-in value;
+- `defaults=0` turns every missing key off;
+- `enabled=0` starts with the filters off (Ctrl+F11 still turns them on) and turns `panel_scale` off.
+- `crt` is the one exception: it is off unless set to `on` (or `1`), whatever `defaults=` says.
+
+| Key | Feature | Needs |
+|---|---|---|
+| `smooth` | smooth sprite colour | |
+| `outline` | smoother sprite outlines | `smooth` |
+| `soften` | soft wall edges (includes the outline) | `smooth` |
+| `endbias` | wall end depth bias | `outline` |
+| `wall_gauss` | Gauss coverage for soft wall edges | `soften`, `fsr` |
+| `fsr` | FSR 1 EASU on sprites | `outline` |
+| `sprite_sharp` | sharpen after EASU on sprites | `fsr` |
+| `fsr_coherence` | EASU coherence gate | `fsr` |
+| `fsr_alpha` | EASU alpha on bubbles | `fsr` |
+| `corner_alpha` | corner alpha on objects | `outline` |
+| `seam_blend` | seam marks and seam blend | `outline`, `edge_depth`, dual-source blending |
+| `hole_fill` | hole marks and hole fill | `outline`, `edge_depth`, dual-source blending |
+| `sprite_cache` | `#26` copies per texture | `smooth`, `outline` |
+| `upscale` | FSR 1 on magnified 2D draws | |
+| `upscale_sharp` | sharpen after EASU | `upscale` |
+| `upscale_soft` | edges towards bilinear | `upscale` |
+| `upscale_portraits` | the portraits' own setting | `upscale` (its twin is what the draws bind) |
+| `upscale_branch` | skip the filter where not magnified | `upscale` |
+| `text_redraw` | UI text from the font outline | `upscale` (its twin is what the draws bind) |
+| `text_redraw_simoleon` | the Simoleon from the built-in font | `text_redraw` |
+| `panel_scale` | small UI targets at the UI scale | |
+| `res_1080_15x` | 1920x1080 with a 1.5x UI (proxy) | |
+| `crt` | CRT scanlines and aperture grille on the screen; off unless `crt=on` | |
+| `edge_aa` | edge smoothing on the world copy | |
+| `edge_aa_energy` | energy-weighted tensor | `edge_aa` |
+| `edge_skip_1x` | world filters off at 1x | `edge_aa` |
+| `edge_depth` | depth edges | `edge_aa` |
+| `edge_crease` | creases | `edge_depth` |
+| `crease_flags` | depth flags pass | `edge_depth` |
+| `edge_aa_prepass` | products pass | `edge_depth` |
+| `crease_mask` | mask pass | `crease_flags` |
+| `pass_tiles` | group-shared tiles in the passes | `edge_depth` |
+| `edge_defer_copy` | late depth copy | `edge_depth` |
+| `edge_off_skip` | no depth copy while off | `edge_depth` |
+| `gpu_timing` | debug, off unless set: one frame's GPU time per draw kind and pass, every 3 s | |
+| `frame_stats` | debug, off unless set: frame rate and frame times once a second | |
+
+Ctrl+F11 (while a game window has the focus) switches every feature above except `panel_scale`, `res_1080_15x` and
+the two debug keys. It works only while at least one of `smooth`, `edge_aa`, `upscale` and `crt` is on. Ctrl+F9 logs the next
+frame's render passes and draws as `seq` lines.
+
+The test harness reads a `[test]` section instead, where keys take full values (shader lists, strengths, fixed values);
+see [Tests](#tests).
+
+## Logs
+
+The layer writes into `reticulayer\` next to `Sims.exe`:
+
+| File | Content |
+|---|---|
+| `reticulayer.log` | events: instance, device, the settings read, shaders recognised and patched, twins made, the toggles, problems. Appended; each session starts with a `==== reticulayer session` line. |
+| `reticulayer_summary.txt` | a table of the draws by shader, sampler and texture size, with counts per feature. Rewritten every 600 frames and at exit. |
+| `version_proxy.log` | what the proxy did. Rewritten at each start. |
+| `vulkan_loader.log` | Wine / Proton only: the Vulkan loader's messages. Rewritten at each start, at most 1 MiB. |
+
+## Wine / Proton
+
+Two things stop the normal path under Wine. Wine's own `vulkan-1.dll` loads no Windows layers, and the game runs
+elevated, so the official loader ignores `VK_ADD_LAYER_PATH` and finds layers only in the registry. When `ntdll`
+exports `wine_get_version`, the proxy therefore also:
+
+- writes `HKLM\SOFTWARE\Khronos\Vulkan\ExplicitLayers`, value `<path of VkLayer_reticulayer.json>` = 0 (`REG_DWORD`,
+  32-bit view, in the game's prefix), unless it is already there;
+- loads the official 32-bit loader from `reticulayer-wine\vulkan-1.dll` by its full path, so that the game's later
+  load of `vulkan-1.dll` gets that module instead of Wine's;
+- logs the Vulkan drivers registered in the prefix, sets `VK_LOADER_DEBUG=error,warn,layer` and copies the loader's
+  messages to `reticulayer\vulkan_loader.log`.
+
+`reticulayer-wine\vulkan-1.dll` in this repository is the Khronos Vulkan loader 1.3.250.0 for 32-bit Windows,
+unchanged, with its licence next to it.
+
+## Build and test
+
+### Build
+
+`build.bat` compiles everything with MSVC for x86 into `out\`:
+
+- `reticulayer.dll` from `reticulayer.cpp`, with `reticulayer.def` (exports) and `reticulayer.rc` (the font);
+- `version.dll` from `proxy\version_proxy.cpp` and `proxy\version.def`;
+- `ovtest.exe` from `ovtest.cpp`;
+- `trtest.exe` from `trtest.cpp`.
+
+The two DLLs are the files to install. They use `/O2 /MT` with the C runtime from Windows' `ucrtbase.dll`, so nothing
+has to be installed with them. Set `VCVARS` to the path of `vcvars32.bat` when Visual Studio is not at the default path
+in the script.
+
+The layer is one translation unit: `reticulayer.cpp` holds the Vulkan hooks and includes the rest.
+
+| File | Part |
+|---|---|
+| `rl_layer.h` | the loader interface and dispatch tables |
+| `rl_core.h` | logging, the recorded state, names and shared helpers |
+| `rl_config.h` | `reticulayer.ini`, the built-in defaults, each feature's state |
+| `rl_summary.h` | `reticulayer_summary.txt` |
+| `rl_vertex.h` | buffer and memory tracking, vertex reads (the measured scale) |
+| `rl_sets.h` | draw-state bookkeeping and shadow descriptor sets |
+| `rl_edge.h` | the world copy's edge filters and their passes |
+| `rl_text.h` | the font atlas twins |
+| `rl_panel.h` | `panel_scale` |
+| `rl_spcache.h` | `sprite_cache` |
+| `rl_gputiming.h` | `gpu_timing` |
+| `rl_debug.h` | Ctrl+F9 logging and vertex dumps |
+| `spvpatch.h` | the SPIR-V patcher and the compute passes |
+| `textredraw.h` | the glyph redraw |
+| `known_shaders.h` | the game's 33 shaders |
+
+### Tests
+
+`test.bat` copies `out\reticulayer.dll` to `out\test-layer\` (never the game's copy) and runs `ovtest.exe` against it
+once per setup, writing a fresh `reticulayer.ini` with a `[test]` section before each run. `ovtest` renders with the
+game's own shaders on the GPU and compares the pixels with CPU models of the filters, which read the same ini; the
+script also checks the layer's log for the expected lines. The setups cover:
+
+- each sprite feature, alone and combined as built in;
+- each world filter and each of its passes (the passes must give the same pixels as without them);
+- upscale with its options, the portraits and the font atlas rule;
+- text redraw candidates and twins (as nearest copies, so the pixels are exact);
+- panel scale at whole and fractional scales, with a depth attachment, panels made and destroyed with no present, a panel read back, and off;
+- the sprite cache (frames read from copies must match the frame drawn with the twin);
+- the filters off, `defaults=0`, no ini, the shipped `reticulayer.ini`, and the game's `[filter]` reading.
+
+`trtest.exe selftest` then redraws the game's fonts at whole and fractional scales and checks the Simoleon; it needs
+the game's `UIGraphics\UIGraphics.far` one folder up and is skipped without it. The run ends with `ALL TESTS PASSED`.
+
+The harness is set apart by environment variables: `RETICULAYER_FORCE=1` activates the layer outside `Sims.exe` and
+makes it read `[test]`; with `RETICULAYER_GAME_INI=1` it reads `[filter]` as the game does. The test copy loads through
+`test\VkLayer_reticulayer_test.json` as `VK_LAYER_reticulayer_test`.
+
+The game's shaders are not in this repository. When `test\shader_15.spv` is missing, `test.bat` runs
+`ovtest extract <Sims.exe> test`, which finds all 33 modules in `Sims.exe` (from `SIMS_EXE`, else `..\Sims.exe`) by
+their size and hash in `known_shaders.h` and writes them as `shader_NN.spv`. The modules are stored unencrypted, so
+this works with Steam's wrapped `Sims.exe` as well.

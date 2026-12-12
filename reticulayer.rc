@@ -1,0 +1,3 @@
+// The vendored outline font for the text redraw (Comic Sans MS regular plus the Simoleon at U+E000), carried in
+// reticulayer.dll and loaded from memory (textredraw.h, SetFontMemory).
+COMIC_TTF RCDATA "fonts/comic.ttf"

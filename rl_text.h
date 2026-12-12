@@ -1,0 +1,293 @@
+// rl_text.h: text_redraw= (font atlas twins).
+// Part of reticulayer.cpp's one translation unit, included there only.
+#pragma once
+
+static void FreeTwin(DeviceData* dd, AtlasTwin& t) {
+    if (t.view) dd->DestroyImageView(dd->device, t.view, nullptr);
+    if (t.img) dd->DestroyImage(dd->device, t.img, nullptr);
+    if (t.mem) dd->FreeMemory(dd->device, t.mem, nullptr);
+    if (t.stage) dd->DestroyBuffer(dd->device, t.stage, nullptr);
+    if (t.stageMem) dd->FreeMemory(dd->device, t.stageMem, nullptr);
+    t = AtlasTwin{};
+}
+
+static void StaleTwinShadows() {
+    for (auto& kv : g_sets)
+        for (auto& sh : kv.second.shadows)
+            if (sh.first & kTwinShadowKey) sh.second.stale = true;
+}
+
+// image `img`'s twin goes; recorded or running work may still read it, so it is destroyed 120 frames later
+static void BuryTwin(uint64_t img) {
+    g_atlasSrc.erase(img);
+    for (size_t i = 0; i < g_twinWant.size();)
+        if (g_twinWant[i].first == img) {
+            g_twinWant[i] = g_twinWant.back();
+            g_twinWant.pop_back();
+        } else
+            ++i;
+    auto it = g_twins.find(img);
+    if (it == g_twins.end()) return;
+    for (auto& t : it->second) g_twinGrave.emplace_back(g_frames + kGraveFrames, t);
+    g_twins.erase(it);
+    StaleTwinShadows();
+}
+
+// image `img`'s twin at scale k, if a draw recorded now into `cb` may read it
+static const AtlasTwin* UsableTwin(uint64_t img, uint32_t k, VkCommandBuffer cb) {
+    auto it = g_twins.find(img);
+    if (it == g_twins.end()) return nullptr;
+    for (auto& t : it->second)
+        if (t.q == k && t.view && (t.submitted || t.uploadCb == cb)) return &t;
+    return nullptr;
+}
+
+// text_redraw=: the copy of the set in which atlas views read their twins at scale k (the game's sampler kept)
+static VkDescriptorSet GetTwinShadow(DeviceData* dd, uint64_t setHandle, SetInfo& si, uint32_t k, VkCommandBuffer cb) {
+    auto existing = si.shadows.find(kTwinShadowKey | k);
+    if (existing != si.shadows.end() && existing->second.ds && !existing->second.stale) return existing->second.ds;
+    auto lit = g_layoutInfo.find(si.layout);
+    if (lit == g_layoutInfo.end() || lit->second.flags) return VK_NULL_HANDLE;
+    std::vector<VkDescriptorImageInfo> infos;
+    std::vector<VkWriteDescriptorSet> writes;
+    infos.reserve(si.b.size());
+    for (auto& kv : si.b) {
+        auto vit = g_views.find(kv.second.view);
+        if (vit == g_views.end()) continue;
+        const AtlasTwin* tw = UsableTwin(vit->second, k, cb);
+        if (!tw) continue;
+        uint32_t b = kv.first >> 16;
+        const LayoutBinding* lb = nullptr;
+        for (auto& x : lit->second.bindings)
+            if (x.binding == b) lb = &x;
+        if (!lb || (lb->type != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && lb->type != VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)) continue;
+        infos.push_back(VkDescriptorImageInfo{(VkSampler)kv.second.sampler, tw->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
+        VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        w.dstBinding = b;
+        w.dstArrayElement = kv.first & 0xffff;
+        w.descriptorCount = 1;
+        w.descriptorType = lb->type;
+        writes.push_back(w);
+    }
+    if (writes.empty()) return VK_NULL_HANDLE;
+    return FillShadow(dd, setHandle, si, kTwinShadowKey | k, lit->second, writes, infos);
+}
+
+// text_redraw=: font atlases get a twin at the UI scale, made when the game uploads the whole atlas
+// in one vkCmdCopyBufferToImage region: its texels are read from the mapped staging memory, and the twin's own upload
+// is recorded right after the game's copy, in the same command buffer. Magnified text draws into a full-size target
+// (those that take #15's text twin) then read the twin through a copy of their descriptor set, with the game's
+// pipeline and sampler. text_redraw=copy (debug) makes the twin a nearest copy: the text must look as with no filter.
+// the nearest copy at scale q (tr::Scaled(w) x tr::Scaled(h) texels) of src (w x h texels, rows not padded);
+// returns its width
+static uint32_t MakeTwinPixels(const uint8_t* src, uint32_t w, uint32_t h, uint32_t q, std::vector<uint8_t>& px) {
+    const uint32_t W = tr::Scaled(w, QS(q)), H = tr::Scaled(h, QS(q));
+    px.resize((size_t)W * H * 4);
+    if (QWhole(q)) {
+        const uint32_t k = q / kQ;
+        for (uint32_t y = 0; y < H; ++y)
+            for (uint32_t x = 0; x < W; ++x) memcpy(&px[((size_t)y * W + x) * 4], &src[((size_t)(y / k) * w + x / k) * 4], 4);
+        return W;
+    }
+    const double s = q / (double)kQ;
+    for (uint32_t y = 0; y < H; ++y) {
+        const uint32_t sy = (std::min)(h - 1, (uint32_t)((y + 0.5) / s));
+        for (uint32_t x = 0; x < W; ++x)
+            memcpy(&px[((size_t)y * W + x) * 4], &src[((size_t)sy * w + (std::min)(w - 1, (uint32_t)((x + 0.5) / s))) * 4], 4);
+    }
+    return W;
+}
+
+// returns a log line ("" = nothing to report). Called under g_st.
+static std::string BuildTwin(DeviceData* dd, VkCommandBuffer cb, uint64_t img, uint32_t q) {
+    auto ait = g_atlasSrc.find(img);
+    if (ait == g_atlasSrc.end() || ait->second.failed || q < kMinScale * kQ || q > kRedrawMaxScale * kQ) return "";
+    AtlasSrc& as = ait->second;
+    as.tried.insert(q);
+    auto tw = g_twins.find(img);
+    if (tw != g_twins.end())
+        for (auto& t : tw->second)
+            if (t.q == q) return "";
+    char b[200];
+    std::vector<uint8_t> px;
+    const uint32_t W = MakeTwinPixels(as.px.data(), as.w, as.h, q, px), H = tr::Scaled(as.h, QS(q));
+    std::string note;
+    if (g_redraw == kRedrawFonts) {
+        // the fonts, once; the result per atlas content and scale (the game uploads some atlases again as new images)
+        static std::vector<tr::Font> fonts;
+        static std::string fontErr;
+        static bool loaded = false;
+        static std::unordered_map<uint64_t, std::pair<std::vector<uint8_t>, std::string>> cache;
+        if (!loaded) {
+            loaded = true;
+            if (!tr::LoadFonts(g_dllDir + L"\\UIGraphics\\UIGraphics.far", fonts, fontErr)) fonts.clear();
+            {  // the vendored outline font, carried in this DLL (resource COMIC_TTF, reticulayer.rc), else the installed one
+                HMODULE self = nullptr;
+                GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                   reinterpret_cast<LPCWSTR>(&InitPaths), &self);
+                HRSRC r = self ? FindResourceW(self, L"COMIC_TTF", MAKEINTRESOURCEW(10) /*RT_RCDATA*/) : nullptr;
+                HGLOBAL g = r ? LoadResource(self, r) : nullptr;
+                const void* p = g ? LockResource(g) : nullptr;
+                if (p) tr::SetFontMemory(p, SizeofResource(self, r));
+            }
+        }
+        const uint64_t hsh = (as.hash ^ (uint64_t)q << 20) * 1099511628211ull;
+        auto cit = cache.find(hsh);
+        if (cit != cache.end()) {
+            px = cit->second.first;
+            note = cit->second.second + ", as before";
+            as.font = true;
+        } else {
+            // contents no font matched before (any scale) are not matched again
+            static std::set<uint64_t> noFontHash;
+            if (noFontHash.count(as.hash)) {
+                as.failed = true;
+                std::vector<uint8_t>().swap(as.px);
+                return "";
+            }
+            tr::Report rep;
+            std::string err = fontErr;
+            const ULONGLONG t0 = GetTickCount64();
+            if (fonts.empty() || !tr::Redraw(fonts, as.px.data(), as.w, as.w, as.h, QS(q), g_redrawGate, px, rep, err, g_redrawSimoleon)) {
+                as.failed = true;
+                std::vector<uint8_t>().swap(as.px);  // no twin at any scale: the texels are not needed
+                ++g_noFontN, g_noFontMs += GetTickCount64() - t0;
+                if (err == "no font found") noFontHash.insert(as.hash);
+                // images that hold no font at all (the game has many 512x8 strips) are reported once per size
+                static std::set<uint64_t> noFontSizes;
+                if (err == "no font found" && !noFontSizes.insert((uint64_t)as.w << 32 | as.h).second) return "";
+                snprintf(b, sizeof b, "text redraw: I%d %ux%u not redrawn (%s, %llu ms): it keeps its look", as.id, as.w, as.h,
+                         err.c_str(), (unsigned long long)(GetTickCount64() - t0));
+                return b;
+            }
+            as.font = true;
+            char nb[520];
+            snprintf(nb, sizeof nb, "%s, outline from %s, %d of %d glyphs redrawn (bitmap scaled for: %s), %d fitted into their cells (up to %.2f px over%s%s), %.0f ms", rep.font.c_str(),
+                     rep.outline.c_str(), rep.redrawn, rep.matched, rep.kept.empty() ? "none" : rep.kept.c_str(), rep.squeezed, rep.overMax,
+                     rep.clipped.empty() ? "" : "; cut off: ", rep.clipped.c_str(), rep.ms);
+            note = nb;
+            if (g_redrawSimoleon) note += "; Simoleon: " + (rep.simoleon.empty() ? std::string("no '$' in this font") : rep.simoleon);
+            if (cache.size() < 128) cache[hsh] = std::make_pair(px, note);
+        }
+    } else {
+        as.font = true;  // copy (debug): every candidate counts as a font
+    }
+    AtlasTwin t;
+    t.w = W, t.h = H, t.q = q, t.id = as.id, t.uploadCb = cb, t.madeFrame = g_frames;
+    // staging buffer, filled now
+    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bci.size = px.size();
+    bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    bool ok = dd->CreateBuffer(dd->device, &bci, nullptr, &t.stage) == VK_SUCCESS;
+    if (ok) {
+        VkMemoryRequirements mr;
+        dd->GetBufferMemoryRequirements(dd->device, t.stage, &mr);
+        int mt = MemType(dd, mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        ai.allocationSize = mr.size;
+        ai.memoryTypeIndex = (uint32_t)mt;
+        void* p = nullptr;
+        ok = mt >= 0 && dd->AllocateMemory(dd->device, &ai, nullptr, &t.stageMem) == VK_SUCCESS &&
+             dd->BindBufferMemory(dd->device, t.stage, t.stageMem, 0) == VK_SUCCESS &&
+             dd->MapMemory(dd->device, t.stageMem, 0, VK_WHOLE_SIZE, 0, &p) == VK_SUCCESS;
+        if (ok) {
+            memcpy(p, px.data(), px.size());
+            dd->UnmapMemory(dd->device, t.stageMem);
+        }
+    }
+    // the twin image and its view
+    if (ok)
+        ok = !MakeImage(dd, Image2D(as.fmt, W, H, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT), &t.img, &t.mem, &t.view);
+    if (!ok) {
+        FreeTwin(dd, t);
+        snprintf(b, sizeof b, "text redraw: I%d %ux%u: twin at %sx FAILED (memory, image or view)", as.id, as.w, as.h, QStr(q).c_str());
+        return b;
+    }
+    // its upload, recorded now (after the game's copy, or at the start of a command buffer)
+    VkImageMemoryBarrier ib{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    ib.srcQueueFamilyIndex = ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    ib.image = t.img;
+    ib.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    ib.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    ib.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    ib.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    dd->CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &ib);
+    VkBufferImageCopy c{};
+    c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    c.imageExtent = {W, H, 1};
+    dd->CmdCopyBufferToImage(cb, t.stage, t.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+    ib.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    ib.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    ib.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    ib.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    dd->CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &ib);
+    // the staging buffer goes once the copy has surely run
+    AtlasTwin st;
+    st.stage = t.stage, st.stageMem = t.stageMem;
+    t.stage = VK_NULL_HANDLE, t.stageMem = VK_NULL_HANDLE;
+    g_twinGrave.emplace_back(g_frames + kGraveFrames, st);
+    g_twins[img].push_back(t);
+    StaleTwinShadows();
+    ++g_twinsMade;
+    std::string msg(512, '\0');
+    msg.resize(snprintf(&msg[0], msg.size(), "text redraw: twin of I%d %ux%u at %sx made, %ux%u (", as.id, as.w, as.h, QStr(q).c_str(), W, H));
+    msg += g_redraw == kRedrawCopy ? "copy" : note;  // the note can be long (kept glyphs, Simoleon)
+    msg += ")";
+    return msg;
+}
+
+// At the game's upload of a font atlas: its texels are kept (for twins at any scale), and the twin at the expected
+// scale is made right away (the last scale measured, whole or fractional, else the swapchain height / 720
+// rounded down: 4K 3, 1440p 2), its upload recorded right after the game's copy, in the same command buffer.
+// Returns a log line ("" = nothing to report).
+static std::string MakeTwin(DeviceData* dd, VkCommandBuffer cb, VkBuffer buf, VkImage img, uint32_t n, const VkBufferImageCopy* rg) {
+    std::lock_guard<std::mutex> l(g_st);
+    auto ii = g_images.find((uint64_t)img);
+    if (ii == g_images.end()) return "";
+    BuryTwin((uint64_t)img);  // any upload replaces the twins
+    const ImageInfo& im = ii->second;
+    // font atlases and the wider candidates (big fonts)
+    if (im.w < (std::min)(g_textMinW, kRedrawMinW) || im.w < (std::min)(g_textAspect, g_redrawAspect) * im.h || im.h > kRedrawMaxH ||
+        !Is32BitColour(im.fmt))
+        return "";
+    char b[200];
+    const VkBufferImageCopy& r = rg[0];
+    if (n != 1 || r.imageOffset.x || r.imageOffset.y || r.imageExtent.width != im.w || r.imageExtent.height != im.h ||
+        r.imageSubresource.mipLevel || r.imageSubresource.baseArrayLayer) {
+        snprintf(b, sizeof b, "text redraw: I%d %ux%u not uploaded whole (%u regions): no twin", im.id, im.w, im.h, n);
+        return b;
+    }
+    auto bi = g_bufMem.find((uint64_t)buf);
+    auto mi = bi == g_bufMem.end() ? g_memMap.end() : g_memMap.find(bi->second.mem);
+    const uint32_t rl = r.bufferRowLength ? r.bufferRowLength : im.w;
+    const uint64_t at = bi == g_bufMem.end() ? 0 : bi->second.off + r.bufferOffset;
+    const uint64_t need = ((uint64_t)rl * (im.h - 1) + im.w) * 4;
+    std::vector<uint8_t> src((size_t)need);
+    if (mi == g_memMap.end() || at < mi->second.off ||
+        (mi->second.size != VK_WHOLE_SIZE && at + need > mi->second.off + mi->second.size) ||
+        !SafeCopy(src.data(), mi->second.ptr + (at - mi->second.off), (size_t)need)) {
+        snprintf(b, sizeof b, "text redraw: I%d %ux%u: staging memory not readable: no twin", im.id, im.w, im.h);
+        return b;
+    }
+    AtlasSrc as;
+    as.w = im.w, as.h = im.h, as.fmt = im.fmt, as.id = im.id;
+    as.px.resize((size_t)im.w * im.h * 4);
+    for (uint32_t y = 0; y < im.h; ++y) memcpy(&as.px[(size_t)y * im.w * 4], &src[(size_t)y * rl * 4], (size_t)im.w * 4);
+    uint64_t hsh = 1469598103934665603ull ^ ((uint64_t)im.w << 32 | im.h);
+    for (size_t i = 0; i < as.px.size(); ++i) hsh = (hsh ^ as.px[i]) * 1099511628211ull;
+    as.hash = hsh;
+    g_atlasSrc[(uint64_t)img] = std::move(as);
+    uint32_t q = g_lastScale;
+    if (!q) {
+        uint32_t k = 0;
+        for (auto& sc : g_swapchains) k = std::max(k, sc.second.imageExtent.height / 720);
+        q = (std::min)(k, kRedrawMaxScale) * kQ;
+    }
+    if (q < kMinScale * kQ) {
+        snprintf(b, sizeof b, "text redraw: I%d %ux%u kept: its twin is made when text from it is first drawn magnified", im.id,
+                 im.w, im.h);
+        return b;
+    }
+    return BuildTwin(dd, cb, (uint64_t)img, q);
+}
