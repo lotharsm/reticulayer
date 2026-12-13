@@ -22,7 +22,8 @@ copy, and when it is loaded:
    disable variable), then adds the game folder to `VK_ADD_LAYER_PATH` and the layer to `VK_INSTANCE_LAYERS`, for this
    process only. Under Wine it also does the steps in [Wine / Proton](#wine--proton).
 5. It applies `res_1080_15x` (see [1920x1080 at 1.5x](#1920x1080-at-15x)), `swap_images` (see
-   [Three swapchain images](#three-swapchain-images)) and `fast_sprites` (see [Faster sprite conversion](#faster-sprite-conversion-fast_sprites)), with or without the layer.
+   [Three swapchain images](#three-swapchain-images)), `read_ahead` (see [Shorter zoom pauses](#shorter-zoom-pauses-read_ahead))
+   and `fast_sprites` (see [Faster sprite conversion](#faster-sprite-conversion-fast_sprites)), with or without the layer.
 
 **Fallback name `version.dll`.** For when another mod already uses `msvfw32.dll`, the same file also works renamed to
 `version.dll` (until 2026-12-12 the default name). `Sims.exe` imports that DLL too, it is not a KnownDLL either. The
@@ -272,6 +273,27 @@ late hook and with the same byte check as `res_1080_15x` (and after SimsModLoade
 lot, 4K, vsync): far and middle 30 -> 60 fps, closest 60. It costs up to one frame more latency and one more swapchain
 image.
 
+## Shorter zoom pauses (`read_ahead`)
+
+Key `read_ahead`, applied by the proxy; `read_ahead=0` (or `defaults=0` without the key) turns it off. A zoom level
+change pauses the game for about 200 ms at 4K, and about half of that is file reading. The game reads its object files
+(`Objects.far`, `Trees.iff` and others) without a buffer, about 128 bytes per `ReadFile`, so one level change makes some
+35 000 calls. The data comes from the Windows file cache, so all of that time is call overhead. The proxy points
+`Sims.exe`'s `ReadFile`, `SetFilePointer`, `SetFilePointerEx` and `CloseHandle` imports at its own functions; it sets
+all four or none. A handle gets a 32 KB window when it is a synchronous `.far` or `.iff` file inside the game's folder,
+opened without write access and without `FILE_FLAG_NO_BUFFERING`. Small reads are copied from the window, and seeks
+inside it make no call. A read of 32 KB or more goes straight into the game's memory. `CloseHandle` drops the window.
+The saves (outside the game folder, written while the game runs), other handles and overlapped reads go straight
+through. The game gets the same bytes, results and positions. One known limit: the handle's own file pointer may stand
+at the window's end, which matters only if another module reads the same handle.
+
+Measured 2026-12-13 at 4K on the Mayer lot, zooming across the levels:
+
+- Each level change paused 108-114 ms instead of 186-213 ms.
+- A capture of the closest view was pixel-identical to one without the key.
+
+The test harness checks the window against the system with 600 000 random reads and seeks (`ratest.exe`).
+
 ## Faster sprite conversion (`fast_sprites`)
 
 Key `fast_sprites`, applied by the proxy at the game's first display call (with `res_1080_15x` and `swap_images`, after
@@ -294,7 +316,7 @@ and times both. Measured 2026-12-13 at 4K on the Mayer lot (zooming across all l
 ## Settings
 
 `reticulayer.ini` sits next to `Sims.exe`; the layer reads its `[filter]` section when the game creates its device, and
-the proxy reads `res_1080_15x`, `swap_images` and `fast_sprites` at start. Every value a feature uses is built in (the `kDef...` constants in
+the proxy reads `res_1080_15x`, `swap_images`, `read_ahead` and `fast_sprites` at start. Every value a feature uses is built in (the `kDef...` constants in
 `rl_config.h`). The ini only switches:
 
 - a key set to `0` turns its feature off;
@@ -328,6 +350,7 @@ the proxy reads `res_1080_15x`, `swap_images` and `fast_sprites` at start. Every
 | `panel_scale` | small UI targets at the UI scale | |
 | `res_1080_15x` | 1920x1080 with a 1.5x UI (proxy) | |
 | `swap_images` | 3 swapchain images instead of 2 (proxy) | |
+| `read_ahead` | the game's .far / .iff reads through a 32 KB window (shorter zoom pauses) (proxy) | |
 | `fast_sprites` | the proxy converts the game's sprite pixels (same bytes, shorter zoom pauses); `fast_sprites_check=1` (debug) compares every sprite with the game's (proxy) | |
 | `crt` | CRT scanlines and aperture grille on the screen; off unless `crt=on` | |
 | `edge_aa` | edge smoothing on the world copy | |
@@ -344,7 +367,7 @@ the proxy reads `res_1080_15x`, `swap_images` and `fast_sprites` at start. Every
 | `gpu_timing` | debug, off unless set: one frame's GPU time per draw kind and pass, every 3 s | |
 | `frame_stats` | debug, off unless set: frame rate and frame times once a second | |
 
-Ctrl+F11 (while a game window has the focus) switches every feature above except `panel_scale`, `res_1080_15x`, `swap_images`, `fast_sprites` and
+Ctrl+F11 (while a game window has the focus) switches every feature above except `panel_scale`, `res_1080_15x`, `swap_images`, `read_ahead`, `fast_sprites` and
 the two debug keys. It works only while at least one of `smooth`, `edge_aa`, `upscale` and `crt` is on. Ctrl+F9 logs the next
 frame's render passes and draws as `seq` lines.
 
@@ -397,6 +420,7 @@ for 32-bit Windows, unchanged (so its signature still holds), and its licence as
 - `msvfw32.dll` from `proxy\version_proxy.cpp` and `proxy\version.def` (also works renamed to `version.dll`);
 - `ovtest.exe` from `ovtest.cpp`;
 - `trtest.exe` from `trtest.cpp`;
+- `ratest.exe` from `proxy\ratest.cpp`;
 - `reticulayer-wine.dll` from `proxy\reticulayer-wine.rc` (only needed under Wine / Proton).
 
 The two DLLs are the files to install, plus `reticulayer-wine.dll` under Wine / Proton. The DLLs use `/O2 /MT` with the C
@@ -440,7 +464,8 @@ script also checks the layer's log for the expected lines. The setups cover:
 - the filters off, `defaults=0`, no ini, the shipped `reticulayer.ini`, and the game's `[filter]` reading.
 
 `trtest.exe selftest` then redraws the game's fonts at whole and fractional scales and checks the Simoleon; it needs
-the game's `UIGraphics\UIGraphics.far` one folder up and is skipped without it. The run ends with `ALL TESTS PASSED`.
+the game's `UIGraphics\UIGraphics.far` one folder up and is skipped without it. `ratest.exe` runs the proxy's
+`read_ahead` against the system (random reads and seeks on a temporary file). The run ends with `ALL TESTS PASSED`.
 
 The harness is set apart by environment variables: `RETICULAYER_FORCE=1` activates the layer outside `Sims.exe` and
 makes it read `[test]`; with `RETICULAYER_GAME_INI=1` it reads `[filter]` as the game does. The test copy loads through

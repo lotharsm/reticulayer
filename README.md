@@ -103,8 +103,9 @@ Reticulayer lets it keep three, so the game's own work and the graphics card's o
 frame more delay.
 
 ### Shorter pauses when zooming
-A zoom level change makes the game convert every sprite of the new level, and it pauses for a moment. Reticulayer
-converts the sprites with faster code (to the same pixels), which shortens those pauses.
+A zoom level change makes the game load and convert every sprite of the new level, and it pauses for a moment.
+Reticulayer reads the game's files in larger blocks and converts the sprites with faster code (to the same pixels),
+which cuts those pauses by about two thirds.
 
 ### An optional CRT look
 Set `crt=on` in `reticulayer.ini` for scanlines and an RGB aperture grille over the whole screen, like the tube

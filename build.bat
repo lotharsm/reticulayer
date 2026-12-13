@@ -1,6 +1,6 @@
 @echo off
 rem Builds into out\: reticulayer.dll and the msvfw32.dll proxy (both 32-bit, the two files to install), and the test
-rem programs ovtest.exe and trtest.exe, with MSVC. Also reticulayer-wine.dll, the Vulkan loader for Wine / Proton.
+rem programs ovtest.exe, trtest.exe and ratest.exe, with MSVC. Also reticulayer-wine.dll, the Vulkan loader for Wine / Proton.
 rem The DLLs: hybrid CRT, the VC runtime linked in (/MT) and the C runtime library from Windows' ucrtbase.dll
 rem (Windows 10 and later, Wine/Proton built in), so nothing has to be installed.
 rem Needs Visual Studio 2017 or newer (any edition, or the Build Tools) with the C++ x86 build tools, found with
@@ -28,6 +28,7 @@ rc /nologo /fo out\reticulayer-wine.res proxy\reticulayer-wine.rc || exit /b 1
 link /nologo /dll /noentry /machine:x86 /out:out\reticulayer-wine.dll out\reticulayer-wine.res || exit /b 1
 cl /nologo /O2 /MT /EHsc /std:c++17 /W3 /Iinclude /D_CRT_SECURE_NO_WARNINGS ovtest.cpp /Fo:out\ /Fe:out\ovtest.exe || exit /b 1
 cl /nologo /O2 /MT /EHsc /std:c++17 /W3 /DNOMINMAX /DWIN32_LEAN_AND_MEAN /D_CRT_SECURE_NO_WARNINGS trtest.cpp /Fo:out\ /Fe:out\trtest.exe gdiplus.lib || exit /b 1
+cl /nologo /O2 /MT /EHsc /std:c++17 /W3 /DUNICODE /D_UNICODE proxy\ratest.cpp /Fo:out\ /Fe:out\ratest.exe advapi32.lib user32.lib || exit /b 1
 dumpbin /nologo /exports out\reticulayer.dll | findstr /r /c:"vk"
 dumpbin /nologo /exports out\msvfw32.dll | findstr /c:"number of functions"
 dumpbin /nologo /headers out\reticulayer.dll out\msvfw32.dll | findstr /c:"machine"
