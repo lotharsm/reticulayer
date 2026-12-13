@@ -241,10 +241,10 @@ Key `res_1080_15x`, applied by the proxy. The game's UI scale is a whole number,
 for 1280x720 and draws at 2x, and the result is shown at 1.5x on the 1080-line screen. The settings list still shows
 and saves 1920x1080.
 
-Only the Steam release's `Sims.exe` is patched. It is wrapped by Steam's DRM (a `.bind` section) and its code is
-decrypted only just before the game starts, so the proxy hooks `EnumDisplayDevicesA` and `EnumDisplaySettingsA` in its
-import table and patches at the first call of either. There it redirects the two places that read a mode's size to
-its own stubs, only if their bytes are exactly the expected ones. A `Sims.exe` without the wrapper is left alone.
+The Steam release's `Sims.exe` is wrapped by Steam's DRM (a `.bind` section) and its code is decrypted only just
+before the game starts, so the proxy hooks `EnumDisplayDevicesA` and `EnumDisplaySettingsA` in its import table and
+patches at the first call of either. A `Sims.exe` without the wrapper is patched the same way. There it redirects the
+two places that read a mode's size to its own stubs, only if their bytes are exactly the expected ones.
 `version_proxy.log` says whether the patch was applied, and at exit how often the game read the swapped size.
 
 ## SimsModLoader (other mods)

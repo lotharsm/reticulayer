@@ -304,9 +304,8 @@ static void WineSetup(const std::wstring& dir, const std::wstring& outDir, const
 // 1280x720 layout the game uses at 4K, drawn at 2x (2560x1440) and shrunk to the screen, i.e. the UI at 1.5x. On a 4K
 // screen 1920x1080 then looks like 3840x2160. The mode's size is read in two places (VA 0x6F2A3B, the mode found by
 // its saved name, and 0x6F2B1C, the fallback); both are redirected to the stubs below, only if their bytes are exactly
-// as in the known Sims.exe. Each stub does what the replaced code did, with 1920x1080 swapped for 1280x720. Only the
-// Steam release's Sims.exe, wrapped by Steam's DRM, is patched, at the game's first EnumDisplayDevicesA or
-// EnumDisplaySettingsA (see R1080Late); any other Sims.exe is left alone.
+// as in the known Sims.exe. Each stub does what the replaced code did, with 1920x1080 swapped for 1280x720. Patched at
+// the game's first EnumDisplayDevicesA or EnumDisplaySettingsA (see R1080Late).
 static DWORD g_r1080RetA = 0, g_r1080RetB = 0;
 static volatile LONG g_r1080Hits = 0;
 
@@ -423,6 +422,7 @@ static const wchar_t kR1080NotRestored[] = L"res_1080_15x: the code page's prote
 // game's own code runs by then. The function that reads the chosen mode's size (VA 0x6F21A0, both sites) calls
 // EnumDisplayDevicesA before either site on every path; EnumDisplaySettingsA (an older display check, which can be
 // skipped) is hooked too, so whichever comes first applies it. The same byte check decides there.
+// A Sims.exe without the wrapper takes the same path: there SimsModLoader's check must come first too (below).
 typedef BOOL(WINAPI* EnumDisplayDevicesAFn)(LPCSTR, DWORD, DISPLAY_DEVICEA*, DWORD);
 typedef BOOL(WINAPI* EnumDisplaySettingsAFn)(LPCSTR, DWORD, DEVMODEA*);
 static EnumDisplayDevicesAFn g_r1080DevNext = nullptr;
@@ -924,20 +924,11 @@ static void Res1080(const std::wstring& ini, Say say) {
     const std::wstring namesS = LateNames();
     if (namesS.empty()) return;
     const wchar_t* names = namesS.c_str();
-    // Only the Steam release is patched: its Sims.exe is wrapped by Steam's DRM, so the check waits for the first hooked
-    // call. RETICULAYER_R1080_DEFER=1 (tests) takes that path with any Sims.exe.
-    const bool defer = GetEnv(L"RETICULAYER_R1080_DEFER") == L"1";
-    if (defer) say(L"%ls: RETICULAYER_R1080_DEFER=1 (test): waits for the first hooked call", names);
-    const bool wrapped = SimsWrapped();
-    if (!wrapped && !defer) {
-        say(L"%ls: NOT applied: Sims.exe is not wrapped by Steam's DRM (not the Steam release)", names);
-    } else if (!R1080HookLate()) {
-        say(L"%ls: NOT applied: the code is encrypted at start, and Sims.exe's import table has no "
-            L"EnumDisplayDevicesA / EnumDisplaySettingsA entry to wait for", names);
-    } else {
-        say(L"%ls: %ls: checked and applied at the game's first EnumDisplayDevicesA or EnumDisplaySettingsA", names,
-            wrapped ? L"Sims.exe is wrapped by Steam's DRM (.bind), its code is encrypted at start" : L"test");
-    }
+    // wrapped by Steam's DRM or not: the byte checks at the game's first display call decide
+    if (!R1080HookLate())
+        say(L"%ls: NOT applied: Sims.exe's import table has no EnumDisplayDevicesA / EnumDisplaySettingsA entry to wait for", names);
+    else
+        say(L"%ls: checked and applied at the game's first EnumDisplayDevicesA or EnumDisplaySettingsA", names);
 }
 
 // ---- Layer activation ----
