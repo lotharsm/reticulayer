@@ -280,19 +280,20 @@ change pauses the game for about 200 ms at 4K, and about half of that is file re
 (`Objects.far`, `Trees.iff` and others) without a buffer, about 128 bytes per `ReadFile`, so one level change makes some
 35 000 calls. The data comes from the Windows file cache, so all of that time is call overhead. The proxy points
 `Sims.exe`'s `ReadFile`, `SetFilePointer`, `SetFilePointerEx` and `CloseHandle` imports at its own functions; it sets
-all four or none. A handle gets a 32 KB window when it is a synchronous `.far` or `.iff` file inside the game's folder,
-opened without write access and without `FILE_FLAG_NO_BUFFERING`. Small reads are copied from the window, and seeks
-inside it make no call. A read of 32 KB or more goes straight into the game's memory. `CloseHandle` drops the window.
-The saves (outside the game folder, written while the game runs), other handles and overlapped reads go straight
-through. The game gets the same bytes, results and positions. One known limit: the handle's own file pointer may stand
-at the window's end, which matters only if another module reads the same handle.
+all four or none. A handle gets a 32 KB window when it is a synchronous `.far` or `.iff` file inside the game's folder
+but not in its `UserData` folders, opened without write access and without `FILE_FLAG_NO_BUFFERING`. Small reads are
+copied from the window, and seeks inside it make no call. A read of 32 KB or more goes straight into the game's memory.
+`CloseHandle` drops the window. The `UserData` folders (the game writes there while it runs), other handles and
+overlapped reads go straight through. The game gets the same bytes, results and positions. One known limit: the handle's
+own file pointer may stand at the window's end, which matters only if another module reads the same handle.
 
 Measured 2026-12-13 at 4K on the Mayer lot, zooming across the levels:
 
 - Each level change paused 108-114 ms instead of 186-213 ms.
 - A capture of the closest view was pixel-identical to one without the key.
 
-The test harness checks the window against the system with 600 000 random reads and seeks (`ratest.exe`).
+The test harness checks the window against the system with 600 000 random reads and seeks, and that a file in a
+`UserData` folder gets none (`ratest.exe`).
 
 ## Faster sprite conversion (`fast_sprites`)
 

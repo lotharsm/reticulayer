@@ -683,9 +683,9 @@ static std::wstring GetEnv(const wchar_t* name);
 // ---- read_ahead (read_ahead=0 or defaults=0 turns it off) ----
 // The game reads its object files (Objects.far, Trees.iff, ...) unbuffered, about 128 bytes a ReadFile: tens of
 // thousands of calls per zoom level change. Sims.exe's ReadFile and SetFilePointer(Ex) on a read-only, synchronous
-// .far / .iff handle inside the game's folder (never the saves, which the game writes) are served from a 32 KB window
-// of the file (the same bytes); its CloseHandle drops the window. Every other handle, and any overlapped read, goes
-// straight through.
+// .far / .iff handle inside the game's folder (not in its UserData folders, which the game writes) are served from a
+// 32 KB window of the file (the same bytes); its CloseHandle drops the window. Every other handle, and any overlapped
+// read, goes straight through.
 // shortcut: the handle's own file pointer may stand at the window's end; only Sims.exe's imports know where the game
 // is. Fine while nothing else reads these handles (the game's own file stream), revisit if another module does.
 struct RaFile {
@@ -728,6 +728,14 @@ static bool RaReadOnlySync(HANDLE h) {
     return !write && (mode & 0x30) && !(mode & 0x8);
 }
 
+// UserData, UserData2, ...: the game writes the neighbourhoods there, so no window that could go stale
+static bool RaUserData(const wchar_t* rel) {
+    if (_wcsnicmp(rel, L"UserData", 8)) return false;
+    const wchar_t* r = rel + 8;
+    while (*r >= L'0' && *r <= L'9') ++r;
+    return *r == L'\\';
+}
+
 // the handle's window (under g_raCs), made at its first read or seek; null for a handle not to window
 static RaFile* RaOf(HANDLE h) {
     const auto it = g_ra.find(h);
@@ -739,7 +747,7 @@ static RaFile* RaOf(HANDLE h) {
     const size_t dn = wcslen(g_raDir);
     LARGE_INTEGER cur = {};
     if ((!_wcsicmp(ext, L".far") || !_wcsicmp(ext, L".iff")) && dn && !_wcsnicmp(p, g_raDir, dn) &&
-        GetFileType(h) == FILE_TYPE_DISK && RaReadOnlySync(h) &&
+        !RaUserData(p + dn) && GetFileType(h) == FILE_TYPE_DISK && RaReadOnlySync(h) &&
         g_raSeekEx(h, LARGE_INTEGER{}, &cur, FILE_CURRENT)) {
         f = new RaFile;
         f->pos = f->osPos = cur.QuadPart;

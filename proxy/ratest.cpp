@@ -54,7 +54,19 @@ int main() {
         RaCloseHandle(a);
         CloseHandle(b);
     }
-    // a file outside the folder (the saves): straight through
+    // a file in a UserData folder (the game writes those): straight through
+    const std::wstring ud = std::wstring(dir) + L"UserData3";
+    CreateDirectoryW(ud.c_str(), nullptr);
+    const std::wstring upath = ud + L"\\ratest.iff";
+    CopyFileW(path.c_str(), upath.c_str(), FALSE);
+    HANDLE u = CreateFileW(upath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    char u4[4];
+    DWORD gu = 0;
+    RaReadFile(u, u4, 4, &gu, nullptr);
+    RaCloseHandle(u);
+    DeleteFileW(upath.c_str());
+    RemoveDirectoryW(ud.c_str());
+    // a file outside the folder: straight through
     GetSystemDirectoryW(dir, MAX_PATH);
     RaSetDir(dir);
     HANDLE o = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -63,8 +75,8 @@ int main() {
     RaReadFile(o, c4, 4, &g4, nullptr);
     RaCloseHandle(o);
     DeleteFileW(path.c_str());
-    const bool ok = !fails && g_raFiles == 3 && g_raFills > 0 && g4 == 4;
-    printf("read_ahead: %d mismatches in 600000 operations; %ld window fills, %ld files (3 in the folder, 0 outside)%s\n",
+    const bool ok = !fails && g_raFiles == 3 && g_raFills > 0 && g4 == 4 && gu == 4;
+    printf("read_ahead: %d mismatches in 600000 operations; %ld window fills, %ld files (3 in the folder, 0 in UserData3 or outside)%s\n",
            fails, g_raFills, g_raFiles, ok ? "" : " FAILED");
     return !ok;
 }
