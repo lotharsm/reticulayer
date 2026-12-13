@@ -172,7 +172,7 @@ int main(int argc, char** argv) {
             hole22 |= atoi(tk[0] == '#' ? tk + 1 : tk) == 22;
             holeAnyRun = true;
         }
-        // built in 1 since 2026-12-10, as the layer reads it: 0 with defaults=0 unless set
+        // built in 1, as the layer reads it: 0 with defaults=0 unless set
         eaEnergyRun = GetPrivateProfileIntA("test", "edge_aa_energy", GetPrivateProfileIntA("test", "defaults", 1, ini) != 0 ? 1 : 0, ini) != 0;
         GetPrivateProfileStringA("test", "edge_depth", "0", b, sizeof b, ini);
         seam22 = seam22 && outlineMode && atof(b) > 0;

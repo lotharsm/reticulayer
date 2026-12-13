@@ -447,9 +447,9 @@ static void SpPresent(DeviceData* dd, uint64_t frame) {
     for (auto& x : g_spSkip) x = 0;
 }
 
-// sprite_cache=: the game's vertex memory is uncached for the CPU, where memcpy took 33 us per #26 draw (2.9 ms per
-// frame at the closest zoom) and 16-byte streaming loads (SSE4.1) 1.3 us: those, over the 16-byte blocks the range
-// touches (within the mapping: its start is 16-byte aligned and blocks do not cross pages)
+// sprite_cache=: the game's vertex memory is uncached for the CPU, where memcpy is slow and 16-byte streaming loads
+// (SSE4.1) are fast: those, over the 16-byte blocks the range touches (within the mapping: its start is 16-byte aligned
+// and blocks do not cross pages)
 static bool SpSse41() {
     static int has = -1;
     if (has < 0) {

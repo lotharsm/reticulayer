@@ -165,11 +165,11 @@ static bool g_rtQueues2 = false;
 static uint64_t g_rtFreedGpu = 0;  // twins freed by RtSubmitted
 static std::unordered_map<uint64_t, std::vector<VkImageLayout>> g_rpInit;  // render pass -> initial layout per attachment
 static std::unordered_map<uint64_t, std::vector<VkImageLayout>> g_rpFinal;  // render pass -> final layout per attachment
-// frame_stats=1 (debug, 2026-12-09): logs the frame rate once a second (frames, mean and worst frame time, draws per frame,
+// frame_stats=1 (debug): logs the frame rate once a second (frames, mean and worst frame time, draws per frame,
 // override on/off), to measure what the filters cost.
 static bool g_frameStats = false;
 static int g_gpuTiming = 0;  // gpu_timing=N (debug): every N seconds one frame's GPU time per draw kind and layer pass
-// sprite_cache=1 (built in since 2026-12-11, user): the #26 objects' patched shader (outline, FSR, marks) worked out once per texture pair instead of per
+// sprite_cache=1: the #26 objects' patched shader (outline, FSR, marks) worked out once per texture pair instead of per
 // pixel. A draw whose every quad shows its texture at a whole scale k (2-8, both axes), unflipped and axis-aligned, with
 // its pixel centres on the centres of a k-times copy (phase 0) and inside the texture, reads a copy of the patched
 // shader's result: the game's own #26 with nearest samplers (set 0 the colour copy, set 1 the aux copy) plus the mark
@@ -266,12 +266,11 @@ static bool g_endBias[100] = {};
 static float g_endBiasPx = 0.0f, g_endBiasAbs = 0.00002f;
 // fsr=<shader> ...: outline shaders whose colour comes from FSR 1's edge-adaptive upscaler (EASU)
 static bool g_fsr[100] = {};
-// sprite_sharp: the single-pass sharpen after EASU (Rule::fsrSharp) on the fsr shaders, built in 0.25 (user,
-// 2026-12-11, after the Goth lot A/B: +13-21 % fine detail, no halos); [test]: the strength given
+// sprite_sharp: the single-pass sharpen after EASU (Rule::fsrSharp) on the fsr shaders, built in 0.25; [test]:
+// the strength given
 static float g_spriteSharp = 0;
 // wall_gauss: the soft-edge outline of the soften shaders (walls) over the 12 fsr taps with Gauss weights, bilinear at
-// isolated texels (Rule::outlineGauss); built in sigma 0.7 (user, 2026-12-11, after the Goth lot A/B: smoother curves
-// and cut edges, fence openings kept); [test]: the sigma given
+// isolated texels (Rule::outlineGauss); built in sigma 0.7; [test]: the sigma given
 static float g_wallGauss = 0;
 // The world twin: one #15 twin bound only for the 1:1 #15 copy of a full-size render target into a target that is not
 // the swapchain (the game copies the finished world, one 3840x2160 target, into the frame, then draws the UI on top).
@@ -286,11 +285,11 @@ static bool g_worldAnySize = false;
 // edge_skip_1x=: where the game draws at 1x (its UI text measured at 1x on a full-size target: a 1080p screen), the world
 // copy keeps the game's own pipeline: edge_aa and every filter built on it (depth edges, creases, seam_blend, hole_fill)
 // and the depth copy are skipped. Tuned for the game's 2x and 3x, their reach covers too much of the 1x art (fences
-// come out wide and soft, user 2026-12-10). Unknown scale (no text measured yet): the filters stay.
+// come out wide and soft). Unknown scale (no text measured yet): the filters stay.
 static bool g_edgeSkip1x = false;
 static uint64_t g_edSkip1xDraws = 0;
 static bool EdgeSkipNow() { return g_edgeSkip1x && g_uiScale > 0 && g_uiScale < 1.25f; }  // under g_st
-// crt=on (opt-in, off unless set; user, 2026-12-11): the CRT look (spvpatch::PatchCrt) on every #15 draw into the
+// crt=on (opt-in, off unless set): the CRT look (spvpatch::PatchCrt) on every #15 draw into the
 // swapchain: the frame with the UI, and the videos. Two twins per #15 pipeline, scanline period 2 and 3 output pixels;
 // OnDraw takes max(2, round(screen height / 720)), at most 3 (3 at 2160: one line per pixel of the game's 1280x720
 // canvas). [test]: crt=1 picks by the target's height as the game does, crt=2 or 3 forces that period;
@@ -310,7 +309,7 @@ static std::unordered_map<uint64_t, VkPipeline> g_worldPipe;        // game #15 
 static float g_edgeDepth = 0;
 static const float kEdShape[4] = {0.002f, 0.4f, 0.7f, 5};
 // edge_crease=<strength 0..1> [angle] (with edge_depth): creases between flat surfaces without a depth step (a wall's top and face,
-// its foot on the floor), smoothed the same way (spvpatch::Rule::edgeCrease). Built in since 2026-12-09 (kDefEdgeCrease).
+// its foot on the floor), smoothed the same way (spvpatch::Rule::edgeCrease). Built in (kDefEdgeCrease).
 static float g_edgeCrease = 0, g_ecAng = 0.17f;
 struct WorldSrc {
     std::vector<uint32_t> code;  // the game's #15 code
@@ -333,8 +332,8 @@ static VkDescriptorSetLayout g_edDsl = VK_NULL_HANDLE;
 static VkSampler g_edSampler = VK_NULL_HANDLE;
 // crease_flags=1 (with edge_depth): the depth flags (steps, kinks, crease texels) come from a flag image that a compute
 // pass fills once per depth copy, right after it (spvpatch::DepthFlagsModule), instead of being worked out per pixel
-// from the depth by the world copy (spvpatch::Rule::edFlags). Same image, less work. Built in since 2026-12-10 (user, after
-// the in-game trial: far 24.2 -> 18.0 ms, close 31.0 -> 23.5 ms on the Mayer lot; kDefCreaseFlags).
+// from the depth by the world copy (spvpatch::Rule::edFlags). Same image, less work; built in
+// (kDefCreaseFlags).
 static bool g_creaseFlags = false;
 static VkDescriptorSetLayout g_fgDsl = VK_NULL_HANDLE;  // the flag pass: the depth copy (binding 0), the flags (binding 1)
 static VkPipelineLayout g_fgLayout = VK_NULL_HANDLE;
@@ -342,8 +341,8 @@ static VkPipeline g_fgPipe = VK_NULL_HANDLE;
 static uint64_t g_fgPasses = 0, g_fgSkipped = 0;
 // edge_aa_prepass=1 (16-bit products), with edge_depth: edge_aa's Sobel products come from a products image
 // that a compute pass fills from the world image once per depth copy (spvpatch::EdgeProductsModule), instead of 25 Sobels
-// over 49 colour texels per pixel in the world copy (spvpatch::Rule::eaPre). Built in (1) since 2026-12-10 (user, after
-// the 4K check: 19.8 -> 16.2 ms at the closest zoom, pixels within 1 level); 0 turns it off.
+// over 49 colour texels per pixel in the world copy (spvpatch::Rule::eaPre). Built in (1); the pixels
+// stay within 1 level; 0 turns it off.
 static bool g_eaPrepass = false;
 static VkDescriptorSetLayout g_ppDsl = VK_NULL_HANDLE;  // the products pass: the world image (binding 0), the products (binding 1)
 static VkPipelineLayout g_ppLayout = VK_NULL_HANDLE;
@@ -352,19 +351,19 @@ static uint64_t g_ppPasses = 0, g_ppSkipped = 0;
 // crease_mask=1 (32-bit), with crease_flags: each pixel's branch (depth-edge blur or crease blur), weight
 // (the crease blur's without its colour contrast) and direction come from a mask image that a compute pass fills from
 // the flag image right after the flag pass (spvpatch::CreaseMaskModule), so the world copy runs a blur only where its
-// weight is above 0 (spvpatch::Rule::ecMask). Built in since 2026-12-10 (user, after the 4K check: close 16.2 -> 14.0 ms,
-// far 11.1 -> 9.9 ms, the same image); 0 turns it off.
+// weight is above 0 (spvpatch::Rule::ecMask). Built in (the same image); 0
+// turns it off.
 static bool g_creaseMask = false;
 static VkDescriptorSetLayout g_mkDsl = VK_NULL_HANDLE;  // the mask pass: the flags (binding 0), the mask (binding 1)
 static VkPipelineLayout g_mkLayout = VK_NULL_HANDLE;
 static VkPipeline g_mkPipe = VK_NULL_HANDLE;
 static uint64_t g_mkPasses = 0;
-// pass_tiles=1 (built in since 2026-12-10, user; with edge_depth): the flag and mask passes load the texels each 8x8
+// pass_tiles=1 (built in; with edge_depth): the flag and mask passes load the texels each 8x8
 // group reads once into group-shared memory (spvpatch::TileLoad) instead of fetching every texel again for every pixel
-// that reads it (17 and 9-34 fetches per pixel). The same values and operations: the same image. (The products pass, 9
-// fetches of vec4, ran 0.05-0.08 ms slower with a tile at 4K: it keeps its fetches.)
+// that reads it (17 and 9-34 fetches per pixel). The same values and operations: the same image. (The products pass keeps
+// its 9 vec4 fetches: a tile made it slower.)
 static bool g_passTiles = false;
-// edge_off_skip=1 (built in since 2026-12-10, user; with edge_depth): while the override is off (Ctrl+F11, enabled=0) the depth copy and its flag,
+// edge_off_skip=1 (built in; with edge_depth): while the override is off (Ctrl+F11, enabled=0) the depth copy and its flag,
 // products and mask passes are not recorded (nothing reads them then: the world copy is the game's own). The copy is
 // marked stale, so a world copy recorded after the override is turned on again draws without depth edges until its
 // world pass has been copied again (the toggle comes at a present, so normally the next frame's copy is recorded
@@ -412,7 +411,7 @@ static std::map<uint64_t, uint64_t> g_edImgs;  // world image -> the depth image
 static std::map<uint64_t, EdCopy> g_edCopies;  // world depth image -> our copy
 static std::vector<std::pair<uint64_t, EdCopy>> g_edGrave;  // copies of destroyed depth images, destroyed a few frames later
 static uint64_t g_edCopyCount = 0, g_edDraws = 0, g_edFallback = 0;
-// edge_defer_copy=1 (built in since 2026-12-10, user; with edge_depth): the depth copy and its flag, mask and
+// edge_defer_copy=1 (built in; with edge_depth): the depth copy and its flag, mask and
 // products passes after a world pass are recorded late, at the end of the command buffer or just before something
 // there could change the depth or discard the world images (a transfer into the depth, a barrier from the undefined layout, another pass that attaches
 // them or has a depth attachment, secondary command buffers, the game's compute state). Layout changes by the game's
@@ -420,8 +419,8 @@ static uint64_t g_edCopyCount = 0, g_edDraws = 0, g_edFallback = 0;
 // not waited for (the products pass then reads the colour the world copy reads). When the same world pass begins
 // again first, the waiting copy is dropped: that pass's own copy replaces it before anything read it. With a pie menu
 // open the game draws a second pass into the world image each frame (after a colour-only pass, barriers that move the
-// world depth to a shader-read layout and back, and a blit of the dimmed circle into it), and everything ran twice
-// (+3.4 ms at 4K); now once.
+// world depth to a shader-read layout and back, and a blit of the dimmed circle into it), and everything ran twice;
+// now once.
 static bool g_edDefer = false;
 static uint64_t g_edDeferred = 0, g_edDropped = 0, g_edDeferMiss = 0;
 static std::map<std::string, uint64_t> g_edFlushWhy;  // what made the waiting parts be recorded (for the summary)
@@ -445,19 +444,19 @@ static bool g_fsrCoherence[100] = {};
 // fsr_alpha=<shader> ...: with outline and fsr, alpha from EASU over all taps instead of the nearest kept texel's
 static bool g_fsrAlpha[100] = {};
 // corner_alpha=<shader> ...: with outline, alpha from the kept 2x2 corners (bilinear) instead of the nearest kept texel's;
-// built-in default 26 27 28 since 2026-12-10 (user, after the in-game A/B)
+// built-in default 26 27 28
 static bool g_cornerAlpha[100] = {};
 // seam_blend=<shader> ...: those sprites mark the alpha of pixels at their piece's ends (spvpatch.h, Rule::seamMark; by
 // dual-source blending), and the world copy blends where two marks meet (Rule::seamBlend); needs edge_depth (its depth
-// copy). Built-in default 22 26 27 28 since 2026-12-09, floors (21) added 2026-12-10.
+// copy). Built-in default 21 22 26 27 28.
 static bool g_seamMark[100] = {};
 static bool g_seamAny = false;
 static bool g_dualSrc = false;  // seam_blend / hole_fill: every live device was created with dualSrcBlend (DualSrcUpdate)
 static std::unordered_map<uint64_t, bool> g_seamModules;  // sprite twin modules that write marks (dual-source output)
 // hole_fill=<shader> ...: those sprites mark the alpha of their opaque pixels where drawn magnified 2.62x or more
 // (spvpatch.h, Rule::holeMark; by dual-source blending), and the world copy fills 1- and 2-pixel holes that all their
-// neighbours' marks and depth enclose (Rule::holeFill); needs edge_depth. Built in (kDefHoleFill: 26 27 28) since
-// 2026-12-10 (user); `hole_fill=` with nothing after it turns it off.
+// neighbours' marks and depth enclose (Rule::holeFill); needs edge_depth. Built in (kDefHoleFill: 26 27 28);
+// `hole_fill=` with nothing after it turns it off.
 static bool g_holeMark[100] = {};
 static bool g_holeAny = false;
 // upscale=<shader> ...: 2D shaders (#15: pictures, UI, text) whose magnified draws get FSR 1 EASU for colour and
@@ -471,38 +470,36 @@ static bool g_upscaleBranch = false;  // upscale_branch= (built in 1): skip the 
 static float g_upscaleSoft = 0;     // upscale_soft=: how far the upscale twins move towards bilinear (softer edges)
 static uint64_t g_smoothDraws = 0, g_shadowAllocs = 0, g_shadowFills = 0, g_shadowFails = 0;
 
-// Built-in defaults: the setup confirmed in game (later entries carry the date they were made built in). Each feature
-// runs with the value here; reticulayer.ini only switches it on or off (see Ini below), and defaults=0 makes missing keys
-// off (the tests use that).
+// Built-in defaults: the setup confirmed in game. Each feature runs with the value here; reticulayer.ini only switches
+// it on or off (see Ini below), and defaults=0 makes missing keys off (the tests use that).
 static const wchar_t kDefSmooth[] = L"21:0.0 22:0.0 23:0.0 26:0.0 27:0.0 28:0.0 31:0.0";
 static const wchar_t kDefOutline[] = L"21 22 23 26 27 28 31";
 static const wchar_t kDefSoften[] = L"22";
 static const wchar_t kDefEndBias[] = L"22";
 static const wchar_t kDefFsr[] = L"21 22 23 26 27 28 31";
 static const wchar_t kDefUpscale[] = L"15";
-static const wchar_t kDefUpscaleSharp[] = L"1";  // UI and catalog icons a bit sharper (asked for 2026-12-07)
-static const wchar_t kDefCoherence[] = L"26 27 28 31";  // EASU coherence gate on objects and terrain (review 2026-12-07)
-static const wchar_t kDefEdgeAA[] = L"1";       // edge_aa (smoothing along straight edges) (user, 2026-12-08)
-static const wchar_t kDefEdgeDepth[] = L"1";    // edge_depth (outlines from the world depth, with edge_aa) (user, 2026-12-09)
-static const wchar_t kDefEdgeCrease[] = L"1";   // edge_crease (creases from the world depth, with edge_depth) (user, 2026-12-09)
-static const int kDefEaEnergy = 1;              // edge_aa_energy (edge_aa coherence from the energy-weighted tensor) (user, 2026-12-10)
-static const int kDefEaPrepass = 1;            // edge_aa_prepass (edge_aa's Sobel products from a compute pass, 16-bit; 4K close 19.8 -> 16.2 ms) (user, 2026-12-10)
-static const int kDefEdgeSkip1x = 1;           // edge_skip_1x (world edge filters off where the game draws at 1x: 1080p fences crisp) (user, 2026-12-10)
-static const int kDefUpscaleBranch = 1;         // upscale_branch (skip the upscale filter where not magnified; same image, less GPU time) (user, 2026-12-10)
-static const int kDefEdDefer = 1;             // edge_defer_copy (the depth copy recorded late, dropped when the world pass repeats; pie menu open -3 to -3.7 ms at 4K, same image) (user, 2026-12-10)
-static const int kDefCreaseMask = 1;            // crease_mask (blur branches and weights from a compute pass, 32-bit; same image, 4K close 16.2 -> 14.0 ms) (user, 2026-12-10)
-static const int kDefCreaseFlags = 1;           // crease_flags (depth flags from a compute pass; same image, less GPU time) (user, 2026-12-10)
-static const int kDefPassTiles = 1;             // pass_tiles (flag and mask passes read through group-shared tiles; same image, 4K -0.6 to -0.75 ms) (user, 2026-12-10)
-static const int kDefSpCache = 1;              // sprite_cache (#26 copies per texture, 16-bit; tie bias; 4K closest 13.0 -> 12.1 ms) (user, 2026-12-11)
-static const int kDefEdOffSkip = 1;             // edge_off_skip (no depth copy or passes with the override off; 4K off -2.3 to -2.6 ms, same image) (user, 2026-12-10)
-// keys built in after an in-game check (dates per entry)
-static const wchar_t kDefSeamBlend[] = L"21 22 26 27 28";  // seam_blend on floors (user, 2026-12-10), walls and objects (user, 2026-12-09)
-static const wchar_t kDefTextRedraw[] = L"1";            // UI text redrawn from Comic Sans MS at the UI scale (user, 2026-12-08)
-static const wchar_t kDefPanelScale[] = L"1";            // small UI targets drawn at the UI scale (user, 2026-12-08)
-static const int kDefRedrawSimoleon = 1;                 // text_redraw_simoleon (Simoleon from the embedded font's U+E000) (user, 2026-12-09)
-static const wchar_t kDefFsrAlpha[] = L"23";            // bubble icons: EASU alpha, no grey hatch on the ink (2026-12-08)
-static const wchar_t kDefCornerAlpha[] = L"26 27 28";    // objects: alpha from the kept corners, see-through art fades smoothly (user, 2026-12-10)
-static const wchar_t kDefHoleFill[] = L"26 27 28";       // objects: enclosed 1-2 pixel holes filled at 2.62x and more (user, 2026-12-10)
+static const wchar_t kDefUpscaleSharp[] = L"1";  // UI and catalog icons a bit sharper
+static const wchar_t kDefCoherence[] = L"26 27 28 31";  // EASU coherence gate on objects and terrain
+static const wchar_t kDefEdgeAA[] = L"1";       // edge_aa (smoothing along straight edges)
+static const wchar_t kDefEdgeDepth[] = L"1";    // edge_depth (outlines from the world depth, with edge_aa)
+static const wchar_t kDefEdgeCrease[] = L"1";   // edge_crease (creases from the world depth, with edge_depth)
+static const int kDefEaEnergy = 1;              // edge_aa_energy (edge_aa coherence from the energy-weighted tensor)
+static const int kDefEaPrepass = 1;            // edge_aa_prepass (edge_aa's Sobel products from a compute pass, 16-bit)
+static const int kDefEdgeSkip1x = 1;           // edge_skip_1x (world edge filters off where the game draws at 1x: 1080p fences crisp)
+static const int kDefUpscaleBranch = 1;         // upscale_branch (skip the upscale filter where not magnified; same image, less GPU time)
+static const int kDefEdDefer = 1;             // edge_defer_copy (the depth copy recorded late, dropped when the world pass repeats; same image)
+static const int kDefCreaseMask = 1;            // crease_mask (blur branches and weights from a compute pass, 32-bit; same image)
+static const int kDefCreaseFlags = 1;           // crease_flags (depth flags from a compute pass; same image, less GPU time)
+static const int kDefPassTiles = 1;             // pass_tiles (flag and mask passes read through group-shared tiles; same image)
+static const int kDefSpCache = 1;              // sprite_cache (#26 copies per texture, 16-bit; tie bias)
+static const int kDefEdOffSkip = 1;             // edge_off_skip (no depth copy or passes with the override off; same image)
+static const wchar_t kDefSeamBlend[] = L"21 22 26 27 28";  // seam_blend on floors, walls and objects
+static const wchar_t kDefTextRedraw[] = L"1";            // UI text redrawn from Comic Sans MS at the UI scale
+static const wchar_t kDefPanelScale[] = L"1";            // small UI targets drawn at the UI scale
+static const int kDefRedrawSimoleon = 1;                 // text_redraw_simoleon (Simoleon from the embedded font's U+E000)
+static const wchar_t kDefFsrAlpha[] = L"23";            // bubble icons: EASU alpha, no grey hatch on the ink
+static const wchar_t kDefCornerAlpha[] = L"26 27 28";    // objects: alpha from the kept corners, see-through art fades smoothly
+static const wchar_t kDefHoleFill[] = L"26 27 28";       // objects: enclosed 1-2 pixel holes filled at 2.62x and more
 static const wchar_t kDefUpscaleSoft[] = L"0.3";         // softer UI and icon edges
 static const wchar_t kDefPortraits[] = L"0 0.4 180x135"; // family portraits: no sharpen, soft 0.4
 // soft_bias 4 0.002, end_bias 0 0.00002, upscale_min 1.25, upscale_text_atlas 512 10: fixed values (the harness's [test]
@@ -765,7 +762,7 @@ static void LoadConfig() {
         ini.Fix(L"text_redraw_atlas", L"", ab);
         const float asp = ab[0] ? (float)_wtof(ab) : 0;
         if (asp >= 1 && asp <= 64) g_redrawAspect = asp;
-        // built in since 2026-12-09 (user, after the in-game check); text_redraw_simoleon=0 turns it off
+        // built in; text_redraw_simoleon=0 turns it off
         g_redrawSimoleon = ini.Var(L"text_redraw_simoleon", kDefRedrawSimoleon) == 1;
         if (g_redraw)
         {

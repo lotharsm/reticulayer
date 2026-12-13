@@ -297,7 +297,7 @@ static void WineSetup(const std::wstring& dir, const std::wstring& outDir, const
     }
 }
 
-// ---- res_1080_15x (built in since 2026-12-10, user; res_1080_15x=0 or defaults=0 turns it off): the 1920x1080 setting draws the UI at 1.5x ----
+// ---- res_1080_15x (res_1080_15x=0 or defaults=0 turns it off): the 1920x1080 setting draws the UI at 1.5x ----
 // The game's UI scale is a whole number, floor(height / 600), and its layout (canvas) is the chosen mode divided by
 // it: 1920x1080 gives scale 1 and a 1920x1080 layout, everything at 1x. With the key, the game gets 1280x720 as the
 // mode's size whenever the chosen mode is 1920x1080 (the list still shows 1920x1080, and saves it by that name): the
@@ -463,14 +463,14 @@ static void R1080LetModLoaderCheck() {
     if (slot && ret) CallFromGame(reinterpret_cast<FARPROC>((UINT_PTR)*slot), ret);
 }
 
-// ---- swap_images (built in since 2026-12-13; swap_images=0 or defaults=0 turns it off): 3 swapchain images instead of the game's 2 ----
+// ---- swap_images (swap_images=0 or defaults=0 turns it off): 3 swapchain images instead of the game's 2 ----
 // With 2 images (FIFO) the game's CPU work and the GPU's run one after the other; once both together pass one refresh,
-// every frame waits for a second vblank: 30 fps at far and middle zoom on a lot at 4K. A third image lets them overlap:
-// 60 fps at every zoom (Mayer lot, 2026-12-13), for up to one frame more latency and one more swapchain image. The game
-// asks for its count at VA 0x744548 (`push 2`, the count argument of its swapchain function 0x74BCE0) and keeps the
-// count it gets ([swapchain+0x28]) as the bound of its colour+depth framebuffer loop, so it must change there: the
-// layer asking the driver for 3 instead left image 2 without that framebuffer, and the game crashed. One byte, 2 -> 3,
-// only if the code around it is exactly as in the known Sims.exe. Applied with res_1080_15x's late patch (see R1080Late).
+// every frame waits for a second vblank (30 fps). A third image lets them overlap, for up to one frame more latency
+// and one more swapchain image. The game asks for its count at VA 0x744548 (`push 2`, the count argument of its
+// swapchain function 0x74BCE0) and keeps the count it gets ([swapchain+0x28]) as the bound of its colour+depth
+// framebuffer loop, so it must change there: the layer asking the driver for 3 instead left image 2 without that
+// framebuffer, and the game crashed. One byte, 2 -> 3, only if the code around it is exactly as in the known
+// Sims.exe. Applied with res_1080_15x's late patch (see R1080Late).
 static bool g_swap3Want = false;
 
 static const char* Swap3Apply() {
@@ -489,14 +489,14 @@ static const char* Swap3Apply() {
     return nullptr;
 }
 
-// ---- fast_sprites (built in since 2026-12-13; fast_sprites=0 or defaults=0 turns it off) ----
+// ---- fast_sprites (fast_sprites=0 or defaults=0 turns it off) ----
 // The game's sprite pixel conversion (VA 0x679C30, its one caller at 0x67A7F0)
 // done by FastPix. Each pixel is a palette index and an alpha byte; the game makes it premultiplied 32-bit colour at
 // 5-6-5 precision, with a virtual call per pixel to a colour-key test. A zoom level change converts every sprite of
-// the new level: in Magic Town ~55 % of a 0.66-0.85 s stall (free-zoom notes 8v). FastPix gives the same bytes, with
-// the colour-key test inline when it is the game's (thunk 0x406070 -> 0x7396B0: magenta at full alpha is left out);
-// any other test: the game's own conversion. fast_sprites_check=1 (debug): the game's conversion runs too, into a
-// copy, and every pixel is compared (version_proxy.log at exit).
+// the new level, the larger part of its pause. FastPix gives the same bytes, with the colour-key test inline when it is
+// the game's (thunk 0x406070 -> 0x7396B0: magenta at full alpha is left out); any other test: the game's own
+// conversion. fast_sprites_check=1 (debug): the game's conversion runs too, into a copy, and every pixel is compared
+// (version_proxy.log at exit).
 static int g_fastPix = 0;  // 1 on, 2 on and checked
 static DWORD g_pixOrig = 0, g_pixThunk = 0, g_pixKey = 0;
 static volatile LONG g_pixCalls = 0, g_pixOther = 0, g_pixBad = 0, g_pixBadCalls = 0;
@@ -680,12 +680,12 @@ static bool SimsWrapped() {
 
 static std::wstring GetEnv(const wchar_t* name);
 
-// ---- read_ahead (built in since 2026-12-13; read_ahead=0 or defaults=0 turns it off) ----
-// The game reads its object files (Objects.far, Trees.iff, ...) unbuffered, about
-// 128 bytes a ReadFile: one zoom level change made ~35 000 calls, ~90 ms of its ~200 ms. Sims.exe's ReadFile and
-// SetFilePointer(Ex) on a read-only, synchronous .far / .iff handle inside the game's folder (never the saves, which the
-// game writes) are served from a 32 KB window of the file (the same bytes); its CloseHandle drops the window. Every
-// other handle, and any overlapped read, goes straight through.
+// ---- read_ahead (read_ahead=0 or defaults=0 turns it off) ----
+// The game reads its object files (Objects.far, Trees.iff, ...) unbuffered, about 128 bytes a ReadFile: tens of
+// thousands of calls per zoom level change. Sims.exe's ReadFile and SetFilePointer(Ex) on a read-only, synchronous
+// .far / .iff handle inside the game's folder (never the saves, which the game writes) are served from a 32 KB window
+// of the file (the same bytes); its CloseHandle drops the window. Every other handle, and any overlapped read, goes
+// straight through.
 // shortcut: the handle's own file pointer may stand at the window's end; only Sims.exe's imports know where the game
 // is. Fine while nothing else reads these handles (the game's own file stream), revisit if another module does.
 struct RaFile {

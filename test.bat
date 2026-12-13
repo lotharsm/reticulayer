@@ -201,7 +201,7 @@ findstr /c:"flag module with group tiles" "%M%\ptile-flags.txt" >nul || (echo FA
 for %%T in (edgedepth edgecrease edgeseam edgehole) do call :ptile %%T 1 plain || set FAIL=1
 call :ptile edgedepth 1 energy || set FAIL=1
 call :ptile edgehole 1 defer || set FAIL=1
-rem built in (user, 2026-12-10): the defaults alone give the tiled passes
+rem built in: the defaults alone give the tiled passes
 if exist "%M%\reticulayer\reticulayer.log" del "%M%\reticulayer\reticulayer.log"
 > "%M%\reticulayer.ini" (echo [test]& echo defaults=1& echo world_any_size=1)
 rem (the run's own model knows the keys of its mode only, not the whole built-in setup: its result is not counted here)
