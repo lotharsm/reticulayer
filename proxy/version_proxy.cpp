@@ -690,6 +690,19 @@ static bool SimsWrapped() {
     return false;
 }
 
+// which Sims.exe this is, for reports after a game update: its link time stamp, image size, file size and DRM wrapper
+static std::wstring SimsVersion(const wchar_t* exe) {
+    BYTE* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    WIN32_FILE_ATTRIBUTE_DATA fa = {};
+    const unsigned long long size =
+        GetFileAttributesExW(exe, GetFileExInfoStandard, &fa) ? (unsigned long long)fa.nFileSizeHigh << 32 | fa.nFileSizeLow : 0;
+    wchar_t b[200];
+    swprintf(b, 200, L"Sims.exe: PE time stamp 0x%08lX, image size 0x%lX, file size %llu bytes, Steam DRM wrapper: %ls",
+             nt->FileHeader.TimeDateStamp, nt->OptionalHeader.SizeOfImage, size, SimsWrapped() ? L"yes" : L"no");
+    return b;
+}
+
 static std::wstring GetEnv(const wchar_t* name);
 
 // ---- read_ahead (read_ahead=0 or defaults=0 turns it off) ----
@@ -994,6 +1007,7 @@ static void Activate(HMODULE self) {
     GetLocalTime(&st);
     say(L"Reticulayer proxy %ls %04d-%02d-%02d %02d:%02d:%02d in %ls", buf + dir.size() + 1, st.wYear, st.wMonth,
         st.wDay, st.wHour, st.wMinute, st.wSecond, exe);
+    say(L"%ls", SimsVersion(exe).c_str());
 
     if (GetEnv(L"DISABLE_RETICULAYER") == L"1") {
         say(L"DISABLE_RETICULAYER=1: layer not enabled");

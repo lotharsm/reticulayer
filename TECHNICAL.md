@@ -245,7 +245,9 @@ The Steam release's `Sims.exe` is wrapped by Steam's DRM (a `.bind` section) and
 before the game starts, so the proxy hooks `EnumDisplayDevicesA` and `EnumDisplaySettingsA` in its import table and
 patches at the first call of either. A `Sims.exe` without the wrapper is patched the same way. There it redirects the
 two places that read a mode's size to its own stubs, only if their bytes are exactly the expected ones.
-`version_proxy.log` says whether the patch was applied, and at exit how often the game read the swapped size.
+`version_proxy.log` says whether the patch was applied, and at exit how often the game read the swapped size. Its
+second line identifies the `Sims.exe` (link time stamp, image size, file size, DRM wrapper), for reports after a game
+update.
 
 ## SimsModLoader (other mods)
 
