@@ -32,6 +32,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string>
+#include <vector>
 
 #define LAYER_NAME L"VK_LAYER_reticulayer"
 #define LAYER_JSON L"VkLayer_reticulayer.json"
@@ -487,11 +488,108 @@ static const char* Swap3Apply() {
     return nullptr;
 }
 
+// ---- fast_sprites (built in since 2026-12-13; fast_sprites=0 or defaults=0 turns it off) ----
+// The game's sprite pixel conversion (VA 0x679C30, its one caller at 0x67A7F0)
+// done by FastPix. Each pixel is a palette index and an alpha byte; the game makes it premultiplied 32-bit colour at
+// 5-6-5 precision, with a virtual call per pixel to a colour-key test. A zoom level change converts every sprite of
+// the new level: in Magic Town ~55 % of a 0.66-0.85 s stall (free-zoom notes 8v). FastPix gives the same bytes, with
+// the colour-key test inline when it is the game's (thunk 0x406070 -> 0x7396B0: magenta at full alpha is left out);
+// any other test: the game's own conversion. fast_sprites_check=1 (debug): the game's conversion runs too, into a
+// copy, and every pixel is compared (version_proxy.log at exit).
+static int g_fastPix = 0;  // 1 on, 2 on and checked
+static DWORD g_pixOrig = 0, g_pixThunk = 0, g_pixKey = 0;
+static volatile LONG g_pixCalls = 0, g_pixOther = 0, g_pixBad = 0, g_pixBadCalls = 0;
+static volatile LONGLONG g_pixCount = 0, g_pixTicks = 0, g_pixRefTicks = 0;  // RefTicks: the game's own conversion, when checked
+typedef void(__cdecl* PixFn)(void*, const WORD*, DWORD**, BYTE*);
+
+static inline DWORD PixOne(DWORD pal, unsigned v, bool key) {
+    const DWORD c = (pal & 0xFFFFFF) | (DWORD)(v >> 8) << 24;
+    if (key && (BYTE)(c >> 16) >= 0xF8 && (BYTE)(c >> 8) <= 3 && (BYTE)c >= 0xF8 && c >> 24 >= 0xF8) return 0;
+    const unsigned a = c >> 24, q = a > 0xF8 ? 0xFF : (a + 6) & 0xF8;
+    const unsigned b = ((c & 0xF8) * q + 128) / 255 & 0xF8, g = (((c >> 8) & 0xFC) * q + 128) / 255 & 0xFC,
+                   r = (((c >> 16) & 0xF8) * q + 128) / 255 & 0xF8;
+    return b | g << 8 | r << 16 | q << 24;
+}
+
+// s: {image, part}: the palette at image+0xC (256 entries), the pixels at *(image+0x40C) from part+8 on; wh: width,
+// height (16 bit each); *outp: where the colours go; opt+0x24: the colour-key test object, or null
+static void __cdecl FastPix(BYTE** s, const WORD* wh, DWORD** outp, BYTE* opt) {
+    LARGE_INTEGER q0, q1;
+    QueryPerformanceCounter(&q0);
+    BYTE* test = *reinterpret_cast<BYTE**>(opt + 0x24);
+    const bool key = test != nullptr;
+    if (test && ((*reinterpret_cast<DWORD**>(test))[2] != g_pixThunk || *reinterpret_cast<DWORD*>(test + 4) != g_pixKey)) {
+        InterlockedIncrement(&g_pixOther);
+        reinterpret_cast<PixFn>(g_pixOrig)(s, wh, outp, opt);
+        return;
+    }
+    const DWORD* pal = reinterpret_cast<const DWORD*>(s[0] + 0xC);
+    const WORD* src = *reinterpret_cast<WORD**>(s[0] + 0x40C) + *reinterpret_cast<DWORD*>(s[1] + 8);
+    const DWORD n = (DWORD)wh[0] * wh[1];
+    DWORD* out = *outp;
+    // alpha above 0xF8 is full (the colour only rounded to 5-6-5), below 2 is none: those two from a table
+    DWORD full[256];
+    for (int i = 0; i < 256; ++i) full[i] = PixOne(pal[i], 0xFF00, key);
+    for (DWORD i = 0; i < n; ++i) {
+        const unsigned v = src[i], a = v >> 8;
+        out[i] = a > 0xF8 ? full[v & 0xFF] : a < 2 ? 0 : PixOne(pal[v & 0xFF], v, key);
+    }
+    QueryPerformanceCounter(&q1);
+    InterlockedExchangeAdd64(&g_pixTicks, q1.QuadPart - q0.QuadPart);
+    InterlockedExchangeAdd64(&g_pixCount, n);
+    InterlockedIncrement(&g_pixCalls);
+    if (g_fastPix != 2 || !n) return;
+    std::vector<DWORD> ref(n);
+    DWORD* refp = ref.data();
+    QueryPerformanceCounter(&q0);
+    reinterpret_cast<PixFn>(g_pixOrig)(s, wh, &refp, opt);
+    QueryPerformanceCounter(&q1);
+    InterlockedExchangeAdd64(&g_pixRefTicks, q1.QuadPart - q0.QuadPart);
+    LONG bad = 0;
+    for (DWORD i = 0; i < n; ++i) bad += out[i] != ref[i];
+    if (bad && InterlockedIncrement(&g_pixBadCalls) <= 5)
+        for (DWORD i = 0; i < n; ++i)
+            if (out[i] != ref[i]) {
+                ProxyLogLater(L"fast_sprites check: pixel %lu of %lu (value %04X, palette %08X, key %d): game %08X, ours %08X", i, n,
+                              src[i], pal[src[i] & 0xFF], key, ref[i], out[i]);
+                break;
+            }
+    InterlockedExchangeAdd(&g_pixBad, bad);
+}
+
+static void FastPixApply() {
+    if (!g_fastPix) return;
+    const DWORD base = (DWORD)(UINT_PTR)GetModuleHandleW(nullptr);
+    BYTE* site = (BYTE*)(UINT_PTR)(base + 0x27A7F0);
+    static const BYTE kHead[6] = {0x55, 0x8B, 0xEC, 0x6A, 0xFF, 0x68};  // push ebp; mov ebp,esp; push -1; push imm32
+    static const BYTE kKey[14] = {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0xC8, 0xC1, 0xE9, 0x10, 0x80, 0xF9, 0xF8};
+    static const BYTE kThunk[6] = {0x55, 0x8B, 0xEC, 0x6A, 0xFF, 0x68};
+    const BYTE* orig = (const BYTE*)(UINT_PTR)(base + 0x279C30);
+    const BYTE* conv = orig + 0x70;  // the loop: movzx ecx,word ptr [edi+esi*2]; movzx eax,cl; shr ecx,8; mov eax,[edx+eax*4]
+    static const BYTE kLoop[14] = {0x0F, 0xB7, 0x0C, 0x77, 0x0F, 0xB6, 0xC1, 0xC1, 0xE9, 0x08, 0x8B, 0x04, 0x82, 0x89};
+    if (site[0] != 0xE8 || (DWORD)(UINT_PTR)(site + 5 + *reinterpret_cast<const int32_t*>(site + 1)) != base + 0x279C30 ||
+        memcmp(orig, kHead, 6) || memcmp(conv, kLoop, sizeof kLoop) || memcmp((BYTE*)(UINT_PTR)(base + 0x3396B0), kKey, sizeof kKey) ||
+        memcmp((BYTE*)(UINT_PTR)(base + 0x6070), kThunk, 6)) {
+        ProxyLogLater(L"fast_sprites: NOT applied: the sprite conversion at 0x679C30 is not as expected");
+        return;
+    }
+    g_pixOrig = base + 0x279C30, g_pixThunk = base + 0x6070, g_pixKey = base + 0x3396B0;
+    DWORD old = 0;
+    if (!VirtualProtect(site, 5, PAGE_EXECUTE_READWRITE, &old)) return;
+    const int32_t rel = (int32_t)((UINT_PTR)&FastPix - (UINT_PTR)(site + 5));
+    memcpy(site + 1, &rel, 4);
+    VirtualProtect(site, 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), site, 5);
+    ProxyLogLater(g_fastPix == 2 ? L"fast_sprites: applied, every sprite checked against the game's conversion (fast_sprites_check=1)"
+                                 : L"fast_sprites: applied: sprite pixels converted by the proxy");
+}
+
 static bool g_r1080Want = false;
 
 // the keys that patch the game at the late hook, for the log
 static std::wstring LateNames() {
-    const std::wstring s = std::wstring(g_r1080Want ? L", res_1080_15x" : L"") + (g_swap3Want ? L", swap_images" : L"");
+    const std::wstring s = std::wstring(g_r1080Want ? L", res_1080_15x" : L"") + (g_swap3Want ? L", swap_images" : L"") +
+                           (g_fastPix ? L", fast_sprites" : L"");
     return s.empty() ? s : s.substr(2);
 }
 
@@ -504,6 +602,7 @@ static void R1080Late(const char* via) {
         if (swhy) ProxyLogLater(L"swap_images: NOT applied at the game's first %hs: %hs", via, swhy);
         else ProxyLogLater(L"swap_images: the game asks for 3 swapchain images (applied at the game's first %hs)", via);
     }
+    FastPixApply();
     if (!g_r1080Want) return;
     bool notRestored = false;
     const char* why = R1080Apply(&notRestored);
@@ -580,7 +679,7 @@ static bool SimsWrapped() {
 
 static std::wstring GetEnv(const wchar_t* name);
 
-// res_1080_15x and swap_images patch the game's code at the same late hook
+// res_1080_15x, swap_images and fast_sprites patch the game's code at the same late hook
 template <class Say>
 static void Res1080(const std::wstring& ini, Say say) {
     const int def = GetPrivateProfileIntW(L"filter", L"defaults", 1, ini.c_str()) != 0 ? 1 : 0;  // like the layer
@@ -588,6 +687,9 @@ static void Res1080(const std::wstring& ini, Say say) {
     g_swap3Want = GetPrivateProfileIntW(L"filter", L"swap_images", def, ini.c_str()) != 0;
     if (!g_r1080Want) say(L"res_1080_15x: off (res_1080_15x=0, or defaults=0 without the key)");
     if (!g_swap3Want) say(L"swap_images: off (swap_images=0, or defaults=0 without the key)");
+    g_fastPix = GetPrivateProfileIntW(L"filter", L"fast_sprites", def, ini.c_str()) ? (GetPrivateProfileIntW(L"filter", L"fast_sprites_check", 0, ini.c_str()) ? 2 : 1) : 0;
+    if (g_fastPix) say(L"fast_sprites: on (applied at the game's first display call)");
+    else say(L"fast_sprites: off (fast_sprites=0, or defaults=0 without the key)");
     const std::wstring namesS = LateNames();
     if (namesS.empty()) return;
     const wchar_t* names = namesS.c_str();
@@ -704,10 +806,17 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) Activate(h);
     if (reason == DLL_PROCESS_DETACH && g_r1080Waiting)  // the hooked calls never came
         ProxyLogLater(L"%ls: NOT applied: the game never called EnumDisplayDevicesA / EnumDisplaySettingsA", LateNames().c_str());
-    if (reason == DLL_PROCESS_DETACH && g_r1080On && g_proxyLog[0]) {  // how often the game asked, at the end
+    if (reason == DLL_PROCESS_DETACH && (g_r1080On || g_pixOrig) && g_proxyLog[0]) {  // counters, at the end
         FILE* f = nullptr;
         if (_wfopen_s(&f, g_proxyLog, L"a") == 0 && f) {
-            fwprintf(f, L"res_1080_15x: 1920x1080 given as 1280x720 %ld times this session\n", g_r1080Hits);
+            if (g_r1080On) fwprintf(f, L"res_1080_15x: 1920x1080 given as 1280x720 %ld times this session\n", g_r1080Hits);
+            if (g_pixOrig) {
+                LARGE_INTEGER fq;
+                QueryPerformanceFrequency(&fq);
+                fwprintf(f, L"fast_sprites: %ld sprites, %lld pixels converted in %.1f ms; %ld left to the game (another colour-key test)", g_pixCalls, g_pixCount, 1000.0 * g_pixTicks / fq.QuadPart, g_pixOther);
+                if (g_fastPix == 2) fwprintf(f, L"; check: the game's own conversion of the same took %.1f ms, %ld pixels differ, in %ld sprites", 1000.0 * g_pixRefTicks / fq.QuadPart, g_pixBad, g_pixBadCalls);
+                fputwc(L'\n', f);
+            }
             fclose(f);
         }
     }

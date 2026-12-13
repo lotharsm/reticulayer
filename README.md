@@ -102,6 +102,10 @@ The game normally keeps only two frames in flight, so on a lot at 4K with vsync 
 Reticulayer lets it keep three, so the game's own work and the graphics card's overlap and it holds 60, for up to one
 frame more delay.
 
+### Shorter pauses when zooming
+A zoom level change makes the game convert every sprite of the new level, and it pauses for a moment. Reticulayer
+converts the sprites with faster code (to the same pixels), which shortens those pauses.
+
 ### An optional CRT look
 Set `crt=on` in `reticulayer.ini` for scanlines and an RGB aperture grille over the whole screen, like the tube
 monitors the game was made for. At 4K every pixel row of the game's interface becomes one scanline; bright areas glow

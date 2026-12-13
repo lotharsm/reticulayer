@@ -21,8 +21,8 @@ copy, and when it is loaded:
    when its content differs; the manifest points at `.\reticulayer.dll` and names `DISABLE_RETICULAYER=1` as its
    disable variable), then adds the game folder to `VK_ADD_LAYER_PATH` and the layer to `VK_INSTANCE_LAYERS`, for this
    process only. Under Wine it also does the steps in [Wine / Proton](#wine--proton).
-5. It applies `res_1080_15x` (see [1920x1080 at 1.5x](#1920x1080-at-15x)) and `swap_images` (see
-   [Three swapchain images](#three-swapchain-images)), with or without the layer.
+5. It applies `res_1080_15x` (see [1920x1080 at 1.5x](#1920x1080-at-15x)), `swap_images` (see
+   [Three swapchain images](#three-swapchain-images)) and `fast_sprites` (see [Faster sprite conversion](#faster-sprite-conversion-fast_sprites)), with or without the layer.
 
 **Fallback name `version.dll`.** For when another mod already uses `msvfw32.dll`, the same file also works renamed to
 `version.dll` (until 2026-12-12 the default name). `Sims.exe` imports that DLL too, it is not a KnownDLL either. The
@@ -272,10 +272,29 @@ late hook and with the same byte check as `res_1080_15x` (and after SimsModLoade
 lot, 4K, vsync): far and middle 30 -> 60 fps, closest 60. It costs up to one frame more latency and one more swapchain
 image.
 
+## Faster sprite conversion (`fast_sprites`)
+
+Key `fast_sprites`, applied by the proxy at the game's first display call (with `res_1080_15x` and `swap_images`, after
+SimsModLoader's check); `fast_sprites=0` (or `defaults=0` without the key) turns it off. A zoom level change converts
+every sprite of the new level: each pixel is a palette index and an alpha byte, which the game turns into premultiplied
+32-bit colour at 5-6-5 precision (VA 0x679C30), with a virtual call per pixel to a colour-key test (magenta at full
+alpha is left out). Measured in Magic Town, that conversion was about 55 % of a 0.66-0.85 s level-change pause, file
+reading about 2 %. The proxy points the function's one call (VA 0x67A7F0) at its own `FastPix`, which gives the same
+bytes: the colour-key test inline when the sprite uses the game's own (thunk VA 0x406070 calling VA 0x7396B0); any other
+test goes to the game's conversion. Pixels with full alpha (above 0xF8) or none (below 2) come from a 256-entry table
+per sprite. The call, the function's head and loop, the thunk and the test are checked byte for byte first; otherwise
+the proxy leaves the game alone and logs why. At exit `version_proxy.log` gets the sprite and pixel counts and the time.
+
+`fast_sprites_check=1` (debug) also runs the game's own conversion on every sprite, into a copy, compares every pixel
+and times both. Measured 2026-12-13 at 4K on the Mayer lot (zooming across all levels):
+
+- 3 884 sprites, 19.3 million pixels: 0 pixels differ; 34 ms against the game's 341 ms.
+- Level changes paused 39-71 ms instead of 84-106 ms.
+
 ## Settings
 
 `reticulayer.ini` sits next to `Sims.exe`; the layer reads its `[filter]` section when the game creates its device, and
-the proxy reads `res_1080_15x` and `swap_images` at start. Every value a feature uses is built in (the `kDef...` constants in
+the proxy reads `res_1080_15x`, `swap_images` and `fast_sprites` at start. Every value a feature uses is built in (the `kDef...` constants in
 `rl_config.h`). The ini only switches:
 
 - a key set to `0` turns its feature off;
@@ -309,6 +328,7 @@ the proxy reads `res_1080_15x` and `swap_images` at start. Every value a feature
 | `panel_scale` | small UI targets at the UI scale | |
 | `res_1080_15x` | 1920x1080 with a 1.5x UI (proxy) | |
 | `swap_images` | 3 swapchain images instead of 2 (proxy) | |
+| `fast_sprites` | the proxy converts the game's sprite pixels (same bytes, shorter zoom pauses); `fast_sprites_check=1` (debug) compares every sprite with the game's (proxy) | |
 | `crt` | CRT scanlines and aperture grille on the screen; off unless `crt=on` | |
 | `edge_aa` | edge smoothing on the world copy | |
 | `edge_aa_energy` | energy-weighted tensor | `edge_aa` |
@@ -324,7 +344,7 @@ the proxy reads `res_1080_15x` and `swap_images` at start. Every value a feature
 | `gpu_timing` | debug, off unless set: one frame's GPU time per draw kind and pass, every 3 s | |
 | `frame_stats` | debug, off unless set: frame rate and frame times once a second | |
 
-Ctrl+F11 (while a game window has the focus) switches every feature above except `panel_scale`, `res_1080_15x`, `swap_images` and
+Ctrl+F11 (while a game window has the focus) switches every feature above except `panel_scale`, `res_1080_15x`, `swap_images`, `fast_sprites` and
 the two debug keys. It works only while at least one of `smooth`, `edge_aa`, `upscale` and `crt` is on. Ctrl+F9 logs the next
 frame's render passes and draws as `seq` lines.
 
