@@ -515,6 +515,8 @@ static inline DWORD PixOne(DWORD pal, unsigned v, bool key) {
 // s: {image, part}: the palette at image+0xC (256 entries), the pixels at *(image+0x40C) from part+8 on; wh: width,
 // height (16 bit each); *outp: where the colours go; opt+0x24: the colour-key test object, or null
 static void __cdecl FastPix(BYTE** s, const WORD* wh, DWORD** outp, BYTE* opt) {
+    const DWORD n = (DWORD)wh[0] * wh[1];
+    if (!n) return;  // the game reads opt only per pixel: nothing to read then
     LARGE_INTEGER q0, q1;
     QueryPerformanceCounter(&q0);
     BYTE* test = *reinterpret_cast<BYTE**>(opt + 0x24);
@@ -526,7 +528,6 @@ static void __cdecl FastPix(BYTE** s, const WORD* wh, DWORD** outp, BYTE* opt) {
     }
     const DWORD* pal = reinterpret_cast<const DWORD*>(s[0] + 0xC);
     const WORD* src = *reinterpret_cast<WORD**>(s[0] + 0x40C) + *reinterpret_cast<DWORD*>(s[1] + 8);
-    const DWORD n = (DWORD)wh[0] * wh[1];
     DWORD* out = *outp;
     // alpha above 0xF8 is full (the colour only rounded to 5-6-5), below 2 is none: those two from a table
     DWORD full[256];
@@ -539,7 +540,7 @@ static void __cdecl FastPix(BYTE** s, const WORD* wh, DWORD** outp, BYTE* opt) {
     InterlockedExchangeAdd64(&g_pixTicks, q1.QuadPart - q0.QuadPart);
     InterlockedExchangeAdd64(&g_pixCount, n);
     InterlockedIncrement(&g_pixCalls);
-    if (g_fastPix != 2 || !n) return;
+    if (g_fastPix != 2) return;
     std::vector<DWORD> ref(n);
     DWORD* refp = ref.data();
     QueryPerformanceCounter(&q0);
@@ -561,6 +562,13 @@ static void __cdecl FastPix(BYTE** s, const WORD* wh, DWORD** outp, BYTE* opt) {
 static void FastPixApply() {
     if (!g_fastPix) return;
     const DWORD base = (DWORD)(UINT_PTR)GetModuleHandleW(nullptr);
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>((UINT_PTR)base);
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>((UINT_PTR)base + dos->e_lfanew);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || nt->Signature != IMAGE_NT_SIGNATURE ||
+        nt->OptionalHeader.SizeOfImage < 0x3396B0 + 14) {  // the key test, the highest address read
+        ProxyLogLater(L"fast_sprites: NOT applied: not the known Sims.exe (image size)");
+        return;
+    }
     BYTE* site = (BYTE*)(UINT_PTR)(base + 0x27A7F0);
     static const BYTE kHead[6] = {0x55, 0x8B, 0xEC, 0x6A, 0xFF, 0x68};  // push ebp; mov ebp,esp; push -1; push imm32
     static const BYTE kKey[14] = {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0xC8, 0xC1, 0xE9, 0x10, 0x80, 0xF9, 0xF8};
@@ -574,12 +582,16 @@ static void FastPixApply() {
         ProxyLogLater(L"fast_sprites: NOT applied: the sprite conversion at 0x679C30 is not as expected");
         return;
     }
-    g_pixOrig = base + 0x279C30, g_pixThunk = base + 0x6070, g_pixKey = base + 0x3396B0;
     DWORD old = 0;
-    if (!VirtualProtect(site, 5, PAGE_EXECUTE_READWRITE, &old)) return;
+    if (!VirtualProtect(site, 5, PAGE_EXECUTE_READWRITE, &old)) {
+        ProxyLogLater(L"fast_sprites: NOT applied: VirtualProtect FAILED (error %lu)", GetLastError());
+        return;
+    }
+    g_pixOrig = base + 0x279C30, g_pixThunk = base + 0x6070, g_pixKey = base + 0x3396B0;  // before FastPix can run
     const int32_t rel = (int32_t)((UINT_PTR)&FastPix - (UINT_PTR)(site + 5));
     memcpy(site + 1, &rel, 4);
-    VirtualProtect(site, 5, old, &old);
+    if (!VirtualProtect(site, 5, old, &old))
+        ProxyLogLater(L"fast_sprites: the code page's protection could not be restored (it stays writable)");
     FlushInstructionCache(GetCurrentProcess(), site, 5);
     ProxyLogLater(g_fastPix == 2 ? L"fast_sprites: applied, every sprite checked against the game's conversion (fast_sprites_check=1)"
                                  : L"fast_sprites: applied: sprite pixels converted by the proxy");
