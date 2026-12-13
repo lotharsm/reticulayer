@@ -21,7 +21,8 @@ copy, and when it is loaded:
    when its content differs; the manifest points at `.\reticulayer.dll` and names `DISABLE_RETICULAYER=1` as its
    disable variable), then adds the game folder to `VK_ADD_LAYER_PATH` and the layer to `VK_INSTANCE_LAYERS`, for this
    process only. Under Wine it also does the steps in [Wine / Proton](#wine--proton).
-5. It applies `res_1080_15x` (see [1920x1080 at 1.5x](#1920x1080-at-15x)), with or without the layer.
+5. It applies `res_1080_15x` (see [1920x1080 at 1.5x](#1920x1080-at-15x)) and `swap_images` (see
+   [Three swapchain images](#three-swapchain-images)), with or without the layer.
 
 **Fallback name `version.dll`.** For when another mod already uses `msvfw32.dll`, the same file also works renamed to
 `version.dll` (until 2026-12-12 the default name). `Sims.exe` imports that DLL too, it is not a KnownDLL either. The
@@ -259,10 +260,22 @@ has checked, the call does nothing more. Checked in the game (2026-12-12, loader
 Seasons): the hash matches, every mod loads, the patch is applied. The proxy and SimsModLoader use different DLL names
 (`msvfw32.dll` or `version.dll`, and `winmm.dll`), so both can be installed.
 
+## Three swapchain images
+
+Key `swap_images`, applied by the proxy; `swap_images=0` (or `defaults=0` without the key) turns it off. The game asks
+for 2 swapchain images (FIFO), so its CPU work and the GPU run one after the other; once both together take longer than
+one refresh, every frame waits for a second vblank, and far and middle zoom on a lot at 4K run at 30 fps. The game asks
+for its count with a `push 2` at 0x744548, the count argument of its swapchain function, and keeps the count it gets as
+the number of colour+depth framebuffers it makes. So the count must change there: asking the driver for 3 from the layer
+left the third image without that framebuffer, and the game crashed. The proxy changes that one byte to 3, at the same
+late hook and with the same byte check as `res_1080_15x` (and after SimsModLoader's check). Measured 2026-12-13 (Mayer
+lot, 4K, vsync): far and middle 30 -> 60 fps, closest 60. It costs up to one frame more latency and one more swapchain
+image.
+
 ## Settings
 
 `reticulayer.ini` sits next to `Sims.exe`; the layer reads its `[filter]` section when the game creates its device, and
-the proxy reads `res_1080_15x` at start. Every value a feature uses is built in (the `kDef...` constants in
+the proxy reads `res_1080_15x` and `swap_images` at start. Every value a feature uses is built in (the `kDef...` constants in
 `rl_config.h`). The ini only switches:
 
 - a key set to `0` turns its feature off;
@@ -295,6 +308,7 @@ the proxy reads `res_1080_15x` at start. Every value a feature uses is built in 
 | `text_redraw_simoleon` | the Simoleon from the built-in font | `text_redraw` |
 | `panel_scale` | small UI targets at the UI scale | |
 | `res_1080_15x` | 1920x1080 with a 1.5x UI (proxy) | |
+| `swap_images` | 3 swapchain images instead of 2 (proxy) | |
 | `crt` | CRT scanlines and aperture grille on the screen; off unless `crt=on` | |
 | `edge_aa` | edge smoothing on the world copy | |
 | `edge_aa_energy` | energy-weighted tensor | `edge_aa` |
@@ -310,7 +324,7 @@ the proxy reads `res_1080_15x` at start. Every value a feature uses is built in 
 | `gpu_timing` | debug, off unless set: one frame's GPU time per draw kind and pass, every 3 s | |
 | `frame_stats` | debug, off unless set: frame rate and frame times once a second | |
 
-Ctrl+F11 (while a game window has the focus) switches every feature above except `panel_scale`, `res_1080_15x` and
+Ctrl+F11 (while a game window has the focus) switches every feature above except `panel_scale`, `res_1080_15x`, `swap_images` and
 the two debug keys. It works only while at least one of `smooth`, `edge_aa`, `upscale` and `crt` is on. Ctrl+F9 logs the next
 frame's render passes and draws as `seq` lines.
 

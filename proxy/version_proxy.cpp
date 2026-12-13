@@ -461,9 +461,50 @@ static void R1080LetModLoaderCheck() {
     if (slot && ret) CallFromGame(reinterpret_cast<FARPROC>((UINT_PTR)*slot), ret);
 }
 
+// ---- swap_images (built in since 2026-12-13; swap_images=0 or defaults=0 turns it off): 3 swapchain images instead of the game's 2 ----
+// With 2 images (FIFO) the game's CPU work and the GPU's run one after the other; once both together pass one refresh,
+// every frame waits for a second vblank: 30 fps at far and middle zoom on a lot at 4K. A third image lets them overlap:
+// 60 fps at every zoom (Mayer lot, 2026-12-13), for up to one frame more latency and one more swapchain image. The game
+// asks for its count at VA 0x744548 (`push 2`, the count argument of its swapchain function 0x74BCE0) and keeps the
+// count it gets ([swapchain+0x28]) as the bound of its colour+depth framebuffer loop, so it must change there: the
+// layer asking the driver for 3 instead left image 2 without that framebuffer, and the game crashed. One byte, 2 -> 3,
+// only if the code around it is exactly as in the known Sims.exe. Applied with res_1080_15x's late patch (see R1080Late).
+static bool g_swap3Want = false;
+
+static const char* Swap3Apply() {
+    BYTE* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
+    const DWORD kSite = 0x344546;  // VA 0x744546
+    static const BYTE kCode[7] = {0x6A, 0x02, 0x6A, 0x02, 0xFF, 0x75, 0x0C};  // push 2; push 2 (the count); push [ebp+0Ch]
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    if (nt->OptionalHeader.SizeOfImage < kSite + sizeof kCode) return "not the known Sims.exe (image size)";
+    BYTE* site = base + kSite;
+    if (memcmp(site, kCode, sizeof kCode) != 0) return "the code that asks for the swapchain is not as expected (another game version?)";
+    DWORD old = 0;
+    if (!VirtualProtect(site + 3, 1, PAGE_EXECUTE_READWRITE, &old)) return "VirtualProtect FAILED";
+    site[3] = 0x03;
+    VirtualProtect(site + 3, 1, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), site + 3, 1);
+    return nullptr;
+}
+
+static bool g_r1080Want = false;
+
+// the keys that patch the game at the late hook, for the log
+static std::wstring LateNames() {
+    const std::wstring s = std::wstring(g_r1080Want ? L", res_1080_15x" : L"") + (g_swap3Want ? L", swap_images" : L"");
+    return s.empty() ? s : s.substr(2);
+}
+
+// the code patches, once, at the game's first hooked call
 static void R1080Late(const char* via) {
     if (!InterlockedExchange(&g_r1080Waiting, 0)) return;  // once, at the first hooked call
     R1080LetModLoaderCheck();
+    if (g_swap3Want) {
+        const char* swhy = Swap3Apply();
+        if (swhy) ProxyLogLater(L"swap_images: NOT applied at the game's first %hs: %hs", via, swhy);
+        else ProxyLogLater(L"swap_images: the game asks for 3 swapchain images (applied at the game's first %hs)", via);
+    }
+    if (!g_r1080Want) return;
     bool notRestored = false;
     const char* why = R1080Apply(&notRestored);
     if (notRestored) ProxyLogLater(kR1080NotRestored);
@@ -539,25 +580,29 @@ static bool SimsWrapped() {
 
 static std::wstring GetEnv(const wchar_t* name);
 
+// res_1080_15x and swap_images patch the game's code at the same late hook
 template <class Say>
 static void Res1080(const std::wstring& ini, Say say) {
     const int def = GetPrivateProfileIntW(L"filter", L"defaults", 1, ini.c_str()) != 0 ? 1 : 0;  // like the layer
-    if (!GetPrivateProfileIntW(L"filter", L"res_1080_15x", def, ini.c_str())) {
-        say(L"res_1080_15x: off (res_1080_15x=0, or defaults=0 without the key)");
-        return;
-    }
+    g_r1080Want = GetPrivateProfileIntW(L"filter", L"res_1080_15x", def, ini.c_str()) != 0;
+    g_swap3Want = GetPrivateProfileIntW(L"filter", L"swap_images", def, ini.c_str()) != 0;
+    if (!g_r1080Want) say(L"res_1080_15x: off (res_1080_15x=0, or defaults=0 without the key)");
+    if (!g_swap3Want) say(L"swap_images: off (swap_images=0, or defaults=0 without the key)");
+    const std::wstring namesS = LateNames();
+    if (namesS.empty()) return;
+    const wchar_t* names = namesS.c_str();
     // Only the Steam release is patched: its Sims.exe is wrapped by Steam's DRM, so the check waits for the first hooked
     // call. RETICULAYER_R1080_DEFER=1 (tests) takes that path with any Sims.exe.
     const bool defer = GetEnv(L"RETICULAYER_R1080_DEFER") == L"1";
-    if (defer) say(L"res_1080_15x: RETICULAYER_R1080_DEFER=1 (test): waits for the first hooked call");
+    if (defer) say(L"%ls: RETICULAYER_R1080_DEFER=1 (test): waits for the first hooked call", names);
     const bool wrapped = SimsWrapped();
     if (!wrapped && !defer) {
-        say(L"res_1080_15x: NOT applied: Sims.exe is not wrapped by Steam's DRM (not the Steam release)");
+        say(L"%ls: NOT applied: Sims.exe is not wrapped by Steam's DRM (not the Steam release)", names);
     } else if (!R1080HookLate()) {
-        say(L"res_1080_15x: NOT applied: the code is encrypted at start, and Sims.exe's import table has no "
-            L"EnumDisplayDevicesA / EnumDisplaySettingsA entry to wait for");
+        say(L"%ls: NOT applied: the code is encrypted at start, and Sims.exe's import table has no "
+            L"EnumDisplayDevicesA / EnumDisplaySettingsA entry to wait for", names);
     } else {
-        say(L"res_1080_15x: %ls: checked and applied at the game's first EnumDisplayDevicesA or EnumDisplaySettingsA",
+        say(L"%ls: %ls: checked and applied at the game's first EnumDisplayDevicesA or EnumDisplaySettingsA", names,
             wrapped ? L"Sims.exe is wrapped by Steam's DRM (.bind), its code is encrypted at start" : L"test");
     }
 }
@@ -658,7 +703,7 @@ static void Activate(HMODULE self) {
 BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) Activate(h);
     if (reason == DLL_PROCESS_DETACH && g_r1080Waiting)  // the hooked calls never came
-        ProxyLogLater(L"res_1080_15x: NOT applied: the game never called EnumDisplayDevicesA / EnumDisplaySettingsA");
+        ProxyLogLater(L"%ls: NOT applied: the game never called EnumDisplayDevicesA / EnumDisplaySettingsA", LateNames().c_str());
     if (reason == DLL_PROCESS_DETACH && g_r1080On && g_proxyLog[0]) {  // how often the game asked, at the end
         FILE* f = nullptr;
         if (_wfopen_s(&f, g_proxyLog, L"a") == 0 && f) {

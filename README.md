@@ -97,6 +97,11 @@ the clock, the needs and tooltips are drawn at full resolution too.
 At 1920x1080 the game normally shows its interface at its smallest size. Reticulayer gives the 1920x1080 setting the
 layout the game uses for larger screens, so everything is drawn 1.5 times as large.
 
+### 60 frames per second on a lot
+The game normally keeps only two frames in flight, so on a lot at 4K with vsync it often drops to 30 frames per second.
+Reticulayer lets it keep three, so the game's own work and the graphics card's overlap and it holds 60, for up to one
+frame more delay.
+
 ### An optional CRT look
 Set `crt=on` in `reticulayer.ini` for scanlines and an RGB aperture grille over the whole screen, like the tube
 monitors the game was made for. At 4K every pixel row of the game's interface becomes one scanline; bright areas glow
