@@ -469,11 +469,17 @@ static void R1080LetModLoaderCheck() {
 // 5-6-5 precision, with a virtual call per pixel to a colour-key test. A zoom level change converts every sprite of
 // the new level, the larger part of its pause. FastPix gives the same bytes, with the colour-key test inline when it is
 // the game's (thunk 0x406070 -> 0x7396B0: magenta at full alpha is left out); any other test: the game's own
-// conversion. fast_sprites_check=1 (debug): the game's conversion runs too, into a copy, and every pixel is compared
-// (version_proxy.log at exit).
-static int g_fastPix = 0;  // 1 on, 2 on and checked
+// conversion. The first kPixCheck sprites with the colour-key test and the first kPixCheck without also go through the
+// game's conversion, into a copy, and every pixel is compared: if one differs (a game update changed the conversion in
+// place, which the byte checks miss), that sprite gets the game's bytes and every later one goes to the game's
+// conversion. That checks only the pixel values those sprites hold. fast_sprites_check=1 (debug): every sprite is
+// checked, and every differing one gets the game's bytes (version_proxy.log at exit).
+static const LONG kPixCheck = 64;
+static int g_fastPix = 0;  // 1 on, 2 on and every sprite checked
 static DWORD g_pixOrig = 0, g_pixThunk = 0, g_pixKey = 0;
 static volatile LONG g_pixCalls = 0, g_pixOther = 0, g_pixBad = 0, g_pixBadCalls = 0;
+static volatile LONG g_pixChecks[2] = {}, g_pixChecked = 0;  // [key]: sprites of that kind so far; checked in all
+static volatile LONG g_pixBack = 0, g_pixBackCalls = 0;       // a checked sprite differed: the game converts from then on
 static volatile LONGLONG g_pixCount = 0, g_pixTicks = 0, g_pixRefTicks = 0;  // RefTicks: the game's own conversion, when checked
 typedef void(__cdecl* PixFn)(void*, const WORD*, DWORD**, BYTE*);
 
@@ -491,6 +497,11 @@ static inline DWORD PixOne(DWORD pal, unsigned v, bool key) {
 static void __cdecl FastPix(BYTE** s, const WORD* wh, DWORD** outp, BYTE* opt) {
     const DWORD n = (DWORD)wh[0] * wh[1];
     if (!n) return;  // the game reads opt only per pixel: nothing to read then
+    if (g_pixBack) {
+        InterlockedIncrement(&g_pixBackCalls);
+        reinterpret_cast<PixFn>(g_pixOrig)(s, wh, outp, opt);
+        return;
+    }
     LARGE_INTEGER q0, q1;
     QueryPerformanceCounter(&q0);
     BYTE* test = *reinterpret_cast<BYTE**>(opt + 0x24);
@@ -514,7 +525,8 @@ static void __cdecl FastPix(BYTE** s, const WORD* wh, DWORD** outp, BYTE* opt) {
     InterlockedExchangeAdd64(&g_pixTicks, q1.QuadPart - q0.QuadPart);
     InterlockedExchangeAdd64(&g_pixCount, n);
     InterlockedIncrement(&g_pixCalls);
-    if (g_fastPix != 2) return;
+    if (g_fastPix != 2 && InterlockedIncrement(&g_pixChecks[key]) > kPixCheck) return;
+    InterlockedIncrement(&g_pixChecked);
     std::vector<DWORD> ref(n);
     DWORD* refp = ref.data();
     QueryPerformanceCounter(&q0);
@@ -523,7 +535,8 @@ static void __cdecl FastPix(BYTE** s, const WORD* wh, DWORD** outp, BYTE* opt) {
     InterlockedExchangeAdd64(&g_pixRefTicks, q1.QuadPart - q0.QuadPart);
     LONG bad = 0;
     for (DWORD i = 0; i < n; ++i) bad += out[i] != ref[i];
-    if (bad && InterlockedIncrement(&g_pixBadCalls) <= 5)
+    if (!bad) return;
+    if (InterlockedIncrement(&g_pixBadCalls) <= 5)
         for (DWORD i = 0; i < n; ++i)
             if (out[i] != ref[i]) {
                 ProxyLogLater(L"fast_sprites check: pixel %lu of %lu (value %04X, palette %08X, key %d): game %08X, ours %08X", i, n,
@@ -531,6 +544,9 @@ static void __cdecl FastPix(BYTE** s, const WORD* wh, DWORD** outp, BYTE* opt) {
                 break;
             }
     InterlockedExchangeAdd(&g_pixBad, bad);
+    memcpy(out, ref.data(), n * sizeof(DWORD));  // this sprite: the game's bytes
+    if (g_fastPix != 2 && !InterlockedExchange(&g_pixBack, 1))
+        ProxyLogLater(L"fast_sprites: a checked sprite differs from the game's conversion (another game version?): the game converts every later sprite");
 }
 
 static void FastPixApply() {
@@ -567,8 +583,8 @@ static void FastPixApply() {
     if (!VirtualProtect(site, 5, old, &old))
         ProxyLogLater(L"fast_sprites: the code page's protection could not be restored (it stays writable)");
     FlushInstructionCache(GetCurrentProcess(), site, 5);
-    ProxyLogLater(g_fastPix == 2 ? L"fast_sprites: applied, every sprite checked against the game's conversion (fast_sprites_check=1)"
-                                 : L"fast_sprites: applied: sprite pixels converted by the proxy");
+    if (g_fastPix == 2) ProxyLogLater(L"fast_sprites: applied, every sprite checked against the game's conversion (fast_sprites_check=1)");
+    else ProxyLogLater(L"fast_sprites: applied: sprite pixels converted by the proxy (the first %ld with and %ld without the colour-key test checked against the game's)", kPixCheck, kPixCheck);
 }
 
 static bool g_r1080Want = false;
@@ -1017,7 +1033,8 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID) {
                 LARGE_INTEGER fq;
                 QueryPerformanceFrequency(&fq);
                 fwprintf(f, L"fast_sprites: %ld sprites, %lld pixels converted in %.1f ms; %ld left to the game (another colour-key test)", g_pixCalls, g_pixCount, 1000.0 * g_pixTicks / fq.QuadPart, g_pixOther);
-                if (g_fastPix == 2) fwprintf(f, L"; check: the game's own conversion of the same took %.1f ms, %ld pixels differ, in %ld sprites", 1000.0 * g_pixRefTicks / fq.QuadPart, g_pixBad, g_pixBadCalls);
+                fwprintf(f, L"; checked against the game's conversion: %ld sprites (the game took %.1f ms for them), %ld pixels differ, in %ld sprites", g_pixChecked, 1000.0 * g_pixRefTicks / fq.QuadPart, g_pixBad, g_pixBadCalls);
+                if (g_pixBack) fwprintf(f, L"; then %ld sprites converted by the game", g_pixBackCalls);
                 fputwc(L'\n', f);
             }
             fclose(f);

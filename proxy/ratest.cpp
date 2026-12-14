@@ -1,8 +1,69 @@
 // ratest.cpp: read_ahead (version_proxy.cpp) against the system: random reads and seeks on a read-only .iff, through
-// the window and straight, must give the same bytes, results, errors and positions. Built and run by build.bat.
+// the window and straight, must give the same bytes, results, errors and positions. And fast_sprites' check against
+// the game's conversion, with a stand-in for it. Built by build.bat, run by test.bat.
 #include "version_proxy.cpp"
 
+// the game's conversion, stood in for: FastPix's result, with pixel g_refFlip changed
+static int g_refCalls = 0, g_refFlip = -1;
+static void __cdecl RefPix(void* sv, const WORD* wh, DWORD** outp, BYTE* opt) {
+    ++g_refCalls;
+    BYTE** s = static_cast<BYTE**>(sv);
+    const bool key = *reinterpret_cast<BYTE**>(opt + 0x24) != nullptr;
+    const DWORD* pal = reinterpret_cast<const DWORD*>(s[0] + 0xC);
+    const WORD* src = *reinterpret_cast<WORD**>(s[0] + 0x40C) + *reinterpret_cast<DWORD*>(s[1] + 8);
+    for (DWORD i = 0; i < (DWORD)wh[0] * wh[1]; ++i) (*outp)[i] = PixOne(pal[src[i] & 0xFF], src[i], key) ^ ((int)i == g_refFlip);
+}
+
+// the first kPixCheck sprites of each kind are checked, the rest not; a differing one gets the game's bytes and sends
+// every later sprite to the game
+static bool PixTest() {
+    unsigned r = 777;
+    auto rnd = [&] { return r = r * 1103515245 + 12345, r >> 8; };
+    std::vector<BYTE> image(0x410);  // the palette at +0xC, the pixels' pointer at +0x40C
+    DWORD* pal = reinterpret_cast<DWORD*>(image.data() + 0xC);
+    for (int i = 0; i < 256; ++i) pal[i] = rnd() << 8 ^ rnd();
+    pal[7] = 0xFFFF00FF;  // magenta: left out by the colour-key test at full alpha
+    std::vector<WORD> px(48 * 40);
+    for (WORD& v : px) v = (WORD)rnd();
+    for (int i = 0; i < 40; ++i) px[i] = 0xFF07;
+    *reinterpret_cast<WORD**>(image.data() + 0x40C) = px.data();
+    BYTE part[12] = {};  // the part's first pixel (+8): 0
+    BYTE* s[2] = {image.data(), part};
+    const WORD wh[2] = {48, 40};
+    DWORD vt[3] = {0, 0, 0x1234};  // the test object: the thunk in its vtable's slot 2, the test function at +4
+    struct { DWORD* vt; DWORD fn; } test = {vt, 0x5678};
+    BYTE optNo[0x28] = {}, optKey[0x28] = {};
+    *reinterpret_cast<void**>(optKey + 0x24) = &test;
+    g_pixOrig = (DWORD)(UINT_PTR)&RefPix, g_pixThunk = 0x1234, g_pixKey = 0x5678, g_fastPix = 1;
+    std::vector<DWORD> out(px.size()), want[2] = {std::vector<DWORD>(px.size()), std::vector<DWORD>(px.size())};
+    for (int k = 0; k < 2; ++k)
+        for (size_t i = 0; i < px.size(); ++i) want[k][i] = PixOne(pal[px[i] & 0xFF], px[i], k != 0);
+    int wrong = 0;
+    auto run = [&](bool key) {
+        DWORD* o = out.data();
+        FastPix(s, wh, &o, key ? optKey : optNo);
+    };
+    for (int i = 0; i < 100; ++i) run(false), wrong += out != want[0];
+    for (int i = 0; i < 100; ++i) run(true), wrong += out != want[1];
+    const int checked = g_refCalls;  // 64 + 64
+    g_refFlip = 5;
+    g_refCalls = 0;
+    g_pixChecks[0] = g_pixChecks[1] = 0;
+    run(true);
+    want[1][5] ^= 1;
+    const bool firstGame = out == want[1] && g_pixBack == 1 && g_refCalls == 1;
+    for (int i = 0; i < 3; ++i) run(false);
+    want[0][5] ^= 1;
+    const bool laterGame = out == want[0] && g_refCalls == 4 && g_pixBackCalls == 3;
+    const bool ok = !wrong && checked == 2 * kPixCheck && firstGame && laterGame;
+    printf("fast_sprites: %d of 200 sprites checked against the game's conversion, %d converted wrongly; a differing sprite: %s, later sprites: %s%s\n",
+           checked, wrong, firstGame ? "the game's bytes" : "NOT the game's bytes", laterGame ? "to the game" : "NOT to the game",
+           ok ? "" : " FAILED");
+    return ok;
+}
+
 int main() {
+    const bool pixOk = PixTest();
     InitializeCriticalSection(&g_raCs);
     g_raRead = &ReadFile, g_raSeek = &SetFilePointer, g_raSeekEx = &SetFilePointerEx, g_raClose = &CloseHandle;
     wchar_t dir[MAX_PATH];
@@ -78,5 +139,5 @@ int main() {
     const bool ok = !fails && g_raFiles == 3 && g_raFills > 0 && g4 == 4 && gu == 4;
     printf("read_ahead: %d mismatches in 600000 operations; %ld window fills, %ld files (3 in the folder, 0 in UserData3 or outside)%s\n",
            fails, g_raFills, g_raFiles, ok ? "" : " FAILED");
-    return !ok;
+    return !(ok && pixOk);
 }

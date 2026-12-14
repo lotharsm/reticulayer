@@ -312,10 +312,16 @@ reading about 2 %. The proxy points the function's one call (VA 0x67A7F0) at its
 bytes: the colour-key test inline when the sprite uses the game's own (thunk VA 0x406070 calling VA 0x7396B0); any other
 test goes to the game's conversion. Pixels with full alpha (above 0xF8) or none (below 2) come from a 256-entry table
 per sprite. The call, the function's head and loop, the thunk and the test are checked byte for byte first; otherwise
-the proxy leaves the game alone and logs why. At exit `version_proxy.log` gets the sprite and pixel counts and the time.
+the proxy leaves the game alone and logs why. The byte checks miss a game update that changes the conversion in place,
+so the first 64 sprites with the colour-key test and the first 64 without it also go through the game's own
+conversion, into a copy, and every pixel is compared (once; 11 ms for 64 sprites in game). If one differs, that sprite
+gets the game's bytes, every later sprite goes to the game's conversion, and the log says so. That checks only the
+pixel values those sprites hold. At exit `version_proxy.log` gets the sprite and pixel counts, the time, and what the
+check found. The test harness checks this with a stand-in for the game's conversion that differs in one pixel
+(`ratest.exe`).
 
-`fast_sprites_check=1` (debug) also runs the game's own conversion on every sprite, into a copy, compares every pixel
-and times both. Measured 2026-12-13 at 4K on the Mayer lot (zooming across all levels):
+`fast_sprites_check=1` (debug) checks every sprite instead, and times both conversions; every differing sprite gets the
+game's bytes. Measured 2026-12-13 at 4K on the Mayer lot (zooming across all levels):
 
 - 3 884 sprites, 19.3 million pixels: 0 pixels differ; 34 ms against the game's 341 ms.
 - Level changes paused 39-71 ms instead of 84-106 ms.
@@ -473,7 +479,8 @@ script also checks the layer's log for the expected lines. The setups cover:
 
 `trtest.exe selftest` then redraws the game's fonts at whole and fractional scales and checks the Simoleon; it needs
 the game's `UIGraphics\UIGraphics.far` one folder up and is skipped without it. `ratest.exe` runs the proxy's
-`read_ahead` against the system (random reads and seeks on a temporary file). The run ends with `ALL TESTS PASSED`.
+`read_ahead` against the system (random reads and seeks on a temporary file) and `fast_sprites`' check against a
+stand-in for the game's conversion. The run ends with `ALL TESTS PASSED`.
 
 The harness is set apart by environment variables: `RETICULAYER_FORCE=1` activates the layer outside `Sims.exe` and
 makes it read `[test]`; with `RETICULAYER_GAME_INI=1` it reads `[filter]` as the game does. The test copy loads through
