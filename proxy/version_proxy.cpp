@@ -360,6 +360,40 @@ static int CodeCalls(const BYTE* t, DWORD n, const BYTE* target, const BYTE** at
     return count;
 }
 
+// Writes n patches (at[i]: lens[i] bytes from bytes[i]) into the game's code. Every page they touch is made writable
+// first, each on its own so that each gets its own protection back, and either all are written or none. Returns
+// nullptr, or why not; *notRestored: a page's protection could not be put back (it stays writable).
+static const char* CodeWrite(int n, BYTE* const at[], const BYTE* const bytes[], const DWORD lens[], bool* notRestored) {
+    const UINT_PTR kPage = 0x1000;  // x86 Windows
+    BYTE* pages[8];
+    DWORD old[8];
+    int np = 0;
+    *notRestored = false;
+    for (int i = 0; i < n; ++i)
+        for (UINT_PTR p = (UINT_PTR)at[i] / kPage * kPage; p < (UINT_PTR)at[i] + lens[i]; p += kPage) {
+            int k = 0;
+            while (k < np && pages[k] != (BYTE*)p) ++k;
+            if (k < np) continue;
+            if (np == 8) return "the patches touch too many code pages";
+            pages[np++] = (BYTE*)p;
+        }
+    static char why[64];
+    const char* r = nullptr;
+    int open = 0;
+    while (open < np && VirtualProtect(pages[open], 1, PAGE_EXECUTE_READWRITE, &old[open])) ++open;
+    if (open < np) {
+        snprintf(why, sizeof why, "VirtualProtect FAILED (error %lu)", GetLastError());
+        r = why;
+    }
+    else
+        for (int i = 0; i < n; ++i) memcpy(at[i], bytes[i], lens[i]);
+    for (int k = open; k-- > 0;)
+        if (!VirtualProtect(pages[k], 1, old[k], &old[k])) *notRestored = true;
+    if (!r)
+        for (int i = 0; i < n; ++i) FlushInstructionCache(GetCurrentProcess(), at[i], lens[i]);
+    return r;
+}
+
 // ---- res_1080_15x (res_1080_15x=0 or defaults=0 turns it off): the 1920x1080 setting draws the UI at 1.5x ----
 // The game's UI scale is a whole number, floor(height / 600), and its layout (canvas) is the chosen mode divided by
 // it: 1920x1080 gives scale 1 and a 1920x1080 layout, everything at 1x. With the key, the game gets 1280x720 as the
@@ -477,30 +511,15 @@ static const char* R1080Apply(bool* notRestored) {
         BYTE* sites[2] = {const_cast<BYTE*>(s.a), const_cast<BYTE*>(s.b)};
         const DWORD lens[2] = {25, 20};
         void* stubs[2] = {(void*)&R1080StubA, (void*)&R1080StubB};
-        // both sites writable first, so that either both are patched or neither is
-        DWORD old[2] = {0, 0};
-        int open = 0;
-        while (open < 2 && VirtualProtect(sites[open], lens[open], PAGE_EXECUTE_READWRITE, &old[open])) ++open;
-        static char whyBuf[80];
-        if (open < 2) {
-            snprintf(whyBuf, sizeof whyBuf, "VirtualProtect FAILED (site %c, error %lu)", open ? 'B' : 'A', GetLastError());
-            why = whyBuf;
+        BYTE patch[2][25];  // jmp stub, then NOPs
+        const BYTE* bytes[2] = {patch[0], patch[1]};
+        for (int i = 0; i < 2; ++i) {
+            memset(patch[i], 0x90, sizeof patch[i]);
+            patch[i][0] = 0xE9;
+            const DWORD rel = (DWORD)((UINT_PTR)stubs[i] - ((UINT_PTR)sites[i] + 5));
+            memcpy(patch[i] + 1, &rel, 4);
         }
-        else
-            for (int i = 0; i < 2; ++i) {
-                BYTE patch[25];
-                memset(patch, 0x90, sizeof patch);
-                patch[0] = 0xE9;
-                const DWORD rel = (DWORD)((UINT_PTR)stubs[i] - ((UINT_PTR)sites[i] + 5));
-                memcpy(patch + 1, &rel, 4);
-                memcpy(sites[i], patch, lens[i]);
-            }
-        // in reverse: both sites may share a page, so the second call's "old" is the first call's RWX
-        bool restored = true;
-        for (int i = open; i-- > 0;) restored &= VirtualProtect(sites[i], lens[i], old[i], &old[i]) != 0;
-        if (!why)
-            for (int i = 0; i < 2; ++i) FlushInstructionCache(GetCurrentProcess(), sites[i], lens[i]);
-        *notRestored = !restored;
+        why = CodeWrite(2, sites, bytes, lens, notRestored);
     }
     if (!why) g_r1080On = true;
     return why;
@@ -708,18 +727,21 @@ static void FastPixApply() {
         ProxyLogLater(L"fast_sprites: NOT applied: %hs", why);
         return;
     }
-    BYTE* site = const_cast<BYTE*>(s.call);
-    DWORD old = 0;
-    if (!VirtualProtect(site, 5, PAGE_EXECUTE_READWRITE, &old)) {
-        ProxyLogLater(L"fast_sprites: NOT applied: VirtualProtect FAILED (error %lu)", GetLastError());
+    BYTE* site[1] = {const_cast<BYTE*>(s.call)};
+    g_pixOrig = (DWORD)(UINT_PTR)s.conv, g_pixThunk = (DWORD)(UINT_PTR)s.thunk, g_pixKey = (DWORD)(UINT_PTR)s.key;  // before FastPix can run
+    BYTE call[5] = {0xE8};
+    const int32_t rel = (int32_t)((UINT_PTR)&FastPix - (UINT_PTR)(site[0] + 5));
+    memcpy(call + 1, &rel, 4);
+    const BYTE* bytes[1] = {call};
+    const DWORD lens[1] = {5};
+    bool notRestored = false;
+    why = CodeWrite(1, site, bytes, lens, &notRestored);
+    if (notRestored) ProxyLogLater(L"fast_sprites: the code page's protection could not be restored (it stays writable)");
+    if (why) {
+        g_pixOrig = g_pixThunk = g_pixKey = 0;  // not applied: no counters at exit
+        ProxyLogLater(L"fast_sprites: NOT applied: %hs", why);
         return;
     }
-    g_pixOrig = (DWORD)(UINT_PTR)s.conv, g_pixThunk = (DWORD)(UINT_PTR)s.thunk, g_pixKey = (DWORD)(UINT_PTR)s.key;  // before FastPix can run
-    const int32_t rel = (int32_t)((UINT_PTR)&FastPix - (UINT_PTR)(site + 5));
-    memcpy(site + 1, &rel, 4);
-    if (!VirtualProtect(site, 5, old, &old))
-        ProxyLogLater(L"fast_sprites: the code page's protection could not be restored (it stays writable)");
-    FlushInstructionCache(GetCurrentProcess(), site, 5);
     const DWORD rc = (DWORD)(s.conv - base), rs = (DWORD)(s.call - base);
     if (g_fastPix == 2)
         ProxyLogLater(L"fast_sprites: applied (conversion at +0x%X, its call at +0x%X), every sprite checked against the game's conversion (fast_sprites_check=1)", rc, rs);
