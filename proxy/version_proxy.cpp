@@ -537,7 +537,7 @@ static const wchar_t kR1080NotRestored[] = L"res_1080_15x: the code page's prote
 // waits for the game's first call of EnumDisplayDevicesA or EnumDisplaySettingsA (through Sims.exe's import table): the
 // game's own code runs by then. The function that reads the chosen mode's size (VA 0x6F21A0, both sites) calls
 // EnumDisplayDevicesA before either site on every path; EnumDisplaySettingsA (an older display check, which can be
-// skipped) is hooked too, so whichever comes first applies it. The same byte check decides there.
+// skipped) is hooked too, so whichever comes first applies it. The search for the code decides there.
 // A Sims.exe without the wrapper takes the same path: there SimsModLoader's check must come first too (below).
 typedef BOOL(WINAPI* EnumDisplayDevicesAFn)(LPCSTR, DWORD, DISPLAY_DEVICEA*, DWORD);
 typedef BOOL(WINAPI* EnumDisplaySettingsAFn)(LPCSTR, DWORD, DEVMODEA*);
@@ -579,13 +579,13 @@ static void R1080LetModLoaderCheck() {
 
 // ---- fast_sprites (fast_sprites=0 or defaults=0 turns it off) ----
 // The game's sprite pixel conversion (in Sims.exe 1.10.7 VA 0x679C30, its one call at 0x67A7F0; found by their bytes,
-// FastPixFind) done by FastPix. Each pixel is a palette index and an alpha byte; the game makes it premultiplied 32-bit colour at
-// 5-6-5 precision, with a virtual call per pixel to a colour-key test. A zoom level change converts every sprite of
-// the new level, the larger part of its pause. FastPix gives the same bytes, with the colour-key test inline when it is
-// the game's (thunk 0x406070 -> test 0x7396B0: magenta at full alpha is left out); any other test: the game's own
-// conversion. The first kPixCheck sprites with the colour-key test and the first kPixCheck without also go through the
-// game's conversion, into a copy, and every pixel is compared: if one differs (the search pins the conversion's code,
-// not the data it reads), that sprite gets the game's bytes and every later one goes to the game's
+// FastPixFind) done by FastPix. Each pixel is a palette index and an alpha byte; the game makes it premultiplied 32-bit
+// colour at 5-6-5 precision, with a virtual call per pixel to a colour-key test. A zoom level change converts every
+// sprite of the new level, the larger part of its pause. FastPix gives the same bytes, with the colour-key test inline
+// when it is the game's (thunk 0x406070 -> test 0x7396B0: magenta at full alpha is left out); any other test: the
+// game's own conversion. Up to the first kPixCheck sprites with the colour-key test and the first kPixCheck without
+// also go through the game's conversion, into a copy, and every pixel is compared: if one differs (the search pins the
+// conversion's code, not the data it reads), that sprite gets the game's bytes and every later one goes to the game's
 // conversion. That checks only the pixel values those sprites hold. fast_sprites_check=1 (debug): every sprite is
 // checked, and every differing one gets the game's bytes (version_proxy.log at exit).
 static const LONG kPixCheck = 64;

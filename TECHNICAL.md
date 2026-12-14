@@ -264,8 +264,9 @@ places: twice), otherwise that patch is left out and the log says why. On top of
   code, followed by the caller popping the arguments (as `FastPix` needs).
 
 The search takes about 17 ms, once, at the game's first display call. In `Sims.exe` 1.10.7 it finds the same places
-as the fixed addresses used before (VA 0x6F2A3B, 0x6F2B1C, 0x679C30, 0x67A7F0, 0x7396B0, 0x406070), and the same again
-with the image relocated to another base. Not yet tried on another game version.
+as the fixed addresses used before (VA 0x6F2A3B, 0x6F2B1C, 0x679C30, 0x67A7F0, 0x7396B0, 0x406070); checked once by
+hand, the same with the image relocated to another base. Not yet tried on another game version. The test harness
+(`ratest.exe`) places the patterns in made-up code: found where placed, and refused with each rule broken once.
 
 ## SimsModLoader (other mods)
 
