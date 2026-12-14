@@ -115,9 +115,98 @@ static bool CodeTest() {
     return ok;
 }
 
+// R1080Find and FastPixFind on made-up code: the sites placed as in the game are found; each rule they check, broken
+// once, makes them refuse
+static bool FinderTest() {
+    std::vector<BYTE> code(1 << 16);
+    BYTE* t = code.data();
+    const DWORD n = (DWORD)code.size();
+    auto fresh = [&] {
+        unsigned r = 7;
+        for (BYTE& b : code) b = (BYTE)((r = r * 1103515245 + 12345) >> 16);
+    };
+    auto rel = [&](DWORD from, DWORD to) { *reinterpret_cast<int32_t*>(t + from) = (int32_t)to - (int32_t)(from + 4); };
+    // A at a with its jmp to target, B at b (no jmp after it)
+    auto res = [&](DWORD a, DWORD b, DWORD target) {
+        fresh();
+        PutCode(t + a, kR1080SiteA, 0);
+        rel(a + 21, target);
+        PutCode(t + b, kR1080Loads, 0);
+        t[b + 20] = 0x90;
+    };
+    bool ok = true;
+    R1080Sites r{};
+    res(1000, 1100, 1200);
+    ok &= !R1080Find(t, n, &r) && r.a == t + 1000 && r.b == t + 1100 && r.retA == t + 1200;
+    res(1000, 900, 1200);  // B before A
+    ok &= R1080Find(t, n, &r) != nullptr;
+    res(1000, 1100, 1110);  // A's target inside B
+    ok &= R1080Find(t, n, &r) != nullptr;
+    res(1000, 1100, n + 10);  // A's target outside the code
+    ok &= R1080Find(t, n, &r) != nullptr;
+    res(1000, 1100, 1200);  // a third copy of the 20 bytes
+    PutCode(t + 1300, kR1080Loads, 0);
+    t[1320] = 0x90;
+    ok &= R1080Find(t, n, &r) != nullptr;
+    res(1000, 1100, 1200);  // no jmp after either copy
+    t[1020] = 0x90;
+    ok &= R1080Find(t, n, &r) != nullptr;
+    res(1000, 1100, 1200);  // a jmp after both copies
+    t[1120] = 0xE9;
+    ok &= R1080Find(t, n, &r) != nullptr;
+    res(1000, 1100, 1200);  // B missing
+    t[1100] = 0x90;
+    ok &= R1080Find(t, n, &r) != nullptr;
+    res(1000, 1100, 1120);  // the edges: A's target right after B, or at the code's last byte, are fine
+    ok &= !R1080Find(t, n, &r) && r.retA == t + 1120;
+    res(1000, 1100, n - 1);
+    ok &= !R1080Find(t, n, &r) && r.retA == t + n - 1;
+    const bool resOk = ok;
+    ok = true;
+
+    // the conversion, the test, the thunk and one call of the conversion followed by add esp,10h
+    const DWORD convLen = (DWORD)(strlen(kPixConv) + 1) / 3;
+    auto pix = [&] {
+        fresh();
+        PutCode(t + 2000, kPixConv, 0);
+        PutCode(t + 3000, kPixKey, 0);
+        PutCode(t + 4000, kPixThunk, 0);
+        t[5000] = 0xE8;
+        rel(5001, 2000);
+        memcpy(t + 5005, "\x83\xC4\x10", 3);
+    };
+    PixSites p{};
+    pix();
+    ok &= !FastPixFind(t, n, &p) && p.conv == t + 2000 && p.key == t + 3000 && p.thunk == t + 4000 && p.call == t + 5000;
+    pix();  // the caller does not pop the arguments
+    t[5005] = 0x90;
+    ok &= FastPixFind(t, n, &p) != nullptr;
+    pix();  // a second call
+    t[6000] = 0xE8;
+    rel(6001, 2000);
+    ok &= FastPixFind(t, n, &p) != nullptr;
+    pix();  // no call
+    t[5000] = 0x90;
+    ok &= FastPixFind(t, n, &p) != nullptr;
+    pix();  // the call in the code's last 8 bytes: no room for add esp,10h
+    t[5000] = 0x90;
+    t[n - 6] = 0xE8;
+    rel(n - 5, 2000);
+    ok &= FastPixFind(t, n, &p) != nullptr;
+    pix();  // the test twice
+    PutCode(t + 7000, kPixKey, 0);
+    ok &= FastPixFind(t, n, &p) != nullptr;
+    pix();  // the conversion returns another way (ret 10h)
+    t[2000 + convLen - 1] = 0xC2;
+    ok &= FastPixFind(t, n, &p) != nullptr;
+    printf("code search: res_1080_15x sites %s, fast_sprites sites %s (placed: found; each rule broken once: refused)\n",
+           resOk ? "OK" : "FAILED", ok ? "OK" : "FAILED");
+    return resOk && ok;
+}
+
 int main() {
     const bool pixOk = PixTest();
-    const bool codeOk = CodeTest();
+    const bool codeOk = CodeTest() & FinderTest();
     InitializeCriticalSection(&g_raCs);
     g_raRead = &ReadFile, g_raSeek = &SetFilePointer, g_raSeekEx = &SetFilePointerEx, g_raClose = &CloseHandle;
     wchar_t dir[MAX_PATH];
