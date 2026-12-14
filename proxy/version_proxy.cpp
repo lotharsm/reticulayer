@@ -365,13 +365,16 @@ static int CodeCalls(const BYTE* t, DWORD n, const BYTE* target, const BYTE** at
 // 1280x720 layout the game uses at 4K, drawn at 2x (2560x1440) and shrunk to the screen, i.e. the UI at 1.5x. On a 4K
 // screen 1920x1080 then looks like 3840x2160. The mode's size is read in two places (in Sims.exe 1.10.7 VA 0x6F2A3B,
 // the mode found by its saved name, and 0x6F2B1C, the fallback); both are found by their bytes (R1080Find) and
-// redirected to the stubs below. Each stub does what the replaced code did, with 1920x1080 swapped for 1280x720.
+// redirected to the stubs below. Each stub does what the replaced code did, with 1920x1080 swapped for 1280x720, and
+// leaves the registers and flags as it did (eax the height), so nothing after the sites needs checking.
 // Patched at the game's first EnumDisplayDevicesA or EnumDisplaySettingsA (see R1080Late).
 static DWORD g_r1080RetA = 0, g_r1080RetB = 0;
 static volatile LONG g_r1080Hits = 0;
 
 extern "C" __declspec(naked) void R1080StubA() {
     __asm {
+        pushfd
+        push ecx
         movsx eax, word ptr [esi + 18h]
         movsx ecx, word ptr [esi + 1Ah]
         cmp eax, 1920
@@ -384,12 +387,17 @@ extern "C" __declspec(naked) void R1080StubA() {
     a_keep:
         mov dword ptr [ebp - 260h], eax
         mov dword ptr [ebp - 26Ch], ecx
+        mov eax, ecx  // as the replaced code leaves it: eax the height, ecx and the flags unchanged
+        pop ecx
+        popfd
         jmp dword ptr [g_r1080RetA]
     }
 }
 
 extern "C" __declspec(naked) void R1080StubB() {
     __asm {
+        pushfd
+        push ecx
         movsx eax, word ptr [esi + 18h]
         movsx ecx, word ptr [esi + 1Ah]
         cmp eax, 1920
@@ -402,6 +410,9 @@ extern "C" __declspec(naked) void R1080StubB() {
     b_keep:
         mov dword ptr [ebp - 260h], eax
         mov dword ptr [ebp - 26Ch], ecx
+        mov eax, ecx  // as the replaced code leaves it: eax the height, ecx and the flags unchanged
+        pop ecx
+        popfd
         jmp dword ptr [g_r1080RetB]
     }
 }
@@ -433,9 +444,8 @@ struct R1080Sites {
     const BYTE *a, *b, *retA;  // the two sites; A's jmp target, where stub A returns (stub B returns to b + 20)
 };
 
-// Both sites in the n bytes of code at t: the 20 bytes twice, once followed by the jmp (A); B after A and before A's
-// jmp target; and where the stubs return (they leave ecx changed), ecx written before it is read: `lea ecx,[ebp+x]` at
-// A's target, `mov ecx,[ebp+x]` after B. Returns nullptr, or why not.
+// Both sites in the n bytes of code at t: the 20 bytes twice, once followed by the jmp (A); B after A, and A's jmp
+// target after B's 20 bytes, inside the code. Returns nullptr, or why not.
 static const char* R1080Find(const BYTE* t, DWORD n, R1080Sites* s) {
     const BYTE* a[2];
     const BYTE* l[2];
@@ -443,9 +453,7 @@ static const char* R1080Find(const BYTE* t, DWORD n, R1080Sites* s) {
     s->a = a[0];
     s->b = l[0] == a[0] ? l[1] : l[0];
     s->retA = s->a + 25 + *reinterpret_cast<const int32_t*>(s->a + 21);
-    if (s->b < s->a || s->retA < s->b + 22 || s->retA + 2 > t + n || s->retA[0] != 0x8D || s->retA[1] != 0x4D ||
-        s->b[20] != 0x8B || s->b[21] != 0x4D)
-        return kR1080NotAsExpected;
+    if (s->b < s->a || s->retA < s->b + 20 || s->retA >= t + n) return kR1080NotAsExpected;
     return nullptr;
 }
 

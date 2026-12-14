@@ -257,8 +257,8 @@ or the linker sets (absolute addresses, call and jump targets) may differ; the r
 struct and stack offsets the proxy's code relies on. Each pattern must be found exactly once (the two `res_1080_15x`
 places: twice), otherwise that patch is left out and the log says why. On top of that:
 
-- `res_1080_15x`: the place followed by a jump is the first one, the other lies between it and the jump's target, and
-  where the proxy's stubs return the game writes `ecx` (which the stubs change) before reading it.
+- `res_1080_15x`: the place followed by a jump is the first one, and the other lies between it and the jump's target.
+  The proxy's stubs leave the registers and flags as the replaced code does, so nothing after the places is checked.
 - `fast_sprites`: the conversion from its start to its colour-key call (every offset `FastPix` reads lies in it), the
   whole colour-key test and the thunk that calls it, and exactly one call of the conversion in all the code.
 
