@@ -24,8 +24,6 @@
 //   edgehole    edgeseam plus hole_fill= (1-2 pixel holes)
 //   depthflags  the crease_flags compute module alone on a 61x37 depth
 //   panel       panel_scale: a 16x10 panel target drawn into its twin and read back 1:1
-//   crt         crt= on the edgeaa image's 1:1 copy through #15 (pass 23; with crt_any_target=1 the CRT model, without it
-//               unchanged); passes 1-3 run as nearest (black and white stay black and white under the CRT)
 //   spcache     sprite_cache (test.bat, built-in setup): #26 sprites drawn three times, frames B and C
 //               reading the copies, compared with frame A
 //
@@ -131,7 +129,7 @@ int main(int argc, char** argv) {
     {  // a misspelt mode would otherwise run with every mode flag false, i.e. as nearest, without a word
         static const char* const kModes[] = {"nearest", "smooth",    "outline",    "soften",   "endnear",  "fsr",
                                              "upscale", "edgeaa",    "edgedepth",  "edgecrease", "edgeseam", "edgehole",
-                                             "depthflags", "panel", "spcache", "crt"};
+                                             "depthflags", "panel", "spcache"};
         bool known = false;
         for (const char* m : kModes) known |= !strcmp(argv[4], m);
         if (!known) {
@@ -202,17 +200,7 @@ int main(int argc, char** argv) {
     const bool seamMode = !strcmp(argv[4], "edgeseam") || holeMode;
     const bool creaseMode = !strcmp(argv[4], "edgecrease") || seamMode;
     const bool edgedepthMode = !strcmp(argv[4], "edgedepth") || creaseMode;
-    // crt: crt= with crt_any_target=1 (or without: then the copy must stay unchanged), edge_aa off: the edgeaa pass's 1:1
-    // copy of its 64x3 image through #15, checked against the CPU model of spvpatch::PatchCrt (pass 23)
-    const bool crtMode = !strcmp(argv[4], "crt");
-    int crtPeriod = 0;  // 0: no CRT expected
-    if (crtMode) {
-        char ini[MAX_PATH];
-        snprintf(ini, sizeof ini, "%s\\reticulayer.ini", argv[1]);
-        const int v = GetPrivateProfileIntA("test", "crt", 0, ini);
-        if (v > 0 && GetPrivateProfileIntA("test", "crt_any_target", 0, ini) && GetPrivateProfileIntA("test", "enabled", 1, ini)) crtPeriod = v >= 2 && v <= 3 ? v : 2;  // 1: by height (3 rows: 2)
-    }
-    bool edgeaaMode = !strcmp(argv[4], "edgeaa") || edgedepthMode || crtMode;
+    bool edgeaaMode = !strcmp(argv[4], "edgeaa") || edgedepthMode;
     // fsr runs with #15 in fsr_coherence= / fsr_alpha=: the CPU models of passes 12 and 18 follow the ini
     auto iniHas15 = [&](const char* key) {
         char ini[MAX_PATH], b[256];
@@ -3282,37 +3270,40 @@ int main(int argc, char** argv) {
             holePix(x, y, o);
             return r;
         };
-        if (crtMode) {
-            // pass 23: the CRT model (spvpatch::PatchCrt) at FragCoord (x + 0.5, y + 0.5): the beam profile of the row's
-            // scanline (period crtPeriod, line on row floor(P / 2)), the 3 px grille, gain 1.45, gamma 2; or R unchanged
+        if (edgedepthMode) {
+            // first copy: the layer learns which depth goes with the image and has no copy yet: edge_aa alone
+            CHECK(worldPass());
             CHECK(drawFull(viewR, img));
-            int bad = 0, changed = 0;
-            for (uint32_t y = 0; y < H; ++y)
-                for (uint32_t x = 0; x < W; ++x)
-                    for (int ch = 0; ch < 4; ++ch) {
-                        int want = R[(y * W + x) * 4 + ch];
-                        if (crtPeriod && ch < 3) {
-                            const int P = crtPeriod;
-                            const float d0 = fabsf((float)((int)y % P - P / 2)) / P, d1 = 1 - d0;
-                            const float c = T((int)x, (int)y, ch), l = c * c, s = 0.28f + 0.2f * l;
-                            const float beam = expf(-0.5f * (d0 / s) * (d0 / s)) + expf(-0.5f * (d1 / s) * (d1 / s));
-                            const float v = l * beam * ((int)x % 3 == ch ? 1.0f : 0.75f) * 1.45f;
-                            want = (int)lroundf(sqrtf(fminf(fmaxf(v, 0.0f), 1.0f)) * 255);
-                        }
-                        const int got = img[(y * W + x) * 4 + ch];
-                        bad += abs(got - want) > 1;
-                        changed += got != R[(y * W + x) * 4 + ch];
-                    }
-            // with the CRT most channels change (the grille alone dims two of three); without it none may
-            const bool ok = !bad && (crtPeriod ? changed > (int)(W * H) : changed == 0);
+            bool ok = true;
+            for (uint32_t i = 0; i < W * H; ++i) {
+                float m[3];
+                edgePix((int)(i % W), (int)(i / W), m);
+                for (int ch = 0; ch < 3; ++ch) ok &= abs(img[i * 4 + ch] - (int)lroundf(fminf(fmaxf(m[ch], 0.0f), 1.0f) * 255)) <= 2;
+            }
             failures += !ok;
-            printf("%-15s %s: %d channels off the model (> 1), %d changed -> %s\n", "23 crt",
-                   crtPeriod ? (crtPeriod == 2 ? "scanlines every 2 px" : "scanlines every 3 px") : "not the swapchain: unchanged", bad, changed,
-                   ok ? "ok" : "FAIL");
-        } else {
-            if (edgedepthMode) {
-                // first copy: the layer learns which depth goes with the image and has no copy yet: edge_aa alone
+            printf("%-15s first copy (no depth copy yet) is edge_aa alone -> %s\n", "19 edgedepth", ok ? "ok" : "FAIL");
+            CHECK(worldPass());  // now copied at the end of the pass
+        }
+        // edge_off_skip=: OVTEST_OFF=key (the key on) or plain (off): the override turned off (as by Ctrl+F11), a world pass
+        // and a world copy (the game's own pixels, dumped to OVTEST_DUMP.off), the override on again and a world copy
+        // before the next world pass: with the key the copy is stale, so edge_aa alone (checked); then a world pass again
+        const char* offMode = getenv("OVTEST_OFF");
+        if (edgedepthMode && offMode) {
+            typedef void (*SetOv)(int);
+            HMODULE lm = GetModuleHandleW(L"reticulayer.dll");
+            SetOv setOv = lm ? (SetOv)GetProcAddress(lm, "reticulayerTestSetOverride") : nullptr;
+            printf("%-15s override switch for tests %s\n", "19 off", setOv ? "found" : "NOT found -> FAIL");
+            failures += !setOv;
+            if (setOv) {
+                setOv(0);
                 CHECK(worldPass());
+                CHECK(drawFull(viewR, img));
+                if (const char* dump = getenv("OVTEST_DUMP")) {
+                    FILE* f = fopen((std::string(dump) + ".off").c_str(), "wb");
+                    if (f) fwrite(img.data(), 1, img.size(), f), fclose(f);
+                    failures += !f;
+                }
+                setOv(1);
                 CHECK(drawFull(viewR, img));
                 bool ok = true;
                 for (uint32_t i = 0; i < W * H; ++i) {
@@ -3320,120 +3311,84 @@ int main(int argc, char** argv) {
                     edgePix((int)(i % W), (int)(i / W), m);
                     for (int ch = 0; ch < 3; ++ch) ok &= abs(img[i * 4 + ch] - (int)lroundf(fminf(fmaxf(m[ch], 0.0f), 1.0f) * 255)) <= 2;
                 }
-                failures += !ok;
-                printf("%-15s first copy (no depth copy yet) is edge_aa alone -> %s\n", "19 edgedepth", ok ? "ok" : "FAIL");
-                CHECK(worldPass());  // now copied at the end of the pass
-            }
-            // edge_off_skip=: OVTEST_OFF=key (the key on) or plain (off): the override turned off (as by Ctrl+F11), a world pass
-            // and a world copy (the game's own pixels, dumped to OVTEST_DUMP.off), the override on again and a world copy
-            // before the next world pass: with the key the copy is stale, so edge_aa alone (checked); then a world pass again
-            const char* offMode = getenv("OVTEST_OFF");
-            if (edgedepthMode && offMode) {
-                typedef void (*SetOv)(int);
-                HMODULE lm = GetModuleHandleW(L"reticulayer.dll");
-                SetOv setOv = lm ? (SetOv)GetProcAddress(lm, "reticulayerTestSetOverride") : nullptr;
-                printf("%-15s override switch for tests %s\n", "19 off", setOv ? "found" : "NOT found -> FAIL");
-                failures += !setOv;
-                if (setOv) {
-                    setOv(0);
-                    CHECK(worldPass());
-                    CHECK(drawFull(viewR, img));
-                    if (const char* dump = getenv("OVTEST_DUMP")) {
-                        FILE* f = fopen((std::string(dump) + ".off").c_str(), "wb");
-                        if (f) fwrite(img.data(), 1, img.size(), f), fclose(f);
-                        failures += !f;
-                    }
-                    setOv(1);
-                    CHECK(drawFull(viewR, img));
-                    bool ok = true;
-                    for (uint32_t i = 0; i < W * H; ++i) {
-                        float m[3];
-                        edgePix((int)(i % W), (int)(i / W), m);
-                        for (int ch = 0; ch < 3; ++ch) ok &= abs(img[i * 4 + ch] - (int)lroundf(fminf(fmaxf(m[ch], 0.0f), 1.0f) * 255)) <= 2;
-                    }
-                    const bool key = !strcmp(offMode, "key");
-                    if (key) failures += !ok;
-                    printf("%-15s override on again, before a world pass: edge_aa alone %s -> %s\n", "19 off", ok ? "yes" : "no",
-                           !key ? "ok (not checked without the key)" : ok ? "ok" : "FAIL");
-                    CHECK(worldPass());
-                }
-            }
-            CHECK(drawFull(viewR, img));
-            if (const char* dump = getenv("OVTEST_DUMP")) {  // the world copy's pixels, for byte-for-byte A/B runs (test.bat)
-                FILE* f = fopen(dump, "wb");
-                if (f) fwrite(img.data(), 1, img.size(), f), fclose(f);
-                printf("%-15s pixels written to %s -> %s\n", "19 dump", dump, f ? "ok" : "FAIL");
-                failures += !f;
-            }
-            int sharpened = 0, depthMoved = 0, depthGated = 0;
-            for (uint32_t row = 0; row < H; ++row) {
-                bool ok = true;
-                std::string pat;
-                for (uint32_t x = 0; x < W; ++x) {
-                    float m[3];
-                    if (edgedepthMode) {
-                        float e[3];
-                        edgePix((int)x, (int)row, e);
-                        const float dm = depthPix((int)x, (int)row, m);
-                        depthGated += dm > 0.01f;
-                        depthMoved += fabsf(m[0] - e[0]) + fabsf(m[1] - e[1]) + fabsf(m[2] - e[2]) > 3.0f / 255;
-                    } else edgePix((int)x, (int)row, m);
-                    const uint8_t* g = &img[(row * W + x) * 4];
-                    bool pixOk = g[3] == 255, moved = false;
-                    for (int ch = 0; ch < 3; ++ch) {
-                        int want = (int)lroundf(fminf(fmaxf(m[ch], 0.0f), 1.0f) * 255);
-                        pixOk &= abs(g[ch] - want) <= 2;
-                        moved |= abs(want - R[(row * W + x) * 4 + ch]) > 3;
-                    }
-                    sharpened += moved;
-                    ok &= pixOk;
-                    pat += !pixOk ? 'X' : moved ? '#' : '.';
-                }
-                failures += !ok;
-                printf("%-15s row %u RT 1:1  %s -> %s\n", edgedepthMode ? "19 edgedepth" : "19 edgeaa", row, pat.c_str(),
-                       ok ? "ok" : "FAIL");
-            }
-            if (edgedepthMode) {
-                // the depth steps gate pixels (the block outline), and some of them move beyond edge_aa's result
-                bool ok = depthGated >= 10 && depthMoved >= 4;
-                failures += !ok;
-                printf("%-15s %d pixels on depth edges, %d moved by the depth blur (>= 10, >= 4) -> %s\n", "19 edgedepth used", depthGated,
-                       depthMoved, ok ? "ok" : "FAIL");
-                if (holeMode) {
-                    ok = holeFilled == 2;
-                    failures += !ok;
-                    printf("%-15s %d enclosed hole pixels filled (2: 59 with 2 marked neighbours, 62 of the pair; 61 has 1, 30 is open) -> %s\n", "19 edgehole",
-                           holeFilled, ok ? "ok" : "FAIL");
-                }
-                if (seamMode) {
-                    ok = seamMoved == 14;
-                    failures += !ok;
-                    printf("%-15s %d pixels blended across the marked joins (14: 7, 8, 45, 46 in 3 rows, 19 and 20 in row 0) -> %s\n", "19 edgeseam", seamMoved, ok ? "ok" : "FAIL");
-                }
-                if (creaseMode) {
-                    ok = creaseMoved >= 2;
-                    failures += !ok;
-                    printf("%-15s %d pixels smoothed along the crease (>= 2) -> %s\n", "19 edgecrease", creaseMoved, ok ? "ok" : "FAIL");
-                }
-            } else {
-                // the step of the edge is smoothed (pixels moved), the stripes' vertical edges and flat areas are not
-                bool ok = sharpened >= 2 && sharpened <= 24;
-                failures += !ok;
-                printf("%-15s %d pixels moved at the edge's step (2..24) -> %s\n", "19 edgeaa used", sharpened, ok ? "ok" : "FAIL");
-            }
-            CHECK(drawFull(viewN, img));
-            {
-                bool ok = true;
-                for (uint32_t i = 0; i < W * H * 4; ++i) ok &= img[i] == R[i];
-                failures += !ok;
-                printf("%-15s not a render target: copied unchanged -> %s\n", "19 edgeaa skip",
-                       ok ? "ok" : "FAIL");
+                const bool key = !strcmp(offMode, "key");
+                if (key) failures += !ok;
+                printf("%-15s override on again, before a world pass: edge_aa alone %s -> %s\n", "19 off", ok ? "yes" : "no",
+                       !key ? "ok (not checked without the key)" : ok ? "ok" : "FAIL");
+                CHECK(worldPass());
             }
         }
-    }
-    if (crtMode) {  // the passes below draw #15 into targets of their own, which crt_any_target puts under the CRT too
-        printf(failures ? "FAILED (%d rows)\n" : "PASS\n", failures);
-        return failures ? 1 : 0;
+        CHECK(drawFull(viewR, img));
+        if (const char* dump = getenv("OVTEST_DUMP")) {  // the world copy's pixels, for byte-for-byte A/B runs (test.bat)
+            FILE* f = fopen(dump, "wb");
+            if (f) fwrite(img.data(), 1, img.size(), f), fclose(f);
+            printf("%-15s pixels written to %s -> %s\n", "19 dump", dump, f ? "ok" : "FAIL");
+            failures += !f;
+        }
+        int sharpened = 0, depthMoved = 0, depthGated = 0;
+        for (uint32_t row = 0; row < H; ++row) {
+            bool ok = true;
+            std::string pat;
+            for (uint32_t x = 0; x < W; ++x) {
+                float m[3];
+                if (edgedepthMode) {
+                    float e[3];
+                    edgePix((int)x, (int)row, e);
+                    const float dm = depthPix((int)x, (int)row, m);
+                    depthGated += dm > 0.01f;
+                    depthMoved += fabsf(m[0] - e[0]) + fabsf(m[1] - e[1]) + fabsf(m[2] - e[2]) > 3.0f / 255;
+                } else edgePix((int)x, (int)row, m);
+                const uint8_t* g = &img[(row * W + x) * 4];
+                bool pixOk = g[3] == 255, moved = false;
+                for (int ch = 0; ch < 3; ++ch) {
+                    int want = (int)lroundf(fminf(fmaxf(m[ch], 0.0f), 1.0f) * 255);
+                    pixOk &= abs(g[ch] - want) <= 2;
+                    moved |= abs(want - R[(row * W + x) * 4 + ch]) > 3;
+                }
+                sharpened += moved;
+                ok &= pixOk;
+                pat += !pixOk ? 'X' : moved ? '#' : '.';
+            }
+            failures += !ok;
+            printf("%-15s row %u RT 1:1  %s -> %s\n", edgedepthMode ? "19 edgedepth" : "19 edgeaa", row, pat.c_str(),
+                   ok ? "ok" : "FAIL");
+        }
+        if (edgedepthMode) {
+            // the depth steps gate pixels (the block outline), and some of them move beyond edge_aa's result
+            bool ok = depthGated >= 10 && depthMoved >= 4;
+            failures += !ok;
+            printf("%-15s %d pixels on depth edges, %d moved by the depth blur (>= 10, >= 4) -> %s\n", "19 edgedepth used", depthGated,
+                   depthMoved, ok ? "ok" : "FAIL");
+            if (holeMode) {
+                ok = holeFilled == 2;
+                failures += !ok;
+                printf("%-15s %d enclosed hole pixels filled (2: 59 with 2 marked neighbours, 62 of the pair; 61 has 1, 30 is open) -> %s\n", "19 edgehole",
+                       holeFilled, ok ? "ok" : "FAIL");
+            }
+            if (seamMode) {
+                ok = seamMoved == 14;
+                failures += !ok;
+                printf("%-15s %d pixels blended across the marked joins (14: 7, 8, 45, 46 in 3 rows, 19 and 20 in row 0) -> %s\n", "19 edgeseam", seamMoved, ok ? "ok" : "FAIL");
+            }
+            if (creaseMode) {
+                ok = creaseMoved >= 2;
+                failures += !ok;
+                printf("%-15s %d pixels smoothed along the crease (>= 2) -> %s\n", "19 edgecrease", creaseMoved, ok ? "ok" : "FAIL");
+            }
+        } else {
+            // the step of the edge is smoothed (pixels moved), the stripes' vertical edges and flat areas are not
+            bool ok = sharpened >= 2 && sharpened <= 24;
+            failures += !ok;
+            printf("%-15s %d pixels moved at the edge's step (2..24) -> %s\n", "19 edgeaa used", sharpened, ok ? "ok" : "FAIL");
+        }
+        CHECK(drawFull(viewN, img));
+        {
+            bool ok = true;
+            for (uint32_t i = 0; i < W * H * 4; ++i) ok &= img[i] == R[i];
+            failures += !ok;
+            printf("%-15s not a render target: copied unchanged -> %s\n", "19 edgeaa skip",
+                   ok ? "ok" : "FAIL");
+        }
     }
 
     // Optional: compile the game's #29/#21 pair (with the patched #21 when smooth=21:0.0 is configured).

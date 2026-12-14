@@ -406,28 +406,6 @@ if exist "%M%\reticulayer\reticulayer.log" del "%M%\reticulayer\reticulayer.log"
 out\ovtest.exe "%M%" %SPV% spcache %GAME% || set FAIL=1
 findstr /c:"sprite cache: #26 copies per texture (16-bit colour)" "%M%\reticulayer\reticulayer.log" >nul || (echo FAIL: sprite_cache not in the log& set FAIL=1)
 findstr /c:"FAILED" "%M%\reticulayer\reticulayer.log" && (echo FAIL: see reticulayer.log& set FAIL=1)
-echo === crt=1 + crt_any_target=1 (the CRT on a 3-row target: scanlines every 2 px, 3 px grille)
-if exist "%M%\reticulayer\reticulayer.log" del "%M%\reticulayer\reticulayer.log"
-> "%M%\reticulayer.ini" (echo [test]& echo defaults=0& echo enabled=1& echo crt=1& echo crt_any_target=1)
-out\ovtest.exe "%M%" %SPV% crt %GAME% || set FAIL=1
-findstr /c:"crt: #15 modules: period 2 created, period 3 created" "%M%\reticulayer\reticulayer.log" >nul || (echo FAIL: no CRT modules& set FAIL=1)
-findstr /r /c:"crt: P[0-9]* twin (period 3) created" "%M%\reticulayer\reticulayer.log" >nul || (echo FAIL: no CRT twin& set FAIL=1)
-findstr /c:"crt: first draw with the CRT twin, scanlines every 2 px, into 64x3" "%M%\reticulayer\reticulayer.log" >nul || (echo FAIL: the CRT twin was not drawn with period 2& set FAIL=1)
-findstr /c:"; CRT (scanlines every 2-3 px by screen height, 3 px aperture grille) on the screen (TEST: any target)" "%M%\reticulayer\reticulayer.log" >nul || (echo FAIL: CRT not in the config line& set FAIL=1)
-findstr /c:"FAILED" "%M%\reticulayer\reticulayer.log" && (echo FAIL: see reticulayer.log& set FAIL=1)
-echo === crt=3 + crt_any_target=1 (period 3 forced, as at 2160 lines)
-if exist "%M%\reticulayer\reticulayer.log" del "%M%\reticulayer\reticulayer.log"
-> "%M%\reticulayer.ini" (echo [test]& echo defaults=0& echo enabled=1& echo crt=3& echo crt_any_target=1)
-out\ovtest.exe "%M%" %SPV% crt %GAME% || set FAIL=1
-findstr /c:"crt: first draw with the CRT twin, scanlines every 3 px, into 64x3" "%M%\reticulayer\reticulayer.log" >nul || (echo FAIL: the CRT twin was not drawn with period 3& set FAIL=1)
-echo === crt=1 alone (not the swapchain: the copy stays unchanged)
-if exist "%M%\reticulayer\reticulayer.log" del "%M%\reticulayer\reticulayer.log"
-> "%M%\reticulayer.ini" (echo [test]& echo defaults=0& echo enabled=1& echo crt=1)
-out\ovtest.exe "%M%" %SPV% crt %GAME% || set FAIL=1
-findstr /c:"crt: first draw" "%M%\reticulayer\reticulayer.log" >nul && (echo FAIL: the CRT twin drew into a target that is not the swapchain& set FAIL=1)
-echo === crt=1 + crt_any_target=1 + enabled=0 (the override off: no CRT)
-> "%M%\reticulayer.ini" (echo [test]& echo defaults=0& echo enabled=0& echo crt=1& echo crt_any_target=1)
-out\ovtest.exe "%M%" %SPV% crt %GAME% || set FAIL=1
 echo === override off (enabled=0)
 > "%M%\reticulayer.ini" (echo [test]& echo defaults=0& echo enabled=0& echo smooth=15:0.0)
 out\ovtest.exe "%M%" %SPV% nearest %GAME% || set FAIL=1
@@ -448,7 +426,7 @@ set RETICULAYER_GAME_INI=
 call :defaults || set FAIL=1
 echo === the game's [filter]: keys only switch features (values are not read, 0 turns off), and [test] is not read
 if exist "%M%\reticulayer\reticulayer.log" del "%M%\reticulayer\reticulayer.log"
-> "%M%\reticulayer.ini" (echo [filter]& echo smooth=15:0.0& echo edge_aa=1 0.1 0.2 0.0001 0.002& echo upscale_soft=2& echo edge_crease=0& echo world_any_size=1& echo hide=26& echo crt=on& echo crt_any_target=1& echo [test]& echo outline=0& echo defaults=0)
+> "%M%\reticulayer.ini" (echo [filter]& echo smooth=15:0.0& echo edge_aa=1 0.1 0.2 0.0001 0.002& echo upscale_soft=2& echo edge_crease=0& echo world_any_size=1& echo hide=26& echo [test]& echo outline=0& echo defaults=0)
 set RETICULAYER_GAME_INI=1
 out\ovtest.exe "%M%" %SPV% nearest >nul
 set RETICULAYER_GAME_INI=
@@ -460,8 +438,6 @@ findstr /c:"soft 0.3" "%M%\reticulayer\reticulayer.log" >nul || (echo FAIL: game
 findstr /c:"and creases" "%M%\reticulayer\reticulayer.log" >nul && (echo FAIL: game ini: edge_crease=0 did not turn creases off& set FAIL=1)
 findstr /c:"TEST: any size" "%M%\reticulayer\reticulayer.log" >nul && (echo FAIL: game ini: world_any_size read& set FAIL=1)
 findstr /c:"DEBUG hide" "%M%\reticulayer\reticulayer.log" >nul && (echo FAIL: game ini: hide read& set FAIL=1)
-findstr /c:"; CRT (scanlines every 2-3 px by screen height" "%M%\reticulayer\reticulayer.log" >nul || (echo FAIL: game ini: crt=on not read& set FAIL=1)
-findstr /c:"TEST: any target" "%M%\reticulayer\reticulayer.log" >nul && (echo FAIL: game ini: crt_any_target read& set FAIL=1)
 echo === text redraw self-test (needs the game's UIGraphics\UIGraphics.far one folder up; skipped without it)
 if exist "..\UIGraphics\UIGraphics.far" (out\trtest.exe "..\UIGraphics\UIGraphics.far" selftest || set FAIL=1) else echo skipped: no UIGraphics.far
 echo === the Simoleon with the installed Comic Sans MS (no U+E000 there: the game's sign must be left alone)
@@ -666,7 +642,6 @@ rem The override line of a run with the built-in defaults (split: findstr string
 :defaults
 :defaults
 set D=0
-findstr /c:"crt:" /c:"; CRT" "%M%\reticulayer\reticulayer.log" >nul && (echo FAIL: built-in defaults: CRT on without crt=& set D=1)
 findstr /c:"filter override: ON, targets: smooth #21 set 0 binding 0, smooth #22 set 0 binding 0, smooth #23 set 0 binding 0," "%M%\reticulayer\reticulayer.log" >nul || (echo FAIL: built-in defaults, part 1 of 7 missing& set D=1)
 findstr /c:" smooth #26 set 0 binding 0, smooth #27 set 0 binding 0, smooth #28 set 0 binding 0, smooth #31 set 0 binding 0;" "%M%\reticulayer\reticulayer.log" >nul || (echo FAIL: built-in defaults, part 2 of 7 missing& set D=1)
 findstr /c:"; outline #21 #22 #23 #26 #27 #28 #31; soft edges #22" "%M%\reticulayer\reticulayer.log" >nul || (echo FAIL: built-in defaults, part 3 of 7 missing& set D=1)

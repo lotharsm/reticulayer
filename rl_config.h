@@ -289,15 +289,6 @@ static bool g_worldAnySize = false;
 static bool g_edgeSkip1x = false;
 static uint64_t g_edSkip1xDraws = 0;
 static bool EdgeSkipNow() { return g_edgeSkip1x && g_uiScale > 0 && g_uiScale < 1.25f; }  // under g_st
-// crt=on (opt-in, off unless set): the CRT look (spvpatch::PatchCrt) on every #15 draw into the
-// swapchain: the frame with the UI, and the videos. Two twins per #15 pipeline, scanline period 2 and 3 output pixels;
-// OnDraw takes max(2, round(screen height / 720)), at most 3 (3 at 2160: one line per pixel of the game's 1280x720
-// canvas). [test]: crt=1 picks by the target's height as the game does, crt=2 or 3 forces that period;
-// crt_any_target=1 (test only) applies it to 1:1 copies of a render target into targets that are not the swapchain.
-static int g_crt = 0;
-static bool g_crtAnyTarget = false, g_crtSeen = false;
-static std::unordered_map<uint64_t, VkShaderModule> g_crtModule[2];  // game #15 module -> CRT module, period 2 / 3
-static std::unordered_map<uint64_t, VkPipeline> g_crtPipe[2];        // game #15 pipeline -> its CRT twin, period 2 / 3
 static uint64_t g_worldDraws = 0;
 static std::unordered_map<uint64_t, VkShaderModule> g_worldModule;  // game #15 module -> world module
 static std::unordered_map<uint64_t, VkPipeline> g_worldPipe;        // game #15 pipeline -> twin with the world module
@@ -816,22 +807,10 @@ static void LoadConfig() {
                         (i + 1 == g_panelSkipN ? ")" : "");
         }
     }
-    {
-        wchar_t cb[16] = {};
-        ini.Str(L"crt", L"0", cb);  // opt-in: missing is off, whatever defaults= says
-        const int v = !_wcsicmp(cb, L"on") ? 1 : _wtoi(cb);
-        g_crt = v <= 0 ? 0 : g_testIni && v <= 3 ? v : 1;
-        g_crtAnyTarget = g_testIni && g_crt && ini.Int(L"crt_any_target", 0) != 0;
-        if (g_crt) {
-            text += g_crt == 1 ? "; CRT (scanlines every 2-3 px by screen height, 3 px aperture grille) on the screen"
-                               : "; CRT (scanlines every " + std::to_string(g_crt) + " px, forced; 3 px aperture grille) on the screen";
-            if (g_crtAnyTarget) text += " (TEST: any target)";
-        }
-    }
     if (!useDefaults) text += text.empty() ? "(defaults=0)" : "; defaults=0";
     g_targetText = text.empty() ? "none" : text;
     bool anyUpscale = false;
     for (bool b : g_upscale) anyUpscale |= b;
-    g_ovAny = !g_targets.empty() || g_edgeAA > 0 || anyUpscale || g_crt;
+    g_ovAny = !g_targets.empty() || g_edgeAA > 0 || anyUpscale;
     g_ovOn = g_ovAny && ini.Int(L"enabled", 1) != 0;
 }

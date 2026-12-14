@@ -107,11 +107,6 @@ A zoom level change makes the game load and convert every sprite of the new leve
 Reticulayer reads the game's files in larger blocks and converts the sprites with faster code (to the same pixels),
 which cuts those pauses by about two thirds.
 
-### An optional CRT look
-Set `crt=on` in `reticulayer.ini` for scanlines and an RGB aperture grille over the whole screen, like the tube
-monitors the game was made for. At 4K every pixel row of the game's interface becomes one scanline; bright areas glow
-wide, dark ones show the gaps. It is off unless you turn it on, and Ctrl+F11 switches it with the rest.
-
 ### Easy to compare, easy to tune
 - **Ctrl+F11** switches the filters on and off while you play.
 - Every feature can be turned off on its own in `reticulayer.ini`.

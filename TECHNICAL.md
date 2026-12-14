@@ -215,25 +215,6 @@ usage too. Details: `rl_panel.h`.
 
 Unlike every other feature, `panel_scale` is not switched by Ctrl+F11; only `panel_scale=0` or `enabled=0` turn it off.
 
-### CRT look (`crt`, `#15` into the swapchain)
-
-Opt-in: off unless `crt=on` (or `crt=1`) is set; `defaults=` does not turn it on. Every `#15` draw into the swapchain
-(the game's last draw of the frame, a copy of the finished frame with its UI, and the videos) takes a twin with a tail
-after the colour (`spvpatch::PatchCrt`), after ElementsNT's `crt.hlsl` but as an overlay on the drawn pixel in output
-pixels, so no detail is resampled away:
-
-- in linear light (gamma 2), each row gets the beam profile of its scanline, `exp(-d² / 2s²)` summed over the row's two
-  nearest lines, with `s = 0.28 + 0.2·c` lines per channel: dark lines are thin, bright ones widen and close the gaps;
-- the scanline period is 3 output rows at 2160 lines and above 1800, 2 below (`max(2, round(height / 720))`, at most
-  3), so at 4K every pixel row of the game's 1280x720 canvas is one line; the line sits on the middle row of each period;
-- an aperture grille of R, G and B stripes one pixel wide (the other two channels at 0.75), a gain of 1.45, clamped,
-  and back with a square root.
-
-Two twins are made per `#15` pipeline (period 2 and 3); `OnDraw` picks by the target's height. Ctrl+F11 switches it
-with the rest. Screenshots taken from the screen (Steam, Windows) include it; the game's own lot and Sim pictures do
-not. Moiré appears if anything rescales the output afterwards (a game resolution below the desktop's, a scaled window,
-streaming at another size), and the 1-pixel RGB stripes assume an RGB-stripe panel.
-
 ### 1920x1080 at 1.5x
 
 Key `res_1080_15x`, applied by the proxy. The game's UI scale is a whole number, the screen height divided by 600 and rounded down, so 1920x1080 draws the UI at
@@ -357,7 +338,6 @@ first asks for the surface's capabilities). Every value a feature uses is built 
 - a key set to `1`, or missing, leaves it on with its built-in value;
 - `defaults=0` turns every missing key off;
 - `enabled=0` starts with the filters off (Ctrl+F11 still turns them on) and turns `panel_scale` off.
-- `crt` is the one exception: it is off unless set to `on` (or `1`), whatever `defaults=` says.
 
 | Key | Feature | Needs |
 |---|---|---|
@@ -386,7 +366,6 @@ first asks for the surface's capabilities). Every value a feature uses is built 
 | `swap_images` | 3 swapchain images instead of 2 | |
 | `read_ahead` | the game's .far / .iff reads through a 32 KB window (shorter zoom pauses) (proxy) | |
 | `fast_sprites` | the proxy converts the game's sprite pixels (same bytes, shorter zoom pauses); `fast_sprites_check=1` (debug) compares every sprite with the game's (proxy) | |
-| `crt` | CRT scanlines and aperture grille on the screen; off unless `crt=on` | |
 | `edge_aa` | edge smoothing on the world copy | |
 | `edge_aa_energy` | energy-weighted tensor | `edge_aa` |
 | `edge_skip_1x` | world filters off at 1x | `edge_aa` |
@@ -402,7 +381,7 @@ first asks for the surface's capabilities). Every value a feature uses is built 
 | `frame_stats` | debug, off unless set: frame rate and frame times once a second | |
 
 Ctrl+F11 (while a game window has the focus) switches every feature above except `panel_scale`, `res_1080_15x`, `swap_images`, `read_ahead`, `fast_sprites` and
-the two debug keys. It works only while at least one of `smooth`, `edge_aa`, `upscale` and `crt` is on. Ctrl+F9 logs the next
+the two debug keys. It works only while at least one of `smooth`, `edge_aa` and `upscale` is on. Ctrl+F9 logs the next
 frame's render passes and draws as `seq` lines.
 
 The test harness reads a `[test]` section instead, where keys take full values (shader lists, strengths, fixed values);

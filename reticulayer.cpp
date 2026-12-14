@@ -236,22 +236,6 @@ static VkPipeline OnDraw(DeviceData* dd, VkCommandBuffer cb, VkPipeline* restore
             }
         }
     }
-    // crt=: every #15 draw into the swapchain (the frame with the UI, the videos) takes a CRT twin, its scanline period
-    // max(2, round(height / 720)) up to 3 (crt=2 / 3 in [test]: forced)
-    if (!twinPipe && g_ovOn && g_crt && (s.swapTarget || (g_crtAnyTarget && s.copy1to1))) {
-        const int k = (g_crt > 1 ? g_crt : s.th >= 1800 ? 3 : 2) - 2;
-        auto it = g_crtPipe[k].find(s.pipe);
-        if (it != g_crtPipe[k].end()) {
-            twinPipe = it->second;
-            *restore = RestorePipe(s);
-            if (!g_crtSeen) {
-                g_crtSeen = true;
-                char b[96];
-                snprintf(b, sizeof b, "crt: first draw with the CRT twin, scanlines every %d px, into %ux%u", k + 2, s.tw, s.th);
-                g_deferLog.push_back(b);
-            }
-        }
-    }
     // the upscale twin (bound as the smooth twin) draws pictures; font atlases are text (text_redraw= below)
     bool textDraw = false, portDraw = false;
     // upscale_portraits=: images of the listed sizes take the portrait twin (checked before the text rule)
@@ -549,26 +533,6 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateShaderModule(VkDevice device
                 n <= 0 ? "NOT patched (no plain read of set 0 binding 0)" : bv == VK_SUCCESS ? "patched, module created" : "patched, module FAILED",
                 what, (unsigned long long)Fnv1a(bc.data(), bc.size() * 4));
         }
-        // crt=: the CRT twins of #15 (bound only for draws into the swapchain, see OnDraw), scanline period 2 and 3
-        if (idx == 15 && g_crt) {
-            std::string res;
-            for (int k = 0; k < 2; ++k) {
-                std::vector<uint32_t> bc(ci->pCode, ci->pCode + ci->codeSize / 4);
-                VkShaderModule m = VK_NULL_HANDLE;
-                if (spvpatch::PatchCrt(bc, k + 2)) {
-                    VkShaderModuleCreateInfo bci = *ci;
-                    bci.codeSize = bc.size() * 4;
-                    bci.pCode = bc.data();
-                    if (Dev(device)->CreateShaderModule(device, &bci, nullptr, &m) != VK_SUCCESS) m = VK_NULL_HANDLE;
-                }
-                if (m) {
-                    std::lock_guard<std::mutex> l(g_st);
-                    g_crtModule[k][(uint64_t)*p] = m;
-                }
-                res += (k ? ", " : "") + std::string("period ") + std::to_string(k + 2) + (m ? " created" : " FAILED");
-            }
-            Log("crt: %s modules: %s", ShaderName(idx).c_str(), res.c_str());
-        }
         // upscale=: two twins, premultiplied (the default) and straight alpha; takes the place of smooth= there.
         // upscale_portraits=: two more with their own sharpen and soft (v 2, 3)
         if (idx >= 0 && idx < 100 && g_upscale[idx]) {
@@ -779,7 +743,7 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyShaderModule(VkDevice device, V
                 g_spReadMarks.erase((uint64_t)v);
                 dd->DestroyShaderModule(device, v, nullptr);
             }
-        for (auto* tm : {&g_portModule, &g_portStraightModule, &g_crtModule[0], &g_crtModule[1]})
+        for (auto* tm : {&g_portModule, &g_portStraightModule})
             if (VkShaderModule v = Take(*tm, (uint64_t)m)) dd->DestroyShaderModule(device, v, nullptr);
     }
     if (twin) dd->DestroyShaderModule(device, twin, nullptr);
@@ -796,7 +760,7 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyPipeline(VkDevice device, VkPip
         alt = Take(g_altPipe, (uint64_t)p);
         worldP = Take(g_worldPipe, (uint64_t)p);
         if (VkPipeline v = Take(g_worldDepthPipe, (uint64_t)p).pipe) dd->DestroyPipeline(device, v, nullptr);
-        for (auto* pm : {&g_portPipe, &g_spReadPipe, &g_crtPipe[0], &g_crtPipe[1]})
+        for (auto* pm : {&g_portPipe, &g_spReadPipe})
             if (VkPipeline v = Take(*pm, (uint64_t)p)) dd->DestroyPipeline(device, v, nullptr);
     }
     if (alt) dd->DestroyPipeline(device, alt, nullptr);
@@ -966,30 +930,6 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateGraphicsPipelines(VkDevice d
                     if (ok && g_edgeDepth > 0)
                         Log("edge depth: P%d %s", pi.id, MakeDepthTwin(Dev(device), cache, ci[i], bst, srcFrag, (uint64_t)p[i]).c_str());
                 }
-            }
-            // crt=: the CRT twins (period 2 and 3), same state otherwise, bound per draw by OnDraw
-            for (int k = 0; k < 2 && g_crt; ++k) {
-                std::vector<VkPipelineShaderStageCreateInfo> cst(ci[i].pStages, ci[i].pStages + ci[i].stageCount);
-                bool has = false;
-                {
-                    std::lock_guard<std::mutex> l(g_st);
-                    for (auto& st : cst) {
-                        auto it = g_crtModule[k].find((uint64_t)st.module);
-                        if (st.stage == VK_SHADER_STAGE_FRAGMENT_BIT && it != g_crtModule[k].end()) {
-                            st.module = it->second;
-                            has = true;
-                        }
-                    }
-                }
-                if (!has) continue;
-                VkGraphicsPipelineCreateInfo cci = TwinCi(ci[i], cst.data());
-                VkPipeline cp = VK_NULL_HANDLE;
-                const bool ok = Dev(device)->CreateGraphicsPipelines(device, cache, 1, &cci, nullptr, &cp) == VK_SUCCESS && cp;
-                if (ok) {
-                    std::lock_guard<std::mutex> l(g_st);
-                    g_crtPipe[k][(uint64_t)p[i]] = cp;
-                }
-                Log("crt: P%d twin (period %d) %s", pi.id, k + 2, ok ? "created" : "FAILED");
             }
             // upscale_portraits=: a twin with the portrait module (straight variant for straight-alpha blending),
             // bound per draw by OnDraw for images of the portrait sizes

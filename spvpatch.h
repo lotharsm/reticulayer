@@ -11,7 +11,6 @@
 //   TileDecl / TileLoad / TileRead       pass_tiles: group-shared tiles for the compute passes
 //   AddToEntryPoint      one more variable in the entry point interface (pass_tiles; PatchSpriteRead's second output)
 //   PatchSpriteRead      sprite_cache: the game's shader reading a baked copy, with the twin's mark tail
-//   PatchCrt             crt: the CRT tail (scanlines, aperture grille) on the game's last draw into the swapchain
 //   DepthFlagsModule, EdgeProductsModule, CreaseMaskModule   the compute passes (crease_flags, edge_aa_prepass,
 //                        crease_mask)
 //
@@ -237,7 +236,7 @@ enum : uint32_t {
     OpTypeImage = 25, OpUMod = 137, OpINotEqual = 171, OpIAdd = 128, OpFAdd = 129, OpISub = 130, OpFSub = 131, OpFMul = 133, OpFDiv = 136, OpVectorTimesScalar = 142,
     OpMemoryModel = 14, OpEntryPoint = 15, OpExecutionMode = 16, OpTypeVoid = 19, OpTypeArray = 28, OpTypeFunction = 33,
     OpFunctionEnd = 56, OpCompositeInsert = 82, OpImageWrite = 99, OpBitcast = 124, OpIMul = 132, OpSDiv = 135, OpSMod = 139,
-    OpLogicalOr = 166, OpIEqual = 170, OpSLessThan = 177, OpFOrdEqual = 180, OpFOrdLessThanEqual = 188, OpControlBarrier = 224, OpPhi = 245,
+    OpLogicalOr = 166, OpIEqual = 170, OpSLessThan = 177, OpFOrdLessThanEqual = 188, OpControlBarrier = 224, OpPhi = 245,
     OpLoopMerge = 246, OpSelectionMerge = 247, OpBranch = 249, OpBranchConditional = 250, OpReturn = 253,
 };
 enum : uint32_t { CapImageQuery = 50, DecBinding = 33, DecDescriptorSet = 34, DecBuiltIn = 11, BuiltInFragDepth = 22,
@@ -2796,129 +2795,6 @@ static inline bool PatchSpriteRead(std::vector<uint32_t>& code, uint32_t maskSet
     const uint32_t deco[8] = {(4u << 16) | OpDecorate, out1, DecLocation, 0, (4u << 16) | OpDecorate, out1, DecIndex, 1};
     out.insert(out.begin() + annEnd, deco, deco + 8);
     AddToEntryPoint(out, out1);
-    code.swap(out);
-    return true;
-}
-
-// crt= : the CRT look on the game's last draw into the swapchain (the frame with the UI), after ElementsNT's crt.hlsl but
-// as an overlay on the drawn pixel in output pixels (no resampling: the detail stays). In linear light (gamma 2) each
-// channel c of a row gets the beam profile of its scanline: period `period` rows, the line centred on row floor(period / 2)
-// of each period, beam(d) = exp(-d^2 / (2 s^2)), s = 0.28 + 0.2 c lines (bright lines widen and close the gaps), summed
-// over the row's two nearest lines (d and 1 - d). Then an aperture grille of R, G, B stripes one pixel wide (column mod 3;
-// the other two channels at 0.75), a gain of 1.45, clamped, and back with sqrt. Alpha unchanged. Applied before every
-// store of the colour output. Needs a single function, the colour output (Location 0, a float vec4, no Index) and the
-// GLSL.std.450 import; returns false (code unchanged) otherwise.
-static inline bool PatchCrt(std::vector<uint32_t>& code, int period) {
-    if (code.size() < 5 || code[0] != 0x07230203 || period < 1) return false;
-    std::vector<Insn> ins = Parse(code);
-    if (ins.empty()) return false;
-    uint32_t bound = code[3], tFloat = 0, tBool = 0, glsl = 0, loc0 = 0, outPtr = 0, outVec = 0, fcVar = 0;
-    size_t firstFunction = 0;
-    int funcs = 0, loc0n = 0;
-    bool builtin = false, hasIndex = false, vec4f = false;
-    for (const Insn& i : ins) {
-        const uint32_t* a = &code[i.pos];
-        if (i.op == OpTypeFloat && a[2] == 32) tFloat = a[1];
-        if (i.op == OpTypeBool) tBool = a[1];
-        if (i.op == OpExtInstImport && i.wc >= 6 && !memcmp(&a[2], "GLSL.std.450", 12)) glsl = a[1];
-        if (i.op == OpDecorate && i.wc >= 3 && a[2] == DecIndex) hasIndex = true;
-        if (i.op == OpDecorate && i.wc == 4 && a[2] == DecBuiltIn && a[3] == 15 /*FragCoord*/) fcVar = a[1];
-        if (i.op == OpDecorate && i.wc == 4 && a[2] == DecLocation && a[3] == 0)
-            for (const Insn& v : ins)
-                if (v.op == OpVariable && code[v.pos + 2] == a[1] && code[v.pos + 3] == 3 /*Output*/) {
-                    loc0 = a[1];
-                    outPtr = code[v.pos + 1];
-                    ++loc0n;
-                }
-        if (i.op == OpFunction) {
-            if (!firstFunction) firstFunction = i.pos;
-            ++funcs;
-        }
-    }
-    for (const Insn& i : ins) {
-        if (i.op == OpDecorate && i.wc >= 3 && code[i.pos + 2] == DecBuiltIn && code[i.pos + 1] == loc0) builtin = true;
-        if (i.op == OpTypePointer && code[i.pos + 1] == outPtr) outVec = code[i.pos + 3];
-    }
-    for (const Insn& i : ins)
-        if (i.op == OpTypeVector && code[i.pos + 1] == outVec && code[i.pos + 2] == tFloat && code[i.pos + 3] == 4) vec4f = true;
-    int stores = 0;
-    for (const Insn& i : ins) stores += i.op == OpStore && code[i.pos + 1] == loc0;
-    if (!tFloat || !glsl || funcs != 1 || loc0n != 1 || builtin || hasIndex || !vec4f || !stores) return false;
-    auto id = [&]() { return bound++; };
-    auto emit = [](std::vector<uint32_t>& o, uint32_t op, std::initializer_list<uint32_t> ops) {
-        o.push_back(((uint32_t)(ops.size() + 1) << 16) | op);
-        o.insert(o.end(), ops.begin(), ops.end());
-    };
-    std::vector<uint32_t> g;
-    if (!tBool) emit(g, OpTypeBool, {tBool = id()});
-    const bool newFc = !fcVar;
-    if (newFc) {
-        const uint32_t tPtrIn = id();
-        emit(g, OpTypePointer, {tPtrIn, 1 /*Input*/, outVec});
-        emit(g, OpVariable, {tPtrIn, fcVar = id(), 1 /*Input*/});
-    }
-    auto cf = [&](float f) {
-        const uint32_t c = id();
-        emit(g, OpConstant, {tFloat, c, FloatBits(f)});
-        return c;
-    };
-    const uint32_t cP = cf((float)period), cInvP = cf(1.0f / period), cMid = cf((float)(period / 2)), c3 = cf(3.0f),
-                   cInv3 = cf(1.0f / 3.0f), cHalf = cf(0.5f), cNegHalf = cf(-0.5f), cS0 = cf(0.28f), cS1 = cf(0.2f),
-                   cGain = cf(1.45f), cOff = cf(0.75f), c1 = cf(1.0f), c0 = cf(0.0f), cCh[3] = {c0, c1, cf(2.0f)};
-    std::vector<uint32_t> out(code.begin(), code.begin() + firstFunction);
-    out.insert(out.end(), g.begin(), g.end());
-    size_t from = firstFunction;
-    for (const Insn& st : ins) {
-        if (st.pos < firstFunction || st.op != OpStore || code[st.pos + 1] != loc0) continue;
-        out.insert(out.end(), code.begin() + from, code.begin() + st.pos);
-        from = st.pos + st.wc;
-        const uint32_t cVal = code[st.pos + 2];
-        auto op2 = [&](uint32_t op, uint32_t a, uint32_t b) { const uint32_t r = id(); emit(out, op, {tFloat, r, a, b}); return r; };
-        auto gl1 = [&](uint32_t f, uint32_t a) { const uint32_t r = id(); emit(out, OpExtInst, {tFloat, r, glsl, f, a}); return r; };
-        const uint32_t fc = id();
-        emit(out, OpLoad, {outVec, fc, fcVar});
-        auto ex = [&](uint32_t v, uint32_t k) { const uint32_t r = id(); emit(out, OpCompositeExtract, {tFloat, r, v, k}); return r; };
-        // the row within its period (floor((row + 0.5) / P) stays exact), its distance to the line centre in lines
-        const uint32_t ry = gl1(GlslFloor, ex(fc, 1));
-        const uint32_t qy = gl1(GlslFloor, op2(OpFMul, op2(OpFAdd, ry, cHalf), cInvP));
-        const uint32_t r = op2(OpFSub, ry, op2(OpFMul, qy, cP));
-        const uint32_t d0 = op2(OpFMul, gl1(GlslFAbs, op2(OpFSub, r, cMid)), cInvP), d1 = op2(OpFSub, c1, d0);
-        // the grille column
-        const uint32_t cx = gl1(GlslFloor, ex(fc, 0));
-        const uint32_t qx = gl1(GlslFloor, op2(OpFMul, op2(OpFAdd, cx, cHalf), cInv3));
-        const uint32_t k = op2(OpFSub, cx, op2(OpFMul, qx, c3));
-        uint32_t o[3];
-        for (int ch = 0; ch < 3; ++ch) {
-            const uint32_t c = ex(cVal, ch), l = op2(OpFMul, c, c);
-            const uint32_t inv = op2(OpFDiv, c1, op2(OpFAdd, cS0, op2(OpFMul, cS1, l)));
-            const uint32_t a = op2(OpFMul, d0, inv), b = op2(OpFMul, d1, inv);
-            const uint32_t ea = gl1(GlslExp, op2(OpFMul, op2(OpFMul, a, a), cNegHalf));
-            const uint32_t eb = gl1(GlslExp, op2(OpFMul, op2(OpFMul, b, b), cNegHalf));
-            const uint32_t eq = id(), m = id();
-            emit(out, OpFOrdEqual, {tBool, eq, k, cCh[ch]});
-            emit(out, OpSelect, {tFloat, m, eq, c1, cOff});
-            const uint32_t v = op2(OpFMul, op2(OpFMul, op2(OpFMul, l, op2(OpFAdd, ea, eb)), m), cGain);
-            const uint32_t vc = id();
-            emit(out, OpExtInst, {tFloat, vc, glsl, GlslFClamp, v, c0, c1});
-            o[ch] = gl1(GlslSqrt, vc);
-        }
-        const uint32_t nv = id();
-        emit(out, OpCompositeConstruct, {outVec, nv, o[0], o[1], o[2], ex(cVal, 3)});
-        emit(out, OpStore, {loc0, nv});
-    }
-    out.insert(out.end(), code.begin() + from, code.end());
-    out[3] = bound;
-    if (newFc) {  // FragCoord: its BuiltIn after the last annotation, and its place in the entry point's interface
-        std::vector<Insn> oi = Parse(out);
-        size_t annEnd = 0;
-        for (const Insn& i : oi)
-            if (i.op == OpDecorate || i.op == 72 || i.op == 73 || i.op == 74 || i.op == 75 || i.op == 332 || i.op == 5632 || i.op == 5633)
-                annEnd = i.pos + i.wc;
-        if (!annEnd) return false;
-        const uint32_t deco[4] = {(4u << 16) | OpDecorate, fcVar, DecBuiltIn, 15};
-        out.insert(out.begin() + annEnd, deco, deco + 4);
-        AddToEntryPoint(out, fcVar);
-    }
     code.swap(out);
     return true;
 }
