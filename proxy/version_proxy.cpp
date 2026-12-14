@@ -321,24 +321,28 @@ static bool CodeSection(const BYTE* base, const BYTE** text, DWORD* size) {
     return false;
 }
 
-// how often pat (its first byte fixed, at most 512 bytes) occurs in the n bytes at t; at: the first two matches
+// how often pat (its first byte fixed, at most 512 bytes) occurs in the n bytes at t; at: the first two matches.
+// A malformed pattern (not "XX" / "??" tokens apart by spaces, too long, its first byte "??") is found 0 times.
 static int CodeFind(const BYTE* t, DWORD n, const char* pat, const BYTE* at[2]) {
     BYTE v[512];
     bool any[512];
     DWORD m = 0;
-    auto hex = [](char c) { return c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10; };
-    for (const char* p = pat; *p && m < 512;) {
+    auto hex = [](char c) { return c >= '0' && c <= '9' ? c - '0' : (c | 0x20) >= 'a' && (c | 0x20) <= 'f' ? (c | 0x20) - 'a' + 10 : -1; };
+    at[0] = at[1] = nullptr;
+    for (const char* p = pat; *p;) {
         if (*p == ' ') {
             ++p;
             continue;
         }
-        any[m] = *p == '?';
-        v[m] = any[m] ? 0 : (BYTE)(hex(p[0]) << 4 | hex(p[1]));
+        if (m == 512 || !p[1] || (p[2] && p[2] != ' ')) return 0;
+        any[m] = p[0] == '?' && p[1] == '?';
+        const int hi = hex(p[0]), lo = hex(p[1]);
+        if (!any[m] && (hi < 0 || lo < 0)) return 0;
+        v[m] = any[m] ? 0 : (BYTE)(hi << 4 | lo);
         ++m;
         p += 2;
     }
     int count = 0;
-    at[0] = at[1] = nullptr;
     if (!m || m > n || any[0]) return 0;
     const BYTE* const last = t + n - m;  // the last place a match can start
     for (const BYTE* q = t; q <= last; ++q) {
@@ -711,7 +715,7 @@ static const char* FastPixFind(const BYTE* t, DWORD n, PixSites* s) {
         snprintf(why, sizeof why, "the sprite conversion called %d times, not once (another game version?)", c);
         return why;
     }
-    if (s->call + 8 > t + n || memcmp(s->call + 5, "\x83\xC4\x10", 3))
+    if (n - (DWORD)(s->call - t) < 8 || memcmp(s->call + 5, "\x83\xC4\x10", 3))
         return "the sprite conversion's call is not followed by add esp,10h (another game version?)";
     return nullptr;
 }

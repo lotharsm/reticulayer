@@ -76,7 +76,7 @@ static void PutCode(BYTE* at, const char* pat, BYTE fill) {
 }
 
 // CodeFind and CodeCalls on made-up code: a pattern once, twice, once again after a changed byte; "??" bytes free;
-// a match at the very end; one call found by its target
+// a match at the very end; one call found by its target; malformed patterns found nowhere
 static bool CodeTest() {
     std::vector<BYTE> code(1 << 16);
     unsigned r = 99;
@@ -101,6 +101,16 @@ static bool CodeTest() {
     *reinterpret_cast<int32_t*>(t + 40001) = (int32_t)((t + 1000) - (t + 40005));
     const BYTE* call = nullptr;
     ok &= CodeCalls(t, n, t + 1000, &call) == 1 && call == t + 40000;
+    // malformed patterns are found nowhere, even where their bytes are
+    t[50000] = 0x0F, t[50001] = 0xBF;
+    std::string tooLong;
+    for (int i = 0; i < 513; ++i) tooLong += i ? " ??" : "0F";
+    for (const char* bad : {"0F B", "0F BG", "0FBF", "0F ?F", "?? 0F", "", tooLong.c_str()}) {
+        at[0] = t;
+        ok &= CodeFind(t, n, bad, at) == 0 && !at[0];
+    }
+    ok &= CodeFind(t, n, "0F BF", at) >= 1;
+    ok &= CodeFind(t, n, tooLong.substr(0, tooLong.size() - 3).c_str(), at) >= 1;  // 512 bytes: the most allowed
     printf("code search: made-up code%s\n", ok ? ": patterns and the call found as placed" : " FAILED");
     return ok;
 }
