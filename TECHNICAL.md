@@ -21,8 +21,8 @@ copy, and when it is loaded:
    when its content differs; the manifest points at `.\reticulayer.dll` and names `DISABLE_RETICULAYER=1` as its
    disable variable), then adds the game folder to `VK_ADD_LAYER_PATH` and the layer to `VK_INSTANCE_LAYERS`, for this
    process only. Under Wine it also does the steps in [Wine / Proton](#wine--proton).
-5. It applies `res_1080_15x` (see [1920x1080 at 1.5x](#1920x1080-at-15x)), `swap_images` (see
-   [Three swapchain images](#three-swapchain-images)), `read_ahead` (see [Shorter zoom pauses](#shorter-zoom-pauses-read_ahead))
+5. It applies `res_1080_15x` (see [1920x1080 at 1.5x](#1920x1080-at-15x)), `read_ahead` (see
+   [Shorter zoom pauses](#shorter-zoom-pauses-read_ahead))
    and `fast_sprites` (see [Faster sprite conversion](#faster-sprite-conversion-fast_sprites)), with or without the layer.
 
 **Fallback name `version.dll`.** For when another mod already uses `msvfw32.dll`, the same file also works renamed to
@@ -265,15 +265,19 @@ Seasons): the hash matches, every mod loads, the patch is applied. The proxy and
 
 ## Three swapchain images
 
-Key `swap_images`, applied by the proxy; `swap_images=0` (or `defaults=0` without the key) turns it off. The game asks
+Key `swap_images`, applied by the layer; `swap_images=0` (or `defaults=0` without the key) turns it off. The game asks
 for 2 swapchain images (FIFO), so its CPU work and the GPU run one after the other; once both together take longer than
-one refresh, every frame waits for a second vblank, and far and middle zoom on a lot at 4K run at 30 fps. The game asks
-for its count with a `push 2` at 0x744548, the count argument of its swapchain function, and keeps the count it gets as
-the number of colour+depth framebuffers it makes. So the count must change there: asking the driver for 3 from the layer
-left the third image without that framebuffer, and the game crashed. The proxy changes that one byte to 3, at the same
-late hook and with the same byte check as `res_1080_15x` (and after SimsModLoader's check). Measured 2026-12-13 (Mayer
-lot, 4K, vsync): far and middle 30 -> 60 fps, closest 60. It costs up to one frame more latency and one more swapchain
-image.
+one refresh, every frame waits for a second vblank, and far and middle zoom on a lot at 4K run at 30 fps. Before it
+creates its swapchain, the game reads the surface's capabilities, raises its count to their `minImageCount` and caps it
+at `maxImageCount` (standard Vulkan practice), and makes one colour+depth framebuffer per image it gets. The layer
+reports a `minImageCount` of at least 3 from `vkGetPhysicalDeviceSurfaceCapabilitiesKHR`, so the game asks for 3 images
+itself and makes a framebuffer for each. Nothing in `Sims.exe` changes, so a game update that keeps this standard step
+keeps the feature. A surface whose `maxImageCount` is 1 or 2 is left alone. (Asking the driver for 3 behind the game's
+back, in `vkCreateSwapchainKHR`, left the third image without a framebuffer, and the game crashed.) `reticulayer.log`
+says once what the surface reported and what the game was given. Measured at 4K with vsync, paused: on the Mayer lot
+(2026-12-13, the count then set by a code patch) far and middle 30 -> 60 fps, closest 60; through the layer on the
+Charming lot (2026-12-14) far, middle and closest 60 fps, against 30-60, 30 and 30 with `swap_images=0`. It costs up to one
+frame more latency and one more swapchain image.
 
 ## Shorter zoom pauses (`read_ahead`)
 
@@ -299,7 +303,7 @@ The test harness checks the window against the system with 600 000 random reads 
 
 ## Faster sprite conversion (`fast_sprites`)
 
-Key `fast_sprites`, applied by the proxy at the game's first display call (with `res_1080_15x` and `swap_images`, after
+Key `fast_sprites`, applied by the proxy at the game's first display call (with `res_1080_15x`, after
 SimsModLoader's check); `fast_sprites=0` (or `defaults=0` without the key) turns it off. A zoom level change converts
 every sprite of the new level: each pixel is a palette index and an alpha byte, which the game turns into premultiplied
 32-bit colour at 5-6-5 precision (VA 0x679C30), with a virtual call per pixel to a colour-key test (magenta at full
@@ -319,7 +323,8 @@ and times both. Measured 2026-12-13 at 4K on the Mayer lot (zooming across all l
 ## Settings
 
 `reticulayer.ini` sits next to `Sims.exe`; the layer reads its `[filter]` section when the game creates its device, and
-the proxy reads `res_1080_15x`, `swap_images`, `read_ahead` and `fast_sprites` at start. Every value a feature uses is built in (the `kDef...` constants in
+the proxy reads `res_1080_15x`, `read_ahead` and `fast_sprites` at start (the layer reads `swap_images` when the game
+first asks for the surface's capabilities). Every value a feature uses is built in (the `kDef...` constants in
 `rl_config.h`). The ini only switches:
 
 - a key set to `0` turns its feature off;
@@ -352,7 +357,7 @@ the proxy reads `res_1080_15x`, `swap_images`, `read_ahead` and `fast_sprites` a
 | `text_redraw_simoleon` | the Simoleon from the built-in font | `text_redraw` |
 | `panel_scale` | small UI targets at the UI scale | |
 | `res_1080_15x` | 1920x1080 with a 1.5x UI (proxy) | |
-| `swap_images` | 3 swapchain images instead of 2 (proxy) | |
+| `swap_images` | 3 swapchain images instead of 2 | |
 | `read_ahead` | the game's .far / .iff reads through a 32 KB window (shorter zoom pauses) (proxy) | |
 | `fast_sprites` | the proxy converts the game's sprite pixels (same bytes, shorter zoom pauses); `fast_sprites_check=1` (debug) compares every sprite with the game's (proxy) | |
 | `crt` | CRT scanlines and aperture grille on the screen; off unless `crt=on` | |

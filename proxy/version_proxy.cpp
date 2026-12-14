@@ -463,32 +463,6 @@ static void R1080LetModLoaderCheck() {
     if (slot && ret) CallFromGame(reinterpret_cast<FARPROC>((UINT_PTR)*slot), ret);
 }
 
-// ---- swap_images (swap_images=0 or defaults=0 turns it off): 3 swapchain images instead of the game's 2 ----
-// With 2 images (FIFO) the game's CPU work and the GPU's run one after the other; once both together pass one refresh,
-// every frame waits for a second vblank (30 fps). A third image lets them overlap, for up to one frame more latency
-// and one more swapchain image. The game asks for its count at VA 0x744548 (`push 2`, the count argument of its
-// swapchain function 0x74BCE0) and keeps the count it gets ([swapchain+0x28]) as the bound of its colour+depth
-// framebuffer loop, so it must change there: the layer asking the driver for 3 instead left image 2 without that
-// framebuffer, and the game crashed. One byte, 2 -> 3, only if the code around it is exactly as in the known
-// Sims.exe. Applied with res_1080_15x's late patch (see R1080Late).
-static bool g_swap3Want = false;
-
-static const char* Swap3Apply() {
-    BYTE* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
-    const DWORD kSite = 0x344546;  // VA 0x744546
-    static const BYTE kCode[7] = {0x6A, 0x02, 0x6A, 0x02, 0xFF, 0x75, 0x0C};  // push 2; push 2 (the count); push [ebp+0Ch]
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
-    if (nt->OptionalHeader.SizeOfImage < kSite + sizeof kCode) return "not the known Sims.exe (image size)";
-    BYTE* site = base + kSite;
-    if (memcmp(site, kCode, sizeof kCode) != 0) return "the code that asks for the swapchain is not as expected (another game version?)";
-    DWORD old = 0;
-    if (!VirtualProtect(site + 3, 1, PAGE_EXECUTE_READWRITE, &old)) return "VirtualProtect FAILED";
-    site[3] = 0x03;
-    VirtualProtect(site + 3, 1, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), site + 3, 1);
-    return nullptr;
-}
-
 // ---- fast_sprites (fast_sprites=0 or defaults=0 turns it off) ----
 // The game's sprite pixel conversion (VA 0x679C30, its one caller at 0x67A7F0)
 // done by FastPix. Each pixel is a palette index and an alpha byte; the game makes it premultiplied 32-bit colour at
@@ -601,8 +575,7 @@ static bool g_r1080Want = false;
 
 // the keys that patch the game at the late hook, for the log
 static std::wstring LateNames() {
-    const std::wstring s = std::wstring(g_r1080Want ? L", res_1080_15x" : L"") + (g_swap3Want ? L", swap_images" : L"") +
-                           (g_fastPix ? L", fast_sprites" : L"");
+    const std::wstring s = std::wstring(g_r1080Want ? L", res_1080_15x" : L"") + (g_fastPix ? L", fast_sprites" : L"");
     return s.empty() ? s : s.substr(2);
 }
 
@@ -610,11 +583,6 @@ static std::wstring LateNames() {
 static void R1080Late(const char* via) {
     if (!InterlockedExchange(&g_r1080Waiting, 0)) return;  // once, at the first hooked call
     R1080LetModLoaderCheck();
-    if (g_swap3Want) {
-        const char* swhy = Swap3Apply();
-        if (swhy) ProxyLogLater(L"swap_images: NOT applied at the game's first %hs: %hs", via, swhy);
-        else ProxyLogLater(L"swap_images: the game asks for 3 swapchain images (applied at the game's first %hs)", via);
-    }
     FastPixApply();
     if (!g_r1080Want) return;
     bool notRestored = false;
@@ -919,14 +887,12 @@ static bool RaHook(const std::wstring& gameDir) {
     return open == n;
 }
 
-// res_1080_15x, swap_images and fast_sprites patch the game's code at the same late hook; read_ahead hooks imports at once
+// res_1080_15x and fast_sprites patch the game's code at the same late hook; read_ahead hooks imports at once
 template <class Say>
 static void Res1080(const std::wstring& ini, Say say) {
     const int def = GetPrivateProfileIntW(L"filter", L"defaults", 1, ini.c_str()) != 0 ? 1 : 0;  // like the layer
     g_r1080Want = GetPrivateProfileIntW(L"filter", L"res_1080_15x", def, ini.c_str()) != 0;
-    g_swap3Want = GetPrivateProfileIntW(L"filter", L"swap_images", def, ini.c_str()) != 0;
     if (!g_r1080Want) say(L"res_1080_15x: off (res_1080_15x=0, or defaults=0 without the key)");
-    if (!g_swap3Want) say(L"swap_images: off (swap_images=0, or defaults=0 without the key)");
     if (GetPrivateProfileIntW(L"filter", L"read_ahead", def, ini.c_str()))
         say(RaHook(ini.substr(0, ini.find_last_of(L"\\/"))) ? L"read_ahead: on: Sims.exe's reads of read-only .far / .iff files in the game folder through a 32 KB window"
                      : L"read_ahead: NOT applied: no ReadFile / SetFilePointer / CloseHandle entry in Sims.exe's import table, or the game folder not found");
