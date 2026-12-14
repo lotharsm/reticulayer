@@ -319,13 +319,13 @@ static bool CodeSection(const BYTE* base, const BYTE** text, DWORD* size) {
     return false;
 }
 
-// how often pat (its first byte fixed, at most 256 bytes) occurs in the n bytes at t; at: the first two matches
+// how often pat (its first byte fixed, at most 512 bytes) occurs in the n bytes at t; at: the first two matches
 static int CodeFind(const BYTE* t, DWORD n, const char* pat, const BYTE* at[2]) {
-    BYTE v[256];
-    bool any[256];
+    BYTE v[512];
+    bool any[512];
     DWORD m = 0;
     auto hex = [](char c) { return c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10; };
-    for (const char* p = pat; *p && m < 256;) {
+    for (const char* p = pat; *p && m < 512;) {
         if (*p == ' ') {
             ++p;
             continue;
@@ -559,8 +559,8 @@ static void R1080LetModLoaderCheck() {
 // the new level, the larger part of its pause. FastPix gives the same bytes, with the colour-key test inline when it is
 // the game's (thunk 0x406070 -> test 0x7396B0: magenta at full alpha is left out); any other test: the game's own
 // conversion. The first kPixCheck sprites with the colour-key test and the first kPixCheck without also go through the
-// game's conversion, into a copy, and every pixel is compared: if one differs (a game update changed the conversion in
-// place, which the byte checks miss), that sprite gets the game's bytes and every later one goes to the game's
+// game's conversion, into a copy, and every pixel is compared: if one differs (the search pins the conversion's code,
+// not the data it reads), that sprite gets the game's bytes and every later one goes to the game's
 // conversion. That checks only the pixel values those sprites hold. fast_sprites_check=1 (debug): every sprite is
 // checked, and every differing one gets the game's bytes (version_proxy.log at exit).
 static const LONG kPixCheck = 64;
@@ -638,13 +638,20 @@ static void __cdecl FastPix(BYTE** s, const WORD* wh, DWORD** outp, BYTE* opt) {
         ProxyLogLater(L"fast_sprites: a checked sprite differs from the game's conversion (another game version?): the game converts every later sprite");
 }
 
-// The conversion from its start to the colour-key test's call: every offset FastPix reads is in these bytes (+0xC and
-// +0x40C in the image, +8 in the part, +0x24 in opt, slot 2 of the test's vtable). SEH handler and cookie: addresses.
+// The whole conversion, to its `ret` (cdecl): every offset FastPix reads (+0xC and +0x40C in the image, +8 in the part,
+// +0x24 in opt, slot 2 of the test's vtable), the pixel arithmetic, and that it writes only the output (*outp read
+// once, never written back). SEH handler and cookie: addresses.
 static const char kPixConv[] =
     "55 8B EC 6A FF 68 ?? ?? ?? ?? 64 A1 00 00 00 00 50 83 EC 18 56 57 A1 ?? ?? ?? ?? 33 C5 50 8D 45 F4 64 A3 00 00 00 00 "
     "8B 45 10 8B 00 89 45 F0 8B 45 08 33 F6 C7 45 FC 00 00 00 00 8B 10 8B 40 04 8B 48 08 8B 82 0C 04 00 00 83 C2 0C 89 55 DC "
-    "8D 3C 48 8B 45 0C 89 7D E0 0F B7 48 02 0F B7 00 0F AF C8 89 4D E4 85 C9 0F 84 ?? ?? ?? ?? 0F 1F 00 0F B7 0C 77 0F B6 C1 "
-    "C1 E9 08 8B 04 82 89 45 10 8B 45 14 88 4D 13 8B 48 24 85 C9 74 27 8B 45 10 8D 55 EC 89 45 E8 89 45 EC 8B 01 52 8B 40 08 FF D0";
+    "8D 3C 48 8B 45 0C 89 7D E0 0F B7 48 02 0F B7 00 0F AF C8 89 4D E4 85 C9 0F 84 04 01 00 00 0F 1F 00 0F B7 0C 77 0F B6 C1 "
+    "C1 E9 08 8B 04 82 89 45 10 8B 45 14 88 4D 13 8B 48 24 85 C9 74 27 8B 45 10 8D 55 EC 89 45 E8 89 45 EC 8B 01 52 8B 40 08 FF D0 "
+    "84 C0 74 14 C7 45 0C 00 00 00 00 8B 4D 0C 89 4D 10 EB 08 8B 4D 10 EB 03 8B 4D E8 8A 55 10 8B C1 C1 E8 08 80 E2 F8 89 45 10 "
+    "8B C1 C1 E8 10 C1 E9 18 89 45 E8 80 F9 F8 77 08 80 C1 06 80 E1 F8 EB 03 80 C9 FF 0F B6 D2 B8 81 80 80 80 0F B6 F9 0F AF D7 "
+    "83 EA 80 F7 E2 B8 81 80 80 80 C1 EA 07 80 E2 F8 88 55 08 8B 55 10 81 E2 FC 00 00 00 0F AF D7 83 EA 80 F7 E2 B8 81 80 80 80 "
+    "C1 EA 07 80 E2 FC 88 55 09 8B 55 E8 81 E2 F8 00 00 00 0F AF D7 83 EA 80 F7 E2 C1 EA 07 80 E2 F8 88 55 0A 80 F9 F8 77 0B 80 "
+    "C1 06 80 E1 F8 88 4D 0B EB 04 C6 45 0B FF 8B 7D F0 46 8B 45 08 8B 55 DC 89 07 83 C7 04 89 7D F0 8B 7D E0 3B 75 E4 0F 82 FF "
+    "FE FF FF 8B 4D F4 64 89 0D 00 00 00 00 59 5F 5E 8B E5 5D C3";
 // the whole colour-key test FastPix does inline
 static const char kPixKey[] =
     "55 8B EC 8B 45 08 8B C8 C1 E9 10 80 F9 F8 72 19 8B C8 C1 E9 08 80 F9 03 77 0F 3C F8 72 0B C1 E8 18 3C F8 72 04 B0 01 5D C3 32 C0 5D C3";
@@ -657,8 +664,8 @@ struct PixSites {
     const BYTE *conv, *key, *thunk, *call;  // call: the conversion's one call
 };
 
-// The three functions, each exactly once, and exactly one call of the conversion, in the n bytes of code at t.
-// Returns nullptr, or why not.
+// The three functions, each exactly once, and exactly one call of the conversion, followed by `add esp,10h` (the
+// caller pops the 4 arguments, as for FastPix), in the n bytes of code at t. Returns nullptr, or why not.
 static const char* FastPixFind(const BYTE* t, DWORD n, PixSites* s) {
     static char why[96];
     const struct {
@@ -681,6 +688,8 @@ static const char* FastPixFind(const BYTE* t, DWORD n, PixSites* s) {
         snprintf(why, sizeof why, "the sprite conversion called %d times, not once (another game version?)", c);
         return why;
     }
+    if (s->call + 8 > t + n || memcmp(s->call + 5, "\x83\xC4\x10", 3))
+        return "the sprite conversion's call is not followed by add esp,10h (another game version?)";
     return nullptr;
 }
 

@@ -259,8 +259,9 @@ places: twice), otherwise that patch is left out and the log says why. On top of
 
 - `res_1080_15x`: the place followed by a jump is the first one, and the other lies between it and the jump's target.
   The proxy's stubs leave the registers and flags as the replaced code does, so nothing after the places is checked.
-- `fast_sprites`: the conversion from its start to its colour-key call (every offset `FastPix` reads lies in it), the
-  whole colour-key test and the thunk that calls it, and exactly one call of the conversion in all the code.
+- `fast_sprites`: the whole conversion (every offset `FastPix` reads, the pixel arithmetic, and that it writes only the
+  output), the whole colour-key test and the thunk that calls it, and exactly one call of the conversion in all the
+  code, followed by the caller popping the arguments (as `FastPix` needs).
 
 The search takes about 17 ms, once, at the game's first display call. In `Sims.exe` 1.10.7 it finds the same places
 as the fixed addresses used before (VA 0x6F2A3B, 0x6F2B1C, 0x679C30, 0x67A7F0, 0x7396B0, 0x406070), and the same again
@@ -329,8 +330,8 @@ file reading about 2 %. The proxy points the function's one call (VA 0x67A7F0) a
 same bytes: the colour-key test inline when the sprite uses the game's own (thunk VA 0x406070 calling VA 0x7396B0); any
 other test goes to the game's conversion. Pixels with full alpha (above 0xF8) or none (below 2) come from a 256-entry
 table per sprite. The call, the conversion, the thunk and the test are found by their bytes first (see [Finding the
-game's code](#finding-the-games-code)); otherwise the proxy leaves the game alone and logs why. The search covers only
-the conversion's start, so it misses a game update that changes the rest in place. So the first 64 sprites with the
+game's code](#finding-the-games-code)); otherwise the proxy leaves the game alone and logs why. The search pins the
+conversion's code, not the data it reads (palette and pixels as the game stores them). So the first 64 sprites with the
 colour-key test and the first 64 without it also go through the game's own conversion, into a copy, and every pixel is
 compared (once; 11 ms for 64 sprites in game). If one differs, that sprite gets the game's bytes, every later sprite
 goes to the game's conversion, and the log says so. That checks only the pixel values those sprites hold. At exit
