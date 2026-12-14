@@ -31,6 +31,8 @@
 #include <windows.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <memory>
+#include <new>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -615,9 +617,11 @@ static void __cdecl FastPix(BYTE** s, const WORD* wh, DWORD** outp, BYTE* opt) {
     InterlockedExchangeAdd64(&g_pixCount, n);
     InterlockedIncrement(&g_pixCalls);
     if (g_fastPix != 2 && InterlockedIncrement(&g_pixChecks[key]) > kPixCheck) return;
+    // no exception through the game's frames: without the memory, this sprite is not checked
+    const std::unique_ptr<DWORD[]> ref(new (std::nothrow) DWORD[n]);
+    if (!ref) return;
     InterlockedIncrement(&g_pixChecked);
-    std::vector<DWORD> ref(n);
-    DWORD* refp = ref.data();
+    DWORD* refp = ref.get();
     QueryPerformanceCounter(&q0);
     reinterpret_cast<PixFn>(g_pixOrig)(s, wh, &refp, opt);
     QueryPerformanceCounter(&q1);
@@ -633,7 +637,7 @@ static void __cdecl FastPix(BYTE** s, const WORD* wh, DWORD** outp, BYTE* opt) {
                 break;
             }
     InterlockedExchangeAdd(&g_pixBad, bad);
-    memcpy(out, ref.data(), n * sizeof(DWORD));  // this sprite: the game's bytes
+    memcpy(out, ref.get(), n * sizeof(DWORD));  // this sprite: the game's bytes
     if (g_fastPix != 2 && !InterlockedExchange(&g_pixBack, 1))
         ProxyLogLater(L"fast_sprites: a checked sprite differs from the game's conversion (another game version?): the game converts every later sprite");
 }
