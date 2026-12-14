@@ -292,10 +292,11 @@ reports a `minImageCount` of at least 3 from `vkGetPhysicalDeviceSurfaceCapabili
 itself and makes a framebuffer for each. Nothing in `Sims.exe` changes, so a game update that keeps this standard step
 keeps the feature. A surface whose `maxImageCount` is 1 or 2 is left alone. (Asking the driver for 3 behind the game's
 back, in `vkCreateSwapchainKHR`, left the third image without a framebuffer, and the game crashed.) `reticulayer.log`
-says once what the surface reported and what the game was given. Measured at 4K with vsync, paused: on the Mayer lot
+says once what the surface reported and what the game was given, or, if the game made a swapchain without asking for the
+surface's capabilities this way, that `swap_images` was not applied. Measured at 4K with vsync, paused: on the Mayer lot
 (2026-12-13, the count then set by a code patch) far and middle 30 -> 60 fps, closest 60; through the layer on the
-Charming lot (2026-12-14) far, middle and closest 60 fps, against 30-60, 30 and 30 with `swap_images=0`. It costs up to one
-frame more latency and one more swapchain image.
+Charming lot (2026-12-14) far, middle and closest 60 fps, against 30-60, 30 and 30 with `swap_images=0`. It costs up to
+one frame more latency and one more swapchain image.
 
 ## Shorter zoom pauses (`read_ahead`)
 

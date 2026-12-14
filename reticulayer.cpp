@@ -1504,9 +1504,21 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkUpdateDescriptorSets(VkDevice device, 
     }
 }
 
+// swap_images (see Layer_vkGetPhysicalDeviceSurfaceCapabilitiesKHR): the key, and whether the game asked for the
+// surface's capabilities through the hook at all
+static bool SwapImagesWanted() {
+    static const bool want = Ini().On(L"swap_images");
+    return want;
+}
+static volatile LONG g_swapAsked = 0;
+
 static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR* ci,
                                                                 const VkAllocationCallbacks* a, VkSwapchainKHR* p) {
     const VkResult r = Dev(device)->CreateSwapchainKHR(device, ci, a, p);
+    static volatile LONG unasked = 0;  // logged once
+    if (r == VK_SUCCESS && SwapImagesWanted() && !g_swapAsked && !InterlockedExchange(&unasked, 1))
+        Log("swap_images: NOT applied: the game made a swapchain without asking for the surface's capabilities through "
+            "vkGetPhysicalDeviceSurfaceCapabilitiesKHR (another game version?)");
     if (r == VK_SUCCESS) {
         {
             std::lock_guard<std::mutex> l(g_st);
@@ -2581,10 +2593,11 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkGetPhysicalDeviceSurfaceCapabiliti
             last = g_lastInstance;
         }
         id = last ? Inst(last) : nullptr;
-        if (!id || !id->GetPhysicalDeviceSurfaceCapabilitiesKHR) return VK_ERROR_INITIALIZATION_FAILED;
     }
+    if (!id || !id->GetPhysicalDeviceSurfaceCapabilitiesKHR) return VK_ERROR_INITIALIZATION_FAILED;
     const VkResult r = id->GetPhysicalDeviceSurfaceCapabilitiesKHR(pd, surface, caps);
-    static const bool want = Ini().On(L"swap_images");
+    const bool want = SwapImagesWanted();
+    InterlockedExchange(&g_swapAsked, 1);
     static bool logged = false;  // once: the game asks again for every swapchain
     if (r != VK_SUCCESS) return r;
     const uint32_t real = caps->minImageCount;
