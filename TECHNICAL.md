@@ -244,10 +244,27 @@ and saves 1920x1080.
 The Steam release's `Sims.exe` is wrapped by Steam's DRM (a `.bind` section) and its code is decrypted only just
 before the game starts, so the proxy hooks `EnumDisplayDevicesA` and `EnumDisplaySettingsA` in its import table and
 patches at the first call of either. A `Sims.exe` without the wrapper is patched the same way. There it redirects the
-two places that read a mode's size to its own stubs, only if their bytes are exactly the expected ones.
-`version_proxy.log` says whether the patch was applied, and at exit how often the game read the swapped size. Its
-second line identifies the `Sims.exe` (link time stamp, image size, file size, DRM wrapper), for reports after a game
-update.
+two places that read a mode's size to its own stubs (see [Finding the game's code](#finding-the-games-code)).
+`version_proxy.log` says whether the patch was applied and where the two places were found, and at exit how often the
+game read the swapped size. Its second line identifies the `Sims.exe` (link time stamp, image size, file size, DRM
+wrapper), for reports after a game update.
+
+### Finding the game's code
+
+`res_1080_15x` and `fast_sprites` find every place they change or rely on by its bytes in `Sims.exe`'s code (its
+`.text` section), not at a fixed address, so they survive an update that only moves the code. Only the bytes the loader
+or the linker sets (absolute addresses, call and jump targets) may differ; the rest must match exactly, including the
+struct and stack offsets the proxy's code relies on. Each pattern must be found exactly once (the two `res_1080_15x`
+places: twice), otherwise that patch is left out and the log says why. On top of that:
+
+- `res_1080_15x`: the place followed by a jump is the first one, the other lies between it and the jump's target, and
+  where the proxy's stubs return the game writes `ecx` (which the stubs change) before reading it.
+- `fast_sprites`: the conversion from its start to its colour-key call (every offset `FastPix` reads lies in it), the
+  whole colour-key test and the thunk that calls it, and exactly one call of the conversion in all the code.
+
+The search takes about 17 ms, once, at the game's first display call. In `Sims.exe` 1.10.7 it finds the same places
+as the fixed addresses used before (VA 0x6F2A3B, 0x6F2B1C, 0x679C30, 0x67A7F0, 0x7396B0, 0x406070), and the same again
+with the image relocated to another base. Not yet tried on another game version.
 
 ## SimsModLoader (other mods)
 
@@ -303,22 +320,22 @@ The test harness checks the window against the system with 600 000 random reads 
 
 ## Faster sprite conversion (`fast_sprites`)
 
-Key `fast_sprites`, applied by the proxy at the game's first display call (with `res_1080_15x`, after
-SimsModLoader's check); `fast_sprites=0` (or `defaults=0` without the key) turns it off. A zoom level change converts
-every sprite of the new level: each pixel is a palette index and an alpha byte, which the game turns into premultiplied
-32-bit colour at 5-6-5 precision (VA 0x679C30), with a virtual call per pixel to a colour-key test (magenta at full
-alpha is left out). Measured in Magic Town, that conversion was about 55 % of a 0.66-0.85 s level-change pause, file
-reading about 2 %. The proxy points the function's one call (VA 0x67A7F0) at its own `FastPix`, which gives the same
-bytes: the colour-key test inline when the sprite uses the game's own (thunk VA 0x406070 calling VA 0x7396B0); any other
-test goes to the game's conversion. Pixels with full alpha (above 0xF8) or none (below 2) come from a 256-entry table
-per sprite. The call, the function's head and loop, the thunk and the test are checked byte for byte first; otherwise
-the proxy leaves the game alone and logs why. The byte checks miss a game update that changes the conversion in place,
-so the first 64 sprites with the colour-key test and the first 64 without it also go through the game's own
-conversion, into a copy, and every pixel is compared (once; 11 ms for 64 sprites in game). If one differs, that sprite
-gets the game's bytes, every later sprite goes to the game's conversion, and the log says so. That checks only the
-pixel values those sprites hold. At exit `version_proxy.log` gets the sprite and pixel counts, the time, and what the
-check found. The test harness checks this with a stand-in for the game's conversion that differs in one pixel
-(`ratest.exe`).
+Key `fast_sprites`, applied by the proxy at the game's first display call (with `res_1080_15x`, after SimsModLoader's
+check); `fast_sprites=0` (or `defaults=0` without the key) turns it off. A zoom level change converts every sprite of
+the new level: each pixel is a palette index and an alpha byte, which the game turns into premultiplied 32-bit colour at
+5-6-5 precision (in `Sims.exe` 1.10.7 at VA 0x679C30), with a virtual call per pixel to a colour-key test (magenta at
+full alpha is left out). Measured in Magic Town, that conversion was about 55 % of a 0.66-0.85 s level-change pause,
+file reading about 2 %. The proxy points the function's one call (VA 0x67A7F0) at its own `FastPix`, which gives the
+same bytes: the colour-key test inline when the sprite uses the game's own (thunk VA 0x406070 calling VA 0x7396B0); any
+other test goes to the game's conversion. Pixels with full alpha (above 0xF8) or none (below 2) come from a 256-entry
+table per sprite. The call, the conversion, the thunk and the test are found by their bytes first (see [Finding the
+game's code](#finding-the-games-code)); otherwise the proxy leaves the game alone and logs why. The search covers only
+the conversion's start, so it misses a game update that changes the rest in place. So the first 64 sprites with the
+colour-key test and the first 64 without it also go through the game's own conversion, into a copy, and every pixel is
+compared (once; 11 ms for 64 sprites in game). If one differs, that sprite gets the game's bytes, every later sprite
+goes to the game's conversion, and the log says so. That checks only the pixel values those sprites hold. At exit
+`version_proxy.log` gets the sprite and pixel counts, the time, and what the check found. The test harness checks this
+with a stand-in for the game's conversion that differs in one pixel (`ratest.exe`).
 
 `fast_sprites_check=1` (debug) checks every sprite instead, and times both conversions; every differing sprite gets the
 game's bytes. Measured 2026-12-13 at 4K on the Mayer lot (zooming across all levels):
@@ -479,8 +496,8 @@ script also checks the layer's log for the expected lines. The setups cover:
 
 `trtest.exe selftest` then redraws the game's fonts at whole and fractional scales and checks the Simoleon; it needs
 the game's `UIGraphics\UIGraphics.far` one folder up and is skipped without it. `ratest.exe` runs the proxy's
-`read_ahead` against the system (random reads and seeks on a temporary file) and `fast_sprites`' check against a
-stand-in for the game's conversion. The run ends with `ALL TESTS PASSED`.
+`read_ahead` against the system (random reads and seeks on a temporary file), `fast_sprites`' check against a
+stand-in for the game's conversion, and the code search on made-up code. The run ends with `ALL TESTS PASSED`.
 
 The harness is set apart by environment variables: `RETICULAYER_FORCE=1` activates the layer outside `Sims.exe` and
 makes it read `[test]`; with `RETICULAYER_GAME_INI=1` it reads `[filter]` as the game does. The test copy loads through

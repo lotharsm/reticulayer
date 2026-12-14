@@ -1,6 +1,7 @@
 // ratest.cpp: read_ahead (version_proxy.cpp) against the system: random reads and seeks on a read-only .iff, through
 // the window and straight, must give the same bytes, results, errors and positions. And fast_sprites' check against
-// the game's conversion, with a stand-in for it. Built by build.bat, run by test.bat.
+// the game's conversion, with a stand-in for it; the search for the patched code, on made-up code. Built by build.bat,
+// run by test.bat.
 #include "version_proxy.cpp"
 
 // the game's conversion, stood in for: FastPix's result, with pixel g_refFlip changed
@@ -62,8 +63,51 @@ static bool PixTest() {
     return ok;
 }
 
+// writes pat at at, any byte ("??") as fill
+static void PutCode(BYTE* at, const char* pat, BYTE fill) {
+    for (const char* p = pat; *p;) {
+        if (*p == ' ') {
+            ++p;
+            continue;
+        }
+        *at++ = *p == '?' ? fill : (BYTE)strtoul(std::string(p, 2).c_str(), nullptr, 16);
+        p += 2;
+    }
+}
+
+// CodeFind and CodeCalls on made-up code: a pattern once, twice, once again after a changed byte; "??" bytes free;
+// a match at the very end; one call found by its target
+static bool CodeTest() {
+    std::vector<BYTE> code(1 << 16);
+    unsigned r = 99;
+    for (BYTE& b : code) b = (BYTE)((r = r * 1103515245 + 12345) >> 16);
+    BYTE* t = code.data();
+    const DWORD n = (DWORD)code.size();
+    const DWORD keyLen = (DWORD)(strlen(kPixKey) + 1) / 3;
+    const BYTE* at[2];
+    bool ok = true;
+    PutCode(t + 1000, kPixKey, 0);
+    ok &= CodeFind(t, n, kPixKey, at) == 1 && at[0] == t + 1000;
+    PutCode(t + 9000, kPixKey, 0);
+    ok &= CodeFind(t, n, kPixKey, at) == 2 && at[0] == t + 1000 && at[1] == t + 9000;
+    t[9005] ^= 1;
+    ok &= CodeFind(t, n, kPixKey, at) == 1;
+    PutCode(t + 20000, kPixThunk, 0x11);
+    PutCode(t + 30000, kPixThunk, 0x22);
+    ok &= CodeFind(t, n, kPixThunk, at) == 2 && at[0] == t + 20000 && at[1] == t + 30000;
+    PutCode(t + n - keyLen, kPixKey, 0);
+    ok &= CodeFind(t, n, kPixKey, at) == 2 && at[1] == t + n - keyLen;
+    t[40000] = 0xE8;
+    *reinterpret_cast<int32_t*>(t + 40001) = (int32_t)((t + 1000) - (t + 40005));
+    const BYTE* call = nullptr;
+    ok &= CodeCalls(t, n, t + 1000, &call) == 1 && call == t + 40000;
+    printf("code search: made-up code%s\n", ok ? ": patterns and the call found as placed" : " FAILED");
+    return ok;
+}
+
 int main() {
     const bool pixOk = PixTest();
+    const bool codeOk = CodeTest();
     InitializeCriticalSection(&g_raCs);
     g_raRead = &ReadFile, g_raSeek = &SetFilePointer, g_raSeekEx = &SetFilePointerEx, g_raClose = &CloseHandle;
     wchar_t dir[MAX_PATH];
@@ -139,5 +183,5 @@ int main() {
     const bool ok = !fails && g_raFiles == 3 && g_raFills > 0 && g4 == 4 && gu == 4;
     printf("read_ahead: %d mismatches in 600000 operations; %ld window fills, %ld files (3 in the folder, 0 in UserData3 or outside)%s\n",
            fails, g_raFills, g_raFiles, ok ? "" : " FAILED");
-    return !(ok && pixOk);
+    return !(ok && pixOk && codeOk);
 }

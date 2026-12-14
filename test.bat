@@ -466,7 +466,7 @@ echo === text redraw self-test (needs the game's UIGraphics\UIGraphics.far one f
 if exist "..\UIGraphics\UIGraphics.far" (out\trtest.exe "..\UIGraphics\UIGraphics.far" selftest || set FAIL=1) else echo skipped: no UIGraphics.far
 echo === the Simoleon with the installed Comic Sans MS (no U+E000 there: the game's sign must be left alone)
 if exist "..\UIGraphics\UIGraphics.far" (out\trtest.exe "..\UIGraphics\UIGraphics.far" simoleon-installed || set FAIL=1) else echo skipped: no UIGraphics.far
-echo === read_ahead and fast_sprites (proxy): reads and seeks through the window against the system; the check against the game's sprite conversion
+echo === read_ahead and fast_sprites (proxy): reads and seeks through the window against the system; the check against the game's sprite conversion; the search for the patched code
 out\ratest.exe || set FAIL=1
 goto :done
 rem every label below is written twice: cmd's label scan in this LF file can miss one of them (call position dependent)

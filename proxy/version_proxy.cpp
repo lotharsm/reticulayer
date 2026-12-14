@@ -297,15 +297,76 @@ static void WineSetup(const std::wstring& dir, const std::wstring& outDir, const
     }
 }
 
+// ---- Finding the game's code (res_1080_15x, fast_sprites) ----
+// Every place a code patch changes or relies on is found by its bytes in Sims.exe's .text, not at a fixed address, so
+// the patches survive an update that only moves the code. A pattern is two hex digits per byte, "??" for any byte: only
+// where the loader or the linker writes an address (absolute addresses, rel32 targets). Everything else is exact,
+// instructions and struct and stack offsets alike, so a changed function is not found and its patch is left out.
+
+// the .text section of the module at base, or false
+static bool CodeSection(const BYTE* base, const BYTE** text, DWORD* size) {
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
+    const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
+    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i)
+        if (!strncmp(reinterpret_cast<const char*>(sec[i].Name), ".text", 8)) {
+            *text = base + sec[i].VirtualAddress;
+            *size = sec[i].Misc.VirtualSize;
+            return true;
+        }
+    return false;
+}
+
+// how often pat (its first byte fixed, at most 256 bytes) occurs in the n bytes at t; at: the first two matches
+static int CodeFind(const BYTE* t, DWORD n, const char* pat, const BYTE* at[2]) {
+    BYTE v[256];
+    bool any[256];
+    DWORD m = 0;
+    auto hex = [](char c) { return c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10; };
+    for (const char* p = pat; *p && m < 256;) {
+        if (*p == ' ') {
+            ++p;
+            continue;
+        }
+        any[m] = *p == '?';
+        v[m] = any[m] ? 0 : (BYTE)(hex(p[0]) << 4 | hex(p[1]));
+        ++m;
+        p += 2;
+    }
+    int count = 0;
+    at[0] = at[1] = nullptr;
+    if (!m || m > n || any[0]) return 0;
+    const BYTE* const last = t + n - m;  // the last place a match can start
+    for (const BYTE* q = t; q <= last; ++q) {
+        q = static_cast<const BYTE*>(memchr(q, v[0], last - q + 1));
+        if (!q) break;
+        DWORD k = 1;
+        while (k < m && (any[k] || q[k] == v[k])) ++k;
+        if (k == m && count < 2) at[count] = q;
+        count += k == m;
+    }
+    return count;
+}
+
+// how many `call rel32` (E8) in the n bytes at t go to target; *at: the last of them
+static int CodeCalls(const BYTE* t, DWORD n, const BYTE* target, const BYTE** at) {
+    int count = 0;
+    for (DWORD i = 0; i + 5 <= n; ++i)
+        if (t[i] == 0xE8 && t + i + 5 + *reinterpret_cast<const int32_t*>(t + i + 1) == target) ++count, *at = t + i;
+    return count;
+}
+
 // ---- res_1080_15x (res_1080_15x=0 or defaults=0 turns it off): the 1920x1080 setting draws the UI at 1.5x ----
 // The game's UI scale is a whole number, floor(height / 600), and its layout (canvas) is the chosen mode divided by
 // it: 1920x1080 gives scale 1 and a 1920x1080 layout, everything at 1x. With the key, the game gets 1280x720 as the
 // mode's size whenever the chosen mode is 1920x1080 (the list still shows 1920x1080, and saves it by that name): the
 // 1280x720 layout the game uses at 4K, drawn at 2x (2560x1440) and shrunk to the screen, i.e. the UI at 1.5x. On a 4K
-// screen 1920x1080 then looks like 3840x2160. The mode's size is read in two places (VA 0x6F2A3B, the mode found by
-// its saved name, and 0x6F2B1C, the fallback); both are redirected to the stubs below, only if their bytes are exactly
-// as in the known Sims.exe. Each stub does what the replaced code did, with 1920x1080 swapped for 1280x720. Patched at
-// the game's first EnumDisplayDevicesA or EnumDisplaySettingsA (see R1080Late).
+// screen 1920x1080 then looks like 3840x2160. The mode's size is read in two places (in Sims.exe 1.10.7 VA 0x6F2A3B,
+// the mode found by its saved name, and 0x6F2B1C, the fallback); both are found by their bytes (R1080Find) and
+// redirected to the stubs below. Each stub does what the replaced code did, with 1920x1080 swapped for 1280x720.
+// Patched at the game's first EnumDisplayDevicesA or EnumDisplaySettingsA (see R1080Late).
 static DWORD g_r1080RetA = 0, g_r1080RetB = 0;
 static volatile LONG g_r1080Hits = 0;
 
@@ -360,29 +421,50 @@ static void ProxyLogLater(const wchar_t* fmt, ...) {
     fclose(f);
 }
 
-static const char* const kR1080NotAsExpected = "the code that reads the mode's size is not as expected (another game version?)";
+static const char* const kR1080NotAsExpected = "the code that reads the mode's size was not found as expected (another game version?)";
 
-// The patch itself: both sites checked byte for byte, then redirected to the stubs. Returns nullptr, or why not.
+// at both sites: movsx eax,word ptr [esi+18h]; mov [ebp-260h],eax; movsx eax,word ptr [esi+1Ah]; mov [ebp-26Ch],eax
+// (the struct and stack offsets the stubs use); site A goes on with a jmp
+#define R1080_LOADS "0F BF 46 18 89 85 A0 FD FF FF 0F BF 46 1A 89 85 94 FD FF FF"
+static const char kR1080Loads[] = R1080_LOADS;
+static const char kR1080SiteA[] = R1080_LOADS " E9 ?? ?? ?? ??";
+
+struct R1080Sites {
+    const BYTE *a, *b, *retA;  // the two sites; A's jmp target, where stub A returns (stub B returns to b + 20)
+};
+
+// Both sites in the n bytes of code at t: the 20 bytes twice, once followed by the jmp (A); B after A and before A's
+// jmp target; and where the stubs return (they leave ecx changed), ecx written before it is read: `lea ecx,[ebp+x]` at
+// A's target, `mov ecx,[ebp+x]` after B. Returns nullptr, or why not.
+static const char* R1080Find(const BYTE* t, DWORD n, R1080Sites* s) {
+    const BYTE* a[2];
+    const BYTE* l[2];
+    if (CodeFind(t, n, kR1080SiteA, a) != 1 || CodeFind(t, n, kR1080Loads, l) != 2) return kR1080NotAsExpected;
+    s->a = a[0];
+    s->b = l[0] == a[0] ? l[1] : l[0];
+    s->retA = s->a + 25 + *reinterpret_cast<const int32_t*>(s->a + 21);
+    if (s->b < s->a || s->retA < s->b + 22 || s->retA + 2 > t + n || s->retA[0] != 0x8D || s->retA[1] != 0x4D ||
+        s->b[20] != 0x8B || s->b[21] != 0x4D)
+        return kR1080NotAsExpected;
+    return nullptr;
+}
+
+static DWORD g_r1080RvaA = 0, g_r1080RvaB = 0;  // where the sites were found, for the log
+
+// The patch itself: both sites found, then redirected to the stubs. Returns nullptr, or why not.
 // *notRestored: the code page's protection could not be put back.
 static const char* R1080Apply(bool* notRestored) {
     *notRestored = false;
     BYTE* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
-    const DWORD kA = 0x2F2A3B, kRetA = 0x2F2B68, kB = 0x2F2B1C, kRetB = 0x2F2B30;
-    // movsx eax,word ptr [esi+18h]; mov [ebp-260h],eax; movsx eax,word ptr [esi+1Ah]; mov [ebp-26Ch],eax
-    static const BYTE kLoads[20] = {0x0F, 0xBF, 0x46, 0x18, 0x89, 0x85, 0xA0, 0xFD, 0xFF, 0xFF,
-                                    0x0F, 0xBF, 0x46, 0x1A, 0x89, 0x85, 0x94, 0xFD, 0xFF, 0xFF};
-    static const BYTE kJmpA[5] = {0xE9, 0x14, 0x01, 0x00, 0x00};  // jmp 0x6F2B68 (at 0x6F2A4F)
-    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + dos->e_lfanew);
-    const char* why = nullptr;
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE || nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.SizeOfImage < kRetA)
-        why = "not the known Sims.exe (image size)";
-    else if (memcmp(base + kA, kLoads, 20) != 0 || memcmp(base + kA + 20, kJmpA, 5) != 0 || memcmp(base + kB, kLoads, 20) != 0)
-        why = kR1080NotAsExpected;
+    const BYTE* text = nullptr;
+    DWORD tn = 0;
+    R1080Sites s{};
+    const char* why = !CodeSection(base, &text, &tn) ? "Sims.exe has no .text section" : R1080Find(text, tn, &s);
     if (!why) {
-        g_r1080RetA = (DWORD)(UINT_PTR)(base + kRetA);
-        g_r1080RetB = (DWORD)(UINT_PTR)(base + kRetB);
-        BYTE* sites[2] = {base + kA, base + kB};
+        g_r1080RetA = (DWORD)(UINT_PTR)s.retA;
+        g_r1080RetB = (DWORD)(UINT_PTR)(s.b + 20);
+        g_r1080RvaA = (DWORD)(s.a - base), g_r1080RvaB = (DWORD)(s.b - base);
+        BYTE* sites[2] = {const_cast<BYTE*>(s.a), const_cast<BYTE*>(s.b)};
         const DWORD lens[2] = {25, 20};
         void* stubs[2] = {(void*)&R1080StubA, (void*)&R1080StubB};
         // both sites writable first, so that either both are patched or neither is
@@ -403,10 +485,11 @@ static const char* R1080Apply(bool* notRestored) {
                 memcpy(patch + 1, &rel, 4);
                 memcpy(sites[i], patch, lens[i]);
             }
-        // in reverse: both sites share a page, so the second call's "old" is the first call's RWX
+        // in reverse: both sites may share a page, so the second call's "old" is the first call's RWX
         bool restored = true;
         for (int i = open; i-- > 0;) restored &= VirtualProtect(sites[i], lens[i], old[i], &old[i]) != 0;
-        if (!why) FlushInstructionCache(GetCurrentProcess(), base + kA, kRetA - kA);
+        if (!why)
+            for (int i = 0; i < 2; ++i) FlushInstructionCache(GetCurrentProcess(), sites[i], lens[i]);
         *notRestored = !restored;
     }
     if (!why) g_r1080On = true;
@@ -453,22 +536,20 @@ extern "C" __declspec(naked) DWORD __stdcall CallFromGame(FARPROC fn, const BYTE
 // checked.
 static void R1080LetModLoaderCheck() {
     DWORD* slot = ImportSlot("winmm.dll", "timeGetTime");
-    BYTE* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
-    const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
-    const BYTE* ret = nullptr;
-    for (WORD i = 0; i < nt->FileHeader.NumberOfSections && !ret; ++i)
-        if (!strncmp(reinterpret_cast<const char*>(sec[i].Name), ".text", 8))
-            ret = static_cast<const BYTE*>(memchr(base + sec[i].VirtualAddress, 0xC3, sec[i].Misc.VirtualSize));
+    const BYTE* text = nullptr;
+    DWORD tn = 0;
+    const BYTE* ret = CodeSection(reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr)), &text, &tn)
+                          ? static_cast<const BYTE*>(memchr(text, 0xC3, tn))
+                          : nullptr;
     if (slot && ret) CallFromGame(reinterpret_cast<FARPROC>((UINT_PTR)*slot), ret);
 }
 
 // ---- fast_sprites (fast_sprites=0 or defaults=0 turns it off) ----
-// The game's sprite pixel conversion (VA 0x679C30, its one caller at 0x67A7F0)
-// done by FastPix. Each pixel is a palette index and an alpha byte; the game makes it premultiplied 32-bit colour at
+// The game's sprite pixel conversion (in Sims.exe 1.10.7 VA 0x679C30, its one call at 0x67A7F0; found by their bytes,
+// FastPixFind) done by FastPix. Each pixel is a palette index and an alpha byte; the game makes it premultiplied 32-bit colour at
 // 5-6-5 precision, with a virtual call per pixel to a colour-key test. A zoom level change converts every sprite of
 // the new level, the larger part of its pause. FastPix gives the same bytes, with the colour-key test inline when it is
-// the game's (thunk 0x406070 -> 0x7396B0: magenta at full alpha is left out); any other test: the game's own
+// the game's (thunk 0x406070 -> test 0x7396B0: magenta at full alpha is left out); any other test: the game's own
 // conversion. The first kPixCheck sprites with the colour-key test and the first kPixCheck without also go through the
 // game's conversion, into a copy, and every pixel is compared: if one differs (a game update changed the conversion in
 // place, which the byte checks miss), that sprite gets the game's bytes and every later one goes to the game's
@@ -549,42 +630,80 @@ static void __cdecl FastPix(BYTE** s, const WORD* wh, DWORD** outp, BYTE* opt) {
         ProxyLogLater(L"fast_sprites: a checked sprite differs from the game's conversion (another game version?): the game converts every later sprite");
 }
 
+// The conversion from its start to the colour-key test's call: every offset FastPix reads is in these bytes (+0xC and
+// +0x40C in the image, +8 in the part, +0x24 in opt, slot 2 of the test's vtable). SEH handler and cookie: addresses.
+static const char kPixConv[] =
+    "55 8B EC 6A FF 68 ?? ?? ?? ?? 64 A1 00 00 00 00 50 83 EC 18 56 57 A1 ?? ?? ?? ?? 33 C5 50 8D 45 F4 64 A3 00 00 00 00 "
+    "8B 45 10 8B 00 89 45 F0 8B 45 08 33 F6 C7 45 FC 00 00 00 00 8B 10 8B 40 04 8B 48 08 8B 82 0C 04 00 00 83 C2 0C 89 55 DC "
+    "8D 3C 48 8B 45 0C 89 7D E0 0F B7 48 02 0F B7 00 0F AF C8 89 4D E4 85 C9 0F 84 ?? ?? ?? ?? 0F 1F 00 0F B7 0C 77 0F B6 C1 "
+    "C1 E9 08 8B 04 82 89 45 10 8B 45 14 88 4D 13 8B 48 24 85 C9 74 27 8B 45 10 8D 55 EC 89 45 E8 89 45 EC 8B 01 52 8B 40 08 FF D0";
+// the whole colour-key test FastPix does inline
+static const char kPixKey[] =
+    "55 8B EC 8B 45 08 8B C8 C1 E9 10 80 F9 F8 72 19 8B C8 C1 E9 08 80 F9 03 77 0F 3C F8 72 0B C1 E8 18 3C F8 72 04 B0 01 5D C3 32 C0 5D C3";
+// the thunk in the test object's vtable: calls the function at [ecx+4] (the test) with the pixel
+static const char kPixThunk[] =
+    "55 8B EC 6A FF 68 ?? ?? ?? ?? 64 A1 00 00 00 00 50 A1 ?? ?? ?? ?? 33 C5 50 8D 45 F4 64 A3 00 00 00 00 8B 45 08 8B 49 04 "
+    "C7 45 FC 00 00 00 00 FF 30 FF D1 83 C4 04 8B 4D F4 64 89 0D 00 00 00 00";
+
+struct PixSites {
+    const BYTE *conv, *key, *thunk, *call;  // call: the conversion's one call
+};
+
+// The three functions, each exactly once, and exactly one call of the conversion, in the n bytes of code at t.
+// Returns nullptr, or why not.
+static const char* FastPixFind(const BYTE* t, DWORD n, PixSites* s) {
+    static char why[96];
+    const struct {
+        const char* pat;
+        const BYTE** to;
+        const char* what;
+    } find[3] = {{kPixConv, &s->conv, "the sprite conversion"}, {kPixKey, &s->key, "the colour-key test"},
+                 {kPixThunk, &s->thunk, "the colour-key thunk"}};
+    for (const auto& w : find) {
+        const BYTE* at[2];
+        const int c = CodeFind(t, n, w.pat, at);
+        if (c != 1) {
+            snprintf(why, sizeof why, "%s found %d times, not once (another game version?)", w.what, c);
+            return why;
+        }
+        *w.to = at[0];
+    }
+    const int c = CodeCalls(t, n, s->conv, &s->call);
+    if (c != 1) {
+        snprintf(why, sizeof why, "the sprite conversion called %d times, not once (another game version?)", c);
+        return why;
+    }
+    return nullptr;
+}
+
 static void FastPixApply() {
     if (!g_fastPix) return;
-    const DWORD base = (DWORD)(UINT_PTR)GetModuleHandleW(nullptr);
-    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>((UINT_PTR)base);
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>((UINT_PTR)base + dos->e_lfanew);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE || nt->Signature != IMAGE_NT_SIGNATURE ||
-        nt->OptionalHeader.SizeOfImage < 0x3396B0 + 14) {  // the key test, the highest address read
-        ProxyLogLater(L"fast_sprites: NOT applied: not the known Sims.exe (image size)");
+    BYTE* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
+    const BYTE* text = nullptr;
+    DWORD tn = 0;
+    PixSites s{};
+    const char* why = !CodeSection(base, &text, &tn) ? "Sims.exe has no .text section" : FastPixFind(text, tn, &s);
+    if (why) {
+        ProxyLogLater(L"fast_sprites: NOT applied: %hs", why);
         return;
     }
-    BYTE* site = (BYTE*)(UINT_PTR)(base + 0x27A7F0);
-    static const BYTE kHead[6] = {0x55, 0x8B, 0xEC, 0x6A, 0xFF, 0x68};  // push ebp; mov ebp,esp; push -1; push imm32
-    static const BYTE kKey[14] = {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0xC8, 0xC1, 0xE9, 0x10, 0x80, 0xF9, 0xF8};
-    static const BYTE kThunk[6] = {0x55, 0x8B, 0xEC, 0x6A, 0xFF, 0x68};
-    const BYTE* orig = (const BYTE*)(UINT_PTR)(base + 0x279C30);
-    const BYTE* conv = orig + 0x70;  // the loop: movzx ecx,word ptr [edi+esi*2]; movzx eax,cl; shr ecx,8; mov eax,[edx+eax*4]
-    static const BYTE kLoop[14] = {0x0F, 0xB7, 0x0C, 0x77, 0x0F, 0xB6, 0xC1, 0xC1, 0xE9, 0x08, 0x8B, 0x04, 0x82, 0x89};
-    if (site[0] != 0xE8 || (DWORD)(UINT_PTR)(site + 5 + *reinterpret_cast<const int32_t*>(site + 1)) != base + 0x279C30 ||
-        memcmp(orig, kHead, 6) || memcmp(conv, kLoop, sizeof kLoop) || memcmp((BYTE*)(UINT_PTR)(base + 0x3396B0), kKey, sizeof kKey) ||
-        memcmp((BYTE*)(UINT_PTR)(base + 0x6070), kThunk, 6)) {
-        ProxyLogLater(L"fast_sprites: NOT applied: the sprite conversion at 0x679C30 is not as expected");
-        return;
-    }
+    BYTE* site = const_cast<BYTE*>(s.call);
     DWORD old = 0;
     if (!VirtualProtect(site, 5, PAGE_EXECUTE_READWRITE, &old)) {
         ProxyLogLater(L"fast_sprites: NOT applied: VirtualProtect FAILED (error %lu)", GetLastError());
         return;
     }
-    g_pixOrig = base + 0x279C30, g_pixThunk = base + 0x6070, g_pixKey = base + 0x3396B0;  // before FastPix can run
+    g_pixOrig = (DWORD)(UINT_PTR)s.conv, g_pixThunk = (DWORD)(UINT_PTR)s.thunk, g_pixKey = (DWORD)(UINT_PTR)s.key;  // before FastPix can run
     const int32_t rel = (int32_t)((UINT_PTR)&FastPix - (UINT_PTR)(site + 5));
     memcpy(site + 1, &rel, 4);
     if (!VirtualProtect(site, 5, old, &old))
         ProxyLogLater(L"fast_sprites: the code page's protection could not be restored (it stays writable)");
     FlushInstructionCache(GetCurrentProcess(), site, 5);
-    if (g_fastPix == 2) ProxyLogLater(L"fast_sprites: applied, every sprite checked against the game's conversion (fast_sprites_check=1)");
-    else ProxyLogLater(L"fast_sprites: applied: sprite pixels converted by the proxy (the first %ld with and %ld without the colour-key test checked against the game's)", kPixCheck, kPixCheck);
+    const DWORD rc = (DWORD)(s.conv - base), rs = (DWORD)(s.call - base);
+    if (g_fastPix == 2)
+        ProxyLogLater(L"fast_sprites: applied (conversion at +0x%X, its call at +0x%X), every sprite checked against the game's conversion (fast_sprites_check=1)", rc, rs);
+    else
+        ProxyLogLater(L"fast_sprites: applied (conversion at +0x%X, its call at +0x%X): sprite pixels converted by the proxy (the first %ld with and %ld without the colour-key test checked against the game's)", rc, rs, kPixCheck, kPixCheck);
 }
 
 static bool g_r1080Want = false;
@@ -605,7 +724,7 @@ static void R1080Late(const char* via) {
     const char* why = R1080Apply(&notRestored);
     if (notRestored) ProxyLogLater(kR1080NotRestored);
     if (why) ProxyLogLater(L"res_1080_15x: NOT applied at the game's first %hs: %hs", via, why);
-    else ProxyLogLater(L"%ls (applied at the game's first %hs)", kR1080Applied, via);
+    else ProxyLogLater(L"%ls (sites at +0x%X and +0x%X; applied at the game's first %hs)", kR1080Applied, g_r1080RvaA, g_r1080RvaB, via);
 }
 
 static BOOL WINAPI R1080EnumDisplayDevicesA(LPCSTR device, DWORD i, DISPLAY_DEVICEA* dd, DWORD flags) {
