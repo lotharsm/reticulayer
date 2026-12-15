@@ -404,56 +404,33 @@ static const char* CodeWrite(int n, BYTE* const at[], const BYTE* const bytes[],
 // mode's size whenever the chosen mode is 1920x1080 (the list still shows 1920x1080, and saves it by that name): the
 // 1280x720 layout the game uses at 4K, drawn at 2x (2560x1440) and shrunk to the screen, i.e. the UI at 1.5x. On a 4K
 // screen 1920x1080 then looks like 3840x2160. The mode's size is read in two places (in Sims.exe 1.10.7 VA 0x6F2A3B,
-// the mode found by its saved name, and 0x6F2B1C, the fallback); both are found by their bytes (R1080Find) and
-// redirected to the stubs below. Each stub does what the replaced code did, with 1920x1080 swapped for 1280x720, and
-// leaves the registers and flags as it did (eax the height), so nothing after the sites needs checking.
+// the mode found by its saved name, and 0x6F2B1C, the fallback); both are found by their bytes (R1080Find), and each
+// site's 20 bytes become a call of the stub below (then NOPs; site A's jmp after them stays). The stub does what the
+// replaced code did, with 1920x1080 swapped for 1280x720, and leaves the registers and flags as it did (eax the
+// height), so nothing after the sites needs checking.
 // Patched at the game's first EnumDisplayDevicesA or EnumDisplaySettingsA (see R1080Late).
-static DWORD g_r1080RetA = 0, g_r1080RetB = 0;
 static volatile LONG g_r1080Hits = 0;
 
-extern "C" __declspec(naked) void R1080StubA() {
+extern "C" __declspec(naked) void R1080Stub() {
     __asm {
         pushfd
         push ecx
         movsx eax, word ptr [esi + 18h]
         movsx ecx, word ptr [esi + 1Ah]
         cmp eax, 1920
-        jne a_keep
+        jne keep
         cmp ecx, 1080
-        jne a_keep
+        jne keep
         mov eax, 1280
         mov ecx, 720
         lock inc dword ptr [g_r1080Hits]
-    a_keep:
+    keep:
         mov dword ptr [ebp - 260h], eax
         mov dword ptr [ebp - 26Ch], ecx
         mov eax, ecx  // as the replaced code leaves it: eax the height, ecx and the flags unchanged
         pop ecx
         popfd
-        jmp dword ptr [g_r1080RetA]
-    }
-}
-
-extern "C" __declspec(naked) void R1080StubB() {
-    __asm {
-        pushfd
-        push ecx
-        movsx eax, word ptr [esi + 18h]
-        movsx ecx, word ptr [esi + 1Ah]
-        cmp eax, 1920
-        jne b_keep
-        cmp ecx, 1080
-        jne b_keep
-        mov eax, 1280
-        mov ecx, 720
-        lock inc dword ptr [g_r1080Hits]
-    b_keep:
-        mov dword ptr [ebp - 260h], eax
-        mov dword ptr [ebp - 26Ch], ecx
-        mov eax, ecx  // as the replaced code leaves it: eax the height, ecx and the flags unchanged
-        pop ecx
-        popfd
-        jmp dword ptr [g_r1080RetB]
+        ret
     }
 }
 
@@ -475,13 +452,13 @@ static void ProxyLogLater(const wchar_t* fmt, ...) {
 static const char* const kR1080NotAsExpected = "the code that reads the mode's size was not found as expected (another game version?)";
 
 // at both sites: movsx eax,word ptr [esi+18h]; mov [ebp-260h],eax; movsx eax,word ptr [esi+1Ah]; mov [ebp-26Ch],eax
-// (the struct and stack offsets the stubs use); site A goes on with a jmp
+// (the struct and stack offsets the stub uses); site A goes on with a jmp
 #define R1080_LOADS "0F BF 46 18 89 85 A0 FD FF FF 0F BF 46 1A 89 85 94 FD FF FF"
 static const char kR1080Loads[] = R1080_LOADS;
 static const char kR1080SiteA[] = R1080_LOADS " E9 ?? ?? ?? ??";
 
 struct R1080Sites {
-    const BYTE *a, *b, *retA;  // the two sites; A's jmp target, where stub A returns (stub B returns to b + 20)
+    const BYTE *a, *b, *retA;  // the two sites; A's jmp target (checked only)
 };
 
 // Both sites in the n bytes of code at t: the 20 bytes twice, once followed by the jmp (A); B after A, and A's jmp
@@ -499,7 +476,7 @@ static const char* R1080Find(const BYTE* t, DWORD n, R1080Sites* s) {
 
 static DWORD g_r1080RvaA = 0, g_r1080RvaB = 0;  // where the sites were found, for the log
 
-// The patch itself: both sites found, then redirected to the stubs. Returns nullptr, or why not.
+// The patch itself: both sites found, then redirected to the stub. Returns nullptr, or why not.
 // *notRestored: the code page's protection could not be put back.
 static const char* R1080Apply(bool* notRestored) {
     *notRestored = false;
@@ -509,18 +486,15 @@ static const char* R1080Apply(bool* notRestored) {
     R1080Sites s{};
     const char* why = !CodeSection(base, &text, &tn) ? "Sims.exe has no .text section" : R1080Find(text, tn, &s);
     if (!why) {
-        g_r1080RetA = (DWORD)(UINT_PTR)s.retA;
-        g_r1080RetB = (DWORD)(UINT_PTR)(s.b + 20);
         g_r1080RvaA = (DWORD)(s.a - base), g_r1080RvaB = (DWORD)(s.b - base);
         BYTE* sites[2] = {const_cast<BYTE*>(s.a), const_cast<BYTE*>(s.b)};
-        const DWORD lens[2] = {25, 20};
-        void* stubs[2] = {(void*)&R1080StubA, (void*)&R1080StubB};
-        BYTE patch[2][25];  // jmp stub, then NOPs
+        const DWORD lens[2] = {20, 20};
+        BYTE patch[2][20];  // call stub, then NOPs
         const BYTE* bytes[2] = {patch[0], patch[1]};
         for (int i = 0; i < 2; ++i) {
             memset(patch[i], 0x90, sizeof patch[i]);
-            patch[i][0] = 0xE9;
-            const DWORD rel = (DWORD)((UINT_PTR)stubs[i] - ((UINT_PTR)sites[i] + 5));
+            patch[i][0] = 0xE8;
+            const DWORD rel = (DWORD)((UINT_PTR)&R1080Stub - ((UINT_PTR)sites[i] + 5));
             memcpy(patch[i] + 1, &rel, 4);
         }
         why = CodeWrite(2, sites, bytes, lens, notRestored);

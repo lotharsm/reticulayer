@@ -204,9 +204,62 @@ static bool FinderTest() {
     return resOk && ok;
 }
 
+// R1080Stub called as the patched sites call it: esi the mode, ebp the game's frame, ecx 12345678h, the carry set.
+// out: eax, ecx, the carry and how far esp moved, after the call.
+extern "C" __declspec(naked) void __cdecl CallStub(const short* mode, BYTE* fp, DWORD out[4]) {
+    __asm {
+        push ebp
+        push esi
+        push edi
+        push ebx
+        mov esi, [esp + 20]
+        mov ebp, [esp + 24]
+        mov edi, [esp + 28]
+        mov ecx, 12345678h
+        mov edx, esp
+        stc
+        call R1080Stub
+        setc bl
+        sub edx, esp
+        movzx ebx, bl
+        mov [edi], eax
+        mov [edi + 4], ecx
+        mov [edi + 8], ebx
+        mov [edi + 12], edx
+        pop ebx
+        pop edi
+        pop esi
+        pop ebp
+        ret
+    }
+}
+
+// The stub stores the size the game would (1280x720 for 1920x1080), leaves eax the height, keeps ecx, the carry flag
+// and esp, and counts the swaps
+static bool StubTest() {
+    bool ok = true;
+    const short sizes[2][2] = {{1920, 1080}, {800, 600}};
+    for (int i = 0; i < 2; ++i) {
+        short mode[16] = {};
+        mode[0x18 / 2] = sizes[i][0], mode[0x1A / 2] = sizes[i][1];
+        DWORD frame[0x100] = {};
+        BYTE* fp = reinterpret_cast<BYTE*>(frame) + 0x270;
+        DWORD out[4];
+        const LONG hits = g_r1080Hits;
+        CallStub(mode, fp, out);
+        const bool swap = i == 0;
+        const DWORD w = *reinterpret_cast<DWORD*>(fp - 0x260), h = *reinterpret_cast<DWORD*>(fp - 0x26C);
+        ok &= w == (swap ? 1280u : 800u) && h == (swap ? 720u : 600u) && out[0] == h && out[1] == 0x12345678 && out[2] == 1 &&
+              out[3] == 0 && g_r1080Hits == hits + (swap ? 1 : 0);
+    }
+    printf("res_1080_15x stub: %s (1920x1080 stored as 1280x720, 800x600 kept; eax the height, ecx, carry and esp kept)\n",
+           ok ? "OK" : "FAILED");
+    return ok;
+}
+
 int main() {
     const bool pixOk = PixTest();
-    const bool codeOk = CodeTest() & FinderTest();
+    const bool codeOk = CodeTest() & FinderTest() & StubTest();
     InitializeCriticalSection(&g_raCs);
     g_raRead = &ReadFile, g_raSeek = &SetFilePointer, g_raSeekEx = &SetFilePointerEx, g_raClose = &CloseHandle;
     wchar_t dir[MAX_PATH];

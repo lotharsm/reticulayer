@@ -225,7 +225,7 @@ and saves 1920x1080.
 The Steam release's `Sims.exe` is wrapped by Steam's DRM (a `.bind` section) and its code is decrypted only just
 before the game starts, so the proxy hooks `EnumDisplayDevicesA` and `EnumDisplaySettingsA` in its import table and
 patches at the first call of either. A `Sims.exe` without the wrapper is patched the same way. There it redirects the
-two places that read a mode's size to its own stubs (see [Finding the game's code](#finding-the-games-code)).
+two places that read a mode's size to a call of its own stub (see [Finding the game's code](#finding-the-games-code)).
 `version_proxy.log` says whether the patch was applied and where the two places were found, and at exit how often the
 game read the swapped size. Its second line identifies the `Sims.exe` (link time stamp, image size, file size, DRM
 wrapper), for reports after a game update.
@@ -239,7 +239,7 @@ struct and stack offsets the proxy's code relies on. Each pattern must be found 
 places: twice), otherwise that patch is left out and the log says why. On top of that:
 
 - `res_1080_15x`: the place followed by a jump is the first one, and the other lies between it and the jump's target.
-  The proxy's stubs leave the registers and flags as the replaced code does, so nothing after the places is checked.
+  The proxy's stub leaves the registers and flags as the replaced code does, so nothing after the places is checked.
 - `fast_sprites`: the whole conversion (every offset `FastPix` reads, the pixel arithmetic, and that it writes only the
   output), the whole colour-key test and the thunk that calls it, and exactly one call of the conversion in all the
   code, followed by the caller popping the arguments (as `FastPix` needs).
