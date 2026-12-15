@@ -860,7 +860,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateGraphicsPipelines(VkDevice d
                     tci.pColorBlendState = &seamCbs;
                 }
                 VkPipeline alt = VK_NULL_HANDLE;
-                if (Dev(device)->CreateGraphicsPipelines(device, cache, 1, &tci, nullptr, &alt) == VK_SUCCESS && alt) {
+                if (seamTwin && tci.pColorBlendState != &seamCbs) {  // its second output needs the dual-source blend
+                    twinState = " (smooth twin NOT made: no dual-source blend state)";
+                } else if (Dev(device)->CreateGraphicsPipelines(device, cache, 1, &tci, nullptr, &alt) == VK_SUCCESS && alt) {
                     std::lock_guard<std::mutex> l(g_st);
                     g_altPipe[(uint64_t)p[i]] = alt;
                     twinState = straightTwin ? " (smooth twin created, straight alpha)" : seamTwin && tci.pColorBlendState == &seamCbs ? " (smooth twin created, dual-source blend)" : " (smooth twin created)";
@@ -1016,6 +1018,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkAllocateCommandBuffers(VkDevice de
                 g_secondaryCbs.insert(p[i]);
             else
                 g_secondaryCbs.erase(p[i]);
+            // a reused handle: an upload recorded in the freed buffer never ran (vkFreeCommandBuffers is not seen)
+            if (g_redraw) BuryLostTwins([&](const AtlasTwin& t) { return t.uploadCb == p[i]; });
         }
     }
     return r;
@@ -1061,6 +1065,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateRenderPass(VkDevice device, 
             std::lock_guard<std::mutex> l(g_st);
             std::vector<VkImageLayout>& il = g_rpInit[(uint64_t)*p];
             std::vector<VkImageLayout>& fl = g_rpFinal[(uint64_t)*p];
+            il.clear(), fl.clear();
             for (uint32_t i = 0; i < ci->attachmentCount; ++i)
                 il.push_back(ci->pAttachments[i].initialLayout), fl.push_back(ci->pAttachments[i].finalLayout);
         }
@@ -1130,6 +1135,14 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdCopyImageToBuffer(VkCommandBuffer c
                                                               uint32_t n, const VkBufferImageCopy* r) {
     RtReadBack(cb, img, il, "a copy to a buffer from");
     Dev(cb)->CmdCopyImageToBuffer(cb, img, il, buf, n, r);
+}
+static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdCopyImageToBuffer2(VkCommandBuffer cb, const VkCopyImageToBufferInfo2* ci) {
+    RtReadBack(cb, ci->srcImage, ci->srcImageLayout, "a copy to a buffer from");
+    Dev(cb)->CmdCopyImageToBuffer2(cb, ci);
+}
+static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdCopyImageToBuffer2KHR(VkCommandBuffer cb, const VkCopyImageToBufferInfo2* ci) {
+    RtReadBack(cb, ci->srcImage, ci->srcImageLayout, "a copy to a buffer from");
+    Dev(cb)->CmdCopyImageToBuffer2KHR(cb, ci);
 }
 
 static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdSetScissor(VkCommandBuffer cb, uint32_t first, uint32_t n, const VkRect2D* sc) {
@@ -1235,9 +1248,29 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdEndRenderPass(VkCommandBuffer cb) {
     }
 }
 
-static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyFramebuffer(VkDevice device, VkFramebuffer fb, const VkAllocationCallbacks* a) {
-    if (g_panelScale) {
+// a destroyed render pass, image view: forgotten, so a panel twin is never made from them again (RescalePanels)
+// shortcut: a framebuffer that outlives its render pass stays at 1x after a rescale ("unknown render pass"; not seen
+// in the game), and so does every panel whose images it shares; keep a copy of the pass's create info if one ever does
+static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyRenderPass(VkDevice device, VkRenderPass rp, const VkAllocationCallbacks* a) {
+    {
         std::lock_guard<std::mutex> l(g_st);
+        g_rpInit.erase((uint64_t)rp);
+        g_rpFinal.erase((uint64_t)rp);
+    }
+    Dev(device)->DestroyRenderPass(device, rp, a);
+}
+static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyImageView(VkDevice device, VkImageView v, const VkAllocationCallbacks* a) {
+    {
+        std::lock_guard<std::mutex> l(g_st);
+        g_views.erase((uint64_t)v);
+    }
+    Dev(device)->DestroyImageView(device, v, a);
+}
+
+static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyFramebuffer(VkDevice device, VkFramebuffer fb, const VkAllocationCallbacks* a) {
+    {
+        std::lock_guard<std::mutex> l(g_st);
+        g_fbs.erase((uint64_t)fb);  // (EdSetFor looks a world image's depth up among the live framebuffers)
         auto it = g_rtFbs.find((uint64_t)fb);
         if (it != g_rtFbs.end()) {
             if (g_rtQueues2) g_rtFbGrave.emplace_back(g_frames + kGraveFrames, it->second.fb);
@@ -1300,6 +1333,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateDescriptorSetLayout(VkDevice
             id = g_nextLayout++;
             LayoutInfo& li = g_layoutInfo[(uint64_t)*p];
             li = LayoutInfo{};
+            g_layoutImmutable.erase((uint64_t)*p);  // (a handle value may come back)
             li.flags = ci->flags;
             for (uint32_t i = 0; i < ci->bindingCount; ++i) {
                 const VkDescriptorSetLayoutBinding& b = ci->pBindings[i];
@@ -1397,6 +1431,27 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyDescriptorPool(VkDevice device,
     dd->DestroyDescriptorPool(device, pool, a);
 }
 
+// a set's record key (binding << 16 | element) of an update's element, with Vulkan's rollover: an update past a
+// binding's count goes on in the next binding (by number) that has descriptors; kNoSlot past 16 bits (not recorded)
+static const uint32_t kNoSlot = UINT32_MAX;
+static uint32_t SlotKey(const LayoutInfo* li, uint32_t b, uint32_t e) {
+    while (li) {
+        const LayoutBinding* cur = nullptr;
+        const LayoutBinding* next = nullptr;
+        for (auto& x : li->bindings) {
+            if (x.binding == b) cur = &x;
+            if (x.binding > b && x.count && (!next || x.binding < next->binding)) next = &x;
+        }
+        if (!cur || e < cur->count || !next) break;
+        e -= cur->count, b = next->binding;
+    }
+    return b > 0xffff || e > 0xffff ? kNoSlot : (b << 16) | e;  // (0xffff, 0xffff) is kNoSlot too: not recorded
+}
+static const LayoutInfo* SetLayout(const SetInfo& s) {
+    auto it = g_layoutInfo.find(s.layout);
+    return it == g_layoutInfo.end() ? nullptr : &it->second;
+}
+
 static VKAPI_ATTR void VKAPI_CALL Layer_vkUpdateDescriptorSets(VkDevice device, uint32_t writeCount,
                                                               const VkWriteDescriptorSet* w, uint32_t copyCount,
                                                               const VkCopyDescriptorSet* c) {
@@ -1422,8 +1477,11 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkUpdateDescriptorSets(VkDevice device, 
                             wr.descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             if ((!hasSampler && !hasImage) || !wr.pImageInfo) continue;
             SetInfo& s = g_sets[(uint64_t)wr.dstSet];
+            const LayoutInfo* li = SetLayout(s);
             for (uint32_t j = 0; j < wr.descriptorCount; ++j) {
-                SetEntry& e = s.b[(wr.dstBinding << 16) | ((wr.dstArrayElement + j) & 0xffff)];
+                const uint32_t k = SlotKey(li, wr.dstBinding, wr.dstArrayElement + j);
+                if (k == kNoSlot) continue;
+                SetEntry& e = s.b[k];
                 if (hasSampler) e.sampler = (uint64_t)wr.pImageInfo[j].sampler;
                 if (hasImage) {
                     e.view = (uint64_t)wr.pImageInfo[j].imageView;
@@ -1436,12 +1494,38 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkUpdateDescriptorSets(VkDevice device, 
             if (sit == g_sets.end()) continue;
             SetInfo src = sit->second;
             SetInfo& dst = g_sets[(uint64_t)c[i].dstSet];
+            const LayoutInfo *sl = SetLayout(src), *dl = SetLayout(dst);
             for (uint32_t j = 0; j < c[i].descriptorCount; ++j) {
-                auto e = src.b.find((c[i].srcBinding << 16) | ((c[i].srcArrayElement + j) & 0xffff));
-                if (e != src.b.end()) dst.b[(c[i].dstBinding << 16) | ((c[i].dstArrayElement + j) & 0xffff)] = e->second;
+                auto e = src.b.find(SlotKey(sl, c[i].srcBinding, c[i].srcArrayElement + j));
+                const uint32_t k = SlotKey(dl, c[i].dstBinding, c[i].dstArrayElement + j);
+                if (k == kNoSlot) continue;
+                if (e != src.b.end()) dst.b[k] = e->second;
+                else dst.b.erase(k);  // nothing recorded there in the source: nothing now in the copy either
             }
         }
     }
+}
+
+// a template update is not decoded: the set's record is dropped (no twin read in it until vkUpdateDescriptorSets
+// writes it again) and its shadows go stale
+static void TemplateUpdated(VkDescriptorSet set) {
+    static volatile LONG seen = 0;  // logged once: whether the game ever updates sets this way
+    if (!InterlockedExchange(&seen, 1)) Log("vkUpdateDescriptorSetWithTemplate: used by the game (sets updated so read no twins)");
+    std::lock_guard<std::mutex> l(g_st);
+    auto sit = g_sets.find((uint64_t)set);
+    if (sit == g_sets.end()) return;
+    sit->second.b.clear();
+    for (auto& kv : sit->second.shadows) kv.second.stale = true;
+}
+static VKAPI_ATTR void VKAPI_CALL Layer_vkUpdateDescriptorSetWithTemplate(VkDevice device, VkDescriptorSet set,
+                                                                         VkDescriptorUpdateTemplate t, const void* data) {
+    Dev(device)->UpdateDescriptorSetWithTemplate(device, set, t, data);
+    TemplateUpdated(set);
+}
+static VKAPI_ATTR void VKAPI_CALL Layer_vkUpdateDescriptorSetWithTemplateKHR(VkDevice device, VkDescriptorSet set,
+                                                                            VkDescriptorUpdateTemplate t, const void* data) {
+    Dev(device)->UpdateDescriptorSetWithTemplateKHR(device, set, t, data);
+    TemplateUpdated(set);
 }
 
 // swap_images (see Layer_vkGetPhysicalDeviceSurfaceCapabilitiesKHR): the key, and whether the game asked for the
@@ -1565,10 +1649,14 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkQueuePresentKHR(VkQueue queue, con
         DeviceData* dd = Dev(queue);
         std::lock_guard<std::mutex> l(g_st);
         Reap(g_twinGrave, frame, [&](AtlasTwin& t) { FreeTwin(dd, t); });
-        // a twin whose upload's submit was not seen (another submit path): usable 3 frames on
+        Reap(g_shadowGrave, frame, [&](Shadow& sh) { dd->FreeDescriptorSets(dd->device, sh.pool, 1, &sh.ds); });
+        // a twin not submitted 3 frames on: from a primary command buffer (every submit path is seen) its upload is
+        // lost; shortcut: from a secondary one it is taken as run (its primary's submit is not traced), trace
+        // vkCmdExecuteCommands if one ever reads an empty twin
+        BuryLostTwins([&](const AtlasTwin& t) { return frame >= t.madeFrame + 3 && !g_secondaryCbs.count(t.uploadCb); });
         for (auto& kv : g_twins)
             for (auto& t : kv.second)
-                if (!t.submitted && frame >= t.madeFrame + 3) t.submitted = true;
+                if (!t.submitted && frame >= t.madeFrame + 3 && g_secondaryCbs.count(t.uploadCb)) t.submitted = true;
     }
     FlushDeferLog();
     // Ctrl+F9 (debug): log the next frame's render passes and draws (see g_seqActive)
@@ -1612,6 +1700,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkBeginCommandBuffer(VkCommandBuffer
         std::lock_guard<std::mutex> l(g_st);
         CbState& s = g_cbs[cb];
         s = CbState{};
+        // text_redraw=: twin uploads recorded here but not submitted are gone with the old recording
+        if (g_redraw && !g_secondaryCbs.count(cb)) BuryLostTwins([cb](const AtlasTwin& t) { return t.uploadCb == cb; });
         if (bi && g_secondaryCbs.count(cb) && (bi->flags & VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT) && bi->pInheritanceInfo &&
             bi->pInheritanceInfo->framebuffer) {
             auto it = g_fbs.find((uint64_t)bi->pInheritanceInfo->framebuffer);
@@ -1749,11 +1839,15 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdBeginRenderPass(VkCommandBuffer cb,
         }
         if (rtOk) {
             const RtFb& rf = rt->second;
+            // the initial layouts of the pass begun (a compatible pass may differ from the framebuffer's own)
+            auto rpi = g_rpInit.find((uint64_t)rp->renderPass);
+            const std::vector<VkImageLayout>& ils =
+                rpi != g_rpInit.end() && rpi->second.size() == rf.imgs.size() ? rpi->second : rf.initLayouts;
             bool flip = false;
             for (size_t i = 0; i < rf.imgs.size(); ++i) {
                 auto t = g_rtImgs.find(rf.imgs[i]);
                 if (t == g_rtImgs.end()) continue;
-                const VkImageLayout il = i < rf.initLayouts.size() ? rf.initLayouts[i] : VK_IMAGE_LAYOUT_UNDEFINED;
+                const VkImageLayout il = i < ils.size() ? ils[i] : VK_IMAGE_LAYOUT_UNDEFINED;
                 if (!t->second.inited && il != VK_IMAGE_LAYOUT_UNDEFINED && il != VK_IMAGE_LAYOUT_PREINITIALIZED) {
                     VkImageMemoryBarrier ib{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
                     ib.srcQueueFamilyIndex = ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -2128,8 +2222,8 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyImage(VkDevice device, VkImage 
     if (g_edgeDepth > 0) {  // edge_depth=: forget the world image; the copy of a depth image is destroyed a few frames on
         std::lock_guard<std::mutex> l(g_st);
         g_edImgs.erase((uint64_t)img);
-        for (auto& kv : g_edImgs)
-            if (kv.second == (uint64_t)img) kv.second = 0;
+        for (auto it = g_edImgs.begin(); it != g_edImgs.end();)  // world images drawn with this depth: learned again
+            it = it->second == (uint64_t)img ? g_edImgs.erase(it) : std::next(it);
         auto c = g_edCopies.find((uint64_t)img);
         if (c != g_edCopies.end()) {
             if (c->second.img) g_edGrave.emplace_back(g_frames + kGraveFrames, c->second);
@@ -2148,15 +2242,30 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyImage(VkDevice device, VkImage 
         }
         g_viewFmt.erase((uint64_t)img);
     }
+    {
+        std::lock_guard<std::mutex> l(g_st);
+        g_images.erase((uint64_t)img);
+    }
     Dev(device)->DestroyImage(device, img, a);
 }
 
 
 static void OnUpload2(const VkCopyBufferToImageInfo2* ci) {
-    if (g_redraw && ci) {  // twins come from vkCmdCopyBufferToImage only: this upload ends the image's twin
-        std::lock_guard<std::mutex> l(g_st);
-        BuryTwin((uint64_t)ci->dstImage);
+    std::lock_guard<std::mutex> l(g_st);
+    if (g_redraw) BuryTwin((uint64_t)ci->dstImage);  // twins come from vkCmdCopyBufferToImage only: this upload ends the image's twin
+    if (g_panelScale) RtTransfer((uint64_t)ci->dstImage, "an upload into");
+}
+
+// the "2" transfers as their first versions: a panel image read after its twin was drawn gets the twin's pixels first
+static void OnTransfer2(VkCommandBuffer cb, VkImage src, VkImageLayout sl, VkImage dst, const char* into, const char* from) {
+    if (g_panelScale) {
+        {
+            std::lock_guard<std::mutex> l(g_st);
+            RtTransfer((uint64_t)dst, into);
+        }
+        RtReadBack(cb, src, sl, from);
     }
+    EdTouch(cb, (uint64_t)dst, "a transfer into the world images");
 }
 
 static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdCopyBufferToImage2(VkCommandBuffer cb, const VkCopyBufferToImageInfo2* ci) {
@@ -2204,19 +2313,19 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdResolveImage(VkCommandBuffer cb, Vk
     Dev(cb)->CmdResolveImage(cb, src, sl, dst, dl, n, r);
 }
 static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdCopyImage2(VkCommandBuffer cb, const VkCopyImageInfo2* ci) {
-    EdTouch(cb, (uint64_t)ci->dstImage, "a transfer into the world images");
+    OnTransfer2(cb, ci->srcImage, ci->srcImageLayout, ci->dstImage, "a copy into", "a copy from");
     Dev(cb)->CmdCopyImage2(cb, ci);
 }
 static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdCopyImage2KHR(VkCommandBuffer cb, const VkCopyImageInfo2* ci) {
-    EdTouch(cb, (uint64_t)ci->dstImage, "a transfer into the world images");
+    OnTransfer2(cb, ci->srcImage, ci->srcImageLayout, ci->dstImage, "a copy into", "a copy from");
     Dev(cb)->CmdCopyImage2KHR(cb, ci);
 }
 static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdBlitImage2(VkCommandBuffer cb, const VkBlitImageInfo2* bi) {
-    EdTouch(cb, (uint64_t)bi->dstImage, "a transfer into the world images");
+    OnTransfer2(cb, bi->srcImage, bi->srcImageLayout, bi->dstImage, "a blit into", "a blit from");
     Dev(cb)->CmdBlitImage2(cb, bi);
 }
 static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdBlitImage2KHR(VkCommandBuffer cb, const VkBlitImageInfo2* bi) {
-    EdTouch(cb, (uint64_t)bi->dstImage, "a transfer into the world images");
+    OnTransfer2(cb, bi->srcImage, bi->srcImageLayout, bi->dstImage, "a blit into", "a blit from");
     Dev(cb)->CmdBlitImage2KHR(cb, bi);
 }
 static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdResolveImage2(VkCommandBuffer cb, const VkResolveImageInfo2* ri) {
@@ -2262,6 +2371,7 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyDevice(VkDevice device, const V
         // Destroying the pools frees every shadow set.
         std::lock_guard<std::mutex> l(g_st);
         for (auto& kv : g_sets) kv.second.shadows.clear();
+        g_shadowGrave.clear();  // (their sets go with the pools)
         for (VkDescriptorPool p : dd->ownPools) dd->DestroyDescriptorPool(device, p, nullptr);
         for (VkQueryPool& p : g_gt.pool)
             if (p && dd->DestroyQueryPool) dd->DestroyQueryPool(device, p, nullptr), p = VK_NULL_HANDLE;
@@ -2324,6 +2434,13 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyDevice(VkDevice device, const V
         g_rtImgGrave.clear();
         for (auto& g : g_rtImgDone) FreeRtImg(dd, g.second);
         g_rtImgDone.clear();
+        for (auto& kv : g_rtPrev) FreeRtImg(dd, kv.second);
+        g_rtPrev.clear(), g_rtFbCi.clear();
+        // world twins of #15 pipelines and modules the game left alive; handles of the dying device forgotten
+        for (auto& kv : g_worldPipe) dd->DestroyPipeline(device, kv.second, nullptr);
+        for (auto& kv : g_worldModule) dd->DestroyShaderModule(device, kv.second, nullptr);
+        g_worldPipe.clear(), g_worldModule.clear(), g_worldSrc.clear(), g_seamModules.clear();
+        g_images.clear(), g_views.clear(), g_rpInit.clear(), g_rpFinal.clear(), g_swapchains.clear();
         if (g_rtFence) dd->DestroyFence(device, g_rtFence, nullptr);
         g_rtFence = VK_NULL_HANDLE, g_rtFenceAt = 0, g_rtQueue = VK_NULL_HANDLE;
         // sprite_cache=: the copies (their sets went with the pools) and the bake's objects
@@ -2390,15 +2507,21 @@ static PFN_vkVoidFunction DeviceIntercept(const char* n) {
     X(vkCmdClearAttachments)
     X(vkCmdClearColorImage)
     X(vkCmdCopyImageToBuffer)
+    X(vkCmdCopyImageToBuffer2)
+    X(vkCmdCopyImageToBuffer2KHR)
     X(vkCmdSetScissor)
     X(vkCmdEndRenderPass)
     X(vkDestroyFramebuffer)
+    X(vkDestroyRenderPass)
+    X(vkDestroyImageView)
     X(vkCmdPipelineBarrier)
     X(vkCmdPipelineBarrier2)
     X(vkCmdPipelineBarrier2KHR)
     X(vkCreateDescriptorSetLayout)
     X(vkAllocateDescriptorSets)
     X(vkUpdateDescriptorSets)
+    X(vkUpdateDescriptorSetWithTemplate)
+    X(vkUpdateDescriptorSetWithTemplateKHR)
     X(vkCreateSwapchainKHR)
     X(vkGetSwapchainImagesKHR)
     X(vkQueuePresentKHR)
@@ -2617,12 +2740,17 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateDevice(VkPhysicalDevice pd, 
 #define F(name) dd->name = (PFN_vk##name)gdpa(d, "vk" #name);
     RL_DEVICE_FUNCS(F)
 #undef F
+    size_t others;
     {
         std::lock_guard<std::mutex> l(g_dispMtx);
+        others = g_devices.size();
         g_devices[Key(d)] = dd;
         DualSrcUpdate();
     }
     if (!g_active) return r;  // pass-through: Layer_vkGetDeviceProcAddr forwards every name but vkDestroyDevice
+    // shortcut: the layer's state is global, for one device (one per session in every log); a second live device would
+    // share it, so it is only logged; make the state per device if this line ever shows
+    if (others) Log("vkCreateDevice: %u other device(s) alive: the layer's state is shared (not supported)", (unsigned)others);
     InstanceData* id = inst ? Inst(inst) : nullptr;
     if (id && id->GetPhysicalDeviceMemoryProperties) id->GetPhysicalDeviceMemoryProperties(pd, &dd->memProps);
     if (id && id->GetPhysicalDeviceProperties) {

@@ -156,7 +156,7 @@ static uint32_t PanelQ() {
     uint32_t k = 0;
     for (auto& kv : g_swapchains) {
         const uint32_t h = kv.second.imageExtent.height;
-        k = h % 720 == 0 ? h / 720 : 0;
+        if (h % 720 == 0) k = std::max(k, h / 720);  // (the largest, as MakeTwin's guess)
     }
     return k >= 2 && k <= kRedrawMaxScale ? k * kQ : 0;
 }
@@ -374,6 +374,8 @@ static void MirrorRtBarriers(uint32_t n, const B* ib, std::vector<B>& out) {
         m.subresourceRange.levelCount = 1;
         m.subresourceRange.layerCount = 1;
         if (!t->second.inited) m.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        // shortcut: set at record time, so a recording dropped before its submit leaves the twin's real layout behind;
+        // track it per submit if the game ever re-records a panel pass unsubmitted
         t->second.inited = true;
         if (out.empty()) out.assign(ib, ib + n);
         out.push_back(m);

@@ -506,6 +506,7 @@ static VkDescriptorSet EdSetFor(const CbState& s) {
         for (auto& kv : g_fbs)
             for (uint64_t im : kv.second.imgs)
                 if (im == s.texHandle && !depth) depth = FbDepth(kv.first);
+        if (!depth) return VK_NULL_HANDLE;  // no live framebuffer draws it with a depth (yet): looked up again next draw
         it = g_edImgs.emplace(s.texHandle, depth).first;
         auto c = g_images.find(s.texHandle), d = g_images.find(depth);
         char b[200];

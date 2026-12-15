@@ -33,6 +33,28 @@ static void BuryTwin(uint64_t img) {
     StaleTwinShadows();
 }
 
+// twins whose upload never ran (lost(t): its command buffer recorded again or dropped before a submit) go, and their
+// scale may be wanted again. Under g_st.
+template <class Lost>
+static void BuryLostTwins(Lost lost) {
+    bool any = false;
+    for (auto it = g_twins.begin(); it != g_twins.end();) {
+        auto& v = it->second;
+        for (size_t i = 0; i < v.size();)
+            if (!v[i].submitted && lost(v[i])) {
+                auto a = g_atlasSrc.find(it->first);
+                if (a != g_atlasSrc.end()) a->second.tried.erase(v[i].q);
+                g_twinGrave.emplace_back(g_frames + kGraveFrames, v[i]);
+                v[i] = v.back();
+                v.pop_back();
+                any = true;
+            } else
+                ++i;
+        it = v.empty() ? g_twins.erase(it) : std::next(it);
+    }
+    if (any) StaleTwinShadows();
+}
+
 // image `img`'s twin at scale k, if a draw recorded now into `cb` may read it
 static const AtlasTwin* UsableTwin(uint64_t img, uint32_t k, VkCommandBuffer cb) {
     auto it = g_twins.find(img);
@@ -44,6 +66,13 @@ static const AtlasTwin* UsableTwin(uint64_t img, uint32_t k, VkCommandBuffer cb)
 
 // text_redraw=: the copy of the set in which atlas views read their twins at scale k (the game's sampler kept)
 static VkDescriptorSet GetTwinShadow(DeviceData* dd, uint64_t setHandle, SetInfo& si, uint32_t k, VkCommandBuffer cb) {
+    for (auto& kv : si.b) {  // a twin whose upload this command buffer cannot rely on yet: no copy (the copy may hold it)
+        auto vit = g_views.find(kv.second.view);
+        auto tw = vit == g_views.end() ? g_twins.end() : g_twins.find(vit->second);
+        if (tw == g_twins.end()) continue;
+        for (auto& t : tw->second)
+            if (t.q == k && !t.submitted && t.uploadCb != cb) return VK_NULL_HANDLE;
+    }
     auto existing = si.shadows.find(kTwinShadowKey | k);
     if (existing != si.shadows.end() && existing->second.ds && !existing->second.stale) return existing->second.ds;
     auto lit = g_layoutInfo.find(si.layout);

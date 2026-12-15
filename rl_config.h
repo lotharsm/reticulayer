@@ -98,6 +98,7 @@ static typename M::mapped_type Take(M& m, uint64_t key) {
     return v;
 }
 static std::vector<std::pair<uint64_t, AtlasTwin>> g_twinGrave;  // (frame from which it may be destroyed, resources)
+static std::vector<std::pair<uint64_t, Shadow>> g_shadowGrave;  // shadow sets replaced at a refill (FillShadow)
 static uint64_t g_twinDraws = 0, g_twinsMade = 0, g_bigFontDraws = 0;  // big fonts: text draws outside the size rule
 static uint64_t g_noFontN = 0, g_noFontMs = 0;  // candidates no font matched, and the time spent on them
 static std::map<uint32_t, uint64_t> g_twinDrawsAt;       // draws through a twin, per scale
@@ -459,7 +460,7 @@ static const float kUpscaleMin = 1.25f;
 static float g_upscaleSharp = 0;  // upscale_sharp=: the single-pass sharpen after EASU (Rule::fsrSharp) in the upscale twins
 static bool g_upscaleBranch = false;  // upscale_branch= (built in 1): skip the filter on draws that are not magnified (same image)
 static float g_upscaleSoft = 0;     // upscale_soft=: how far the upscale twins move towards bilinear (softer edges)
-static uint64_t g_smoothDraws = 0, g_shadowAllocs = 0, g_shadowFills = 0, g_shadowFails = 0;
+static uint64_t g_smoothDraws = 0, g_shadowAllocs = 0, g_shadowRefills = 0, g_shadowFails = 0;
 
 // Built-in defaults: the setup confirmed in game. Each feature runs with the value here; reticulayer.ini only switches
 // it on or off (see Ini below), and defaults=0 makes missing keys off (the tests use that).

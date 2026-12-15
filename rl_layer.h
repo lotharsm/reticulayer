@@ -94,6 +94,8 @@ struct InstanceData {
     F(CmdClearAttachments) \
     F(CmdClearColorImage) \
     F(CmdCopyImageToBuffer) \
+    F(CmdCopyImageToBuffer2) \
+    F(CmdCopyImageToBuffer2KHR) \
     F(CmdSetScissor) \
     F(CmdEndRenderPass) \
     F(DestroyFramebuffer) \
@@ -102,6 +104,8 @@ struct InstanceData {
     F(CreateDescriptorSetLayout) \
     F(AllocateDescriptorSets) \
     F(UpdateDescriptorSets) \
+    F(UpdateDescriptorSetWithTemplate) \
+    F(UpdateDescriptorSetWithTemplateKHR) \
     F(CreateSwapchainKHR) \
     F(GetSwapchainImagesKHR) \
     F(QueuePresentKHR) \

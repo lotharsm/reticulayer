@@ -34,7 +34,6 @@
 #include <memory>
 #include <new>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 #define LAYER_NAME L"VK_LAYER_reticulayer"
@@ -829,230 +828,12 @@ static std::wstring SimsVersion(const wchar_t* exe) {
 
 static std::wstring GetEnv(const wchar_t* name);
 
-// ---- read_ahead (read_ahead=0 or defaults=0 turns it off) ----
-// The game reads its object files (Objects.far, Trees.iff, ...) unbuffered, about 128 bytes a ReadFile: tens of
-// thousands of calls per zoom level change. Sims.exe's ReadFile and SetFilePointer(Ex) on a read-only, synchronous
-// .far / .iff handle inside the game's folder (not in its UserData folders, which the game writes) are served from a
-// 32 KB window of the file (the same bytes); its CloseHandle drops the window. Every other handle, and any overlapped
-// read, goes straight through.
-// shortcut: the handle's own file pointer may stand at the window's end; only Sims.exe's imports know where the game
-// is. Fine while nothing else reads these handles (the game's own file stream), revisit if another module does.
-struct RaFile {
-    LONGLONG pos = 0;    // where the game is in the file
-    LONGLONG osPos = 0;  // where the handle's own file pointer is
-    LONGLONG bufAt = 0;  // file offset of buf[0]
-    DWORD bufLen = 0;
-    BYTE buf[32768];
-};
-static CRITICAL_SECTION g_raCs;
-static std::unordered_map<HANDLE, RaFile*> g_ra;  // handles seen: their window, or null (not one to window)
-static decltype(&ReadFile) g_raRead = nullptr;
-static decltype(&SetFilePointer) g_raSeek = nullptr;
-static decltype(&SetFilePointerEx) g_raSeekEx = nullptr;
-static decltype(&CloseHandle) g_raClose = nullptr;
-static LONG g_raReads = 0, g_raFills = 0, g_raFiles = 0;
-static wchar_t g_raDir[MAX_PATH] = L"";  // the folder whose files get a window, as GetFinalPathNameByHandleW gives it, with '\'
-
-static bool RaSetDir(const wchar_t* dir) {
-    HANDLE d = CreateFileW(dir, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-                           FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    if (d == INVALID_HANDLE_VALUE) return false;
-    const DWORD n = GetFinalPathNameByHandleW(d, g_raDir, MAX_PATH - 1, 0);
-    CloseHandle(d);
-    if (!n || n >= MAX_PATH - 1) return g_raDir[0] = 0, false;
-    if (g_raDir[n - 1] != L'\\') g_raDir[n] = L'\\', g_raDir[n + 1] = 0;
-    return true;
-}
-
-static bool RaReadOnlySync(HANDLE h) {
-    typedef LONG(NTAPI * QueryObjectFn)(HANDLE, int, void*, ULONG, ULONG*);
-    typedef LONG(NTAPI * QueryFileFn)(HANDLE, void*, void*, ULONG, int);
-    static const auto qo = reinterpret_cast<QueryObjectFn>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryObject"));
-    static const auto qf = reinterpret_cast<QueryFileFn>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationFile"));
-    ULONG basic[14] = {}, mode = 0;  // OBJECT_BASIC_INFORMATION: [1] the granted access
-    ULONG_PTR io[2] = {};            // IO_STATUS_BLOCK
-    if (!qo || !qf || qo(h, 0, basic, sizeof basic, nullptr) != 0 || qf(h, io, &mode, sizeof mode, 16) != 0) return false;
-    const bool write = (basic[1] & (FILE_WRITE_DATA | FILE_APPEND_DATA | GENERIC_WRITE | GENERIC_ALL)) != 0;
-    // FILE_SYNCHRONOUS_IO_ALERT / _NONALERT: the handle keeps a file pointer; FILE_NO_INTERMEDIATE_BUFFERING: aligned reads only
-    return !write && (mode & 0x30) && !(mode & 0x8);
-}
-
-// UserData, UserData2, ...: the game writes the neighbourhoods there, so no window that could go stale
-static bool RaUserData(const wchar_t* rel) {
-    if (_wcsnicmp(rel, L"UserData", 8)) return false;
-    const wchar_t* r = rel + 8;
-    while (*r >= L'0' && *r <= L'9') ++r;
-    return *r == L'\\';
-}
-
-// the handle's window (under g_raCs), made at its first read or seek; null for a handle not to window
-static RaFile* RaOf(HANDLE h) {
-    const auto it = g_ra.find(h);
-    if (it != g_ra.end()) return it->second;
-    RaFile* f = nullptr;
-    wchar_t p[MAX_PATH];
-    const DWORD n = GetFinalPathNameByHandleW(h, p, MAX_PATH, 0);
-    const wchar_t* ext = n > 4 && n < MAX_PATH ? p + n - 4 : L"";
-    const size_t dn = wcslen(g_raDir);
-    LARGE_INTEGER cur = {};
-    if ((!_wcsicmp(ext, L".far") || !_wcsicmp(ext, L".iff")) && dn && !_wcsnicmp(p, g_raDir, dn) &&
-        !RaUserData(p + dn) && GetFileType(h) == FILE_TYPE_DISK && RaReadOnlySync(h) &&
-        g_raSeekEx(h, LARGE_INTEGER{}, &cur, FILE_CURRENT)) {
-        f = new RaFile;
-        f->pos = f->osPos = cur.QuadPart;
-        ++g_raFiles;
-    }
-    g_ra[h] = f;
-    return f;
-}
-
-// the handle's own file pointer moved to where the game is
-static bool RaSync(RaFile* f, HANDLE h) {
-    if (f->osPos == f->pos) return true;
-    LARGE_INTEGER to;
-    to.QuadPart = f->pos;
-    if (!g_raSeekEx(h, to, nullptr, FILE_BEGIN)) return false;
-    f->osPos = f->pos;
-    return true;
-}
-
-// the handle left to the system from here on (an overlapped read, a failed call), its pointer where the game is
-static void RaDrop(HANDLE h, RaFile* f) {
-    RaSync(f, h);
-    delete f;
-    g_ra[h] = nullptr;
-}
-
-static BOOL WINAPI RaReadFile(HANDLE h, LPVOID out, DWORD n, LPDWORD got, LPOVERLAPPED ov) {
-    EnterCriticalSection(&g_raCs);
-    RaFile* f = RaOf(h);
-    if (f && (ov || !got)) RaDrop(h, f), f = nullptr;
-    if (!f) {
-        LeaveCriticalSection(&g_raCs);
-        return g_raRead(h, out, n, got, ov);
-    }
-    ++g_raReads;
-    BYTE* o = static_cast<BYTE*>(out);
-    DWORD done = 0;
-    while (done < n) {
-        if (f->pos >= f->bufAt && f->pos < f->bufAt + f->bufLen) {  // in the window
-            const DWORD k = (DWORD)min((LONGLONG)(n - done), f->bufAt + f->bufLen - f->pos);
-            memcpy(o + done, f->buf + (f->pos - f->bufAt), k);
-            done += k, f->pos += k;
-            continue;
-        }
-        const bool direct = n - done >= sizeof f->buf;  // a large read goes straight into the game's memory
-        DWORD r = 0;
-        if (!RaSync(f, h) || !g_raRead(h, direct ? o + done : f->buf, direct ? n - done : sizeof f->buf, &r, nullptr)) {
-            RaDrop(h, f);  // the rest as the system does it, with its error
-            LeaveCriticalSection(&g_raCs);
-            DWORD more = 0;
-            const BOOL ok = g_raRead(h, o + done, n - done, &more, nullptr);
-            *got = done + more;
-            return ok;
-        }
-        f->osPos = f->pos + r;
-        if (direct) {
-            done += r, f->pos += r;
-            break;  // all of it, or the end of the file
-        }
-        ++g_raFills;
-        f->bufAt = f->pos, f->bufLen = r;
-        if (!r) break;  // the end of the file
-    }
-    *got = done;
-    LeaveCriticalSection(&g_raCs);
-    return TRUE;
-}
-
-static DWORD WINAPI RaSetFilePointer(HANDLE h, LONG lo, PLONG hi, DWORD method) {
-    EnterCriticalSection(&g_raCs);
-    RaFile* f = RaOf(h);
-    if (f && (method == FILE_BEGIN || method == FILE_CURRENT)) {
-        const LONGLONG to = (method == FILE_CURRENT ? f->pos : 0) + (hi ? ((LONGLONG)*hi << 32) | (DWORD)lo : (LONGLONG)lo);
-        if (to >= 0 && (hi || to <= 0x7FFFFFFF)) {  // else the system's error
-            f->pos = to;
-            if (hi) *hi = (LONG)(to >> 32);
-            LeaveCriticalSection(&g_raCs);
-            SetLastError(NO_ERROR);
-            return (DWORD)to;
-        }
-    }
-    if (f && !RaSync(f, h)) RaDrop(h, f), f = nullptr;
-    const DWORD r = g_raSeek(h, lo, hi, method);
-    const DWORD e = GetLastError();
-    if (f && (r != INVALID_SET_FILE_POINTER || e == NO_ERROR)) f->pos = f->osPos = ((LONGLONG)(hi ? (DWORD)*hi : 0) << 32) | r;
-    LeaveCriticalSection(&g_raCs);
-    SetLastError(e);
-    return r;
-}
-
-static BOOL WINAPI RaSetFilePointerEx(HANDLE h, LARGE_INTEGER d, PLARGE_INTEGER out, DWORD method) {
-    EnterCriticalSection(&g_raCs);
-    RaFile* f = RaOf(h);
-    if (f && (method == FILE_BEGIN || method == FILE_CURRENT)) {
-        const LONGLONG to = (method == FILE_CURRENT ? f->pos : 0) + d.QuadPart;
-        if (to >= 0) {
-            f->pos = to;
-            if (out) out->QuadPart = to;
-            LeaveCriticalSection(&g_raCs);
-            return TRUE;
-        }
-    }
-    if (f && !RaSync(f, h)) RaDrop(h, f), f = nullptr;
-    LARGE_INTEGER r = {};
-    const BOOL ok = g_raSeekEx(h, d, &r, method);
-    const DWORD e = GetLastError();
-    if (f && ok) f->pos = f->osPos = r.QuadPart;
-    if (ok && out) *out = r;
-    LeaveCriticalSection(&g_raCs);
-    SetLastError(e);
-    return ok;
-}
-
-static BOOL WINAPI RaCloseHandle(HANDLE h) {
-    EnterCriticalSection(&g_raCs);  // held over the close: the value may come back for the next file at once
-    const auto it = g_ra.find(h);
-    if (it != g_ra.end()) delete it->second, g_ra.erase(it);
-    const BOOL r = g_raClose(h);
-    const DWORD e = GetLastError();
-    LeaveCriticalSection(&g_raCs);
-    SetLastError(e);
-    return r;
-}
-
-// all the import slots, or none: reads and seeks must both know the window
-static bool RaHook(const std::wstring& gameDir) {
-    DWORD* slot[4] = {ImportSlot("kernel32.dll", "ReadFile"), ImportSlot("kernel32.dll", "SetFilePointer"),
-                      ImportSlot("kernel32.dll", "CloseHandle"), ImportSlot("kernel32.dll", "SetFilePointerEx")};
-    void* const hook[4] = {(void*)&RaReadFile, (void*)&RaSetFilePointer, (void*)&RaCloseHandle, (void*)&RaSetFilePointerEx};
-    if (!slot[0] || !slot[1] || !slot[2] || !RaSetDir(gameDir.c_str())) return false;
-    const int n = slot[3] ? 4 : 3;
-    DWORD old[4] = {};
-    int open = 0;
-    while (open < n && VirtualProtect(slot[open], 4, PAGE_READWRITE, &old[open])) ++open;
-    if (open == n) {
-        InitializeCriticalSection(&g_raCs);
-        g_raRead = reinterpret_cast<decltype(g_raRead)>((UINT_PTR)*slot[0]);
-        g_raSeek = reinterpret_cast<decltype(g_raSeek)>((UINT_PTR)*slot[1]);
-        g_raClose = reinterpret_cast<decltype(g_raClose)>((UINT_PTR)*slot[2]);
-        g_raSeekEx = slot[3] ? reinterpret_cast<decltype(g_raSeekEx)>((UINT_PTR)*slot[3]) : &SetFilePointerEx;
-        for (int i = n; i-- > 0;) *slot[i] = (DWORD)(UINT_PTR)hook[i];  // the reads last
-    }
-    for (int i = open; i-- > 0;) VirtualProtect(slot[i], 4, old[i], &old[i]);
-    return open == n;
-}
-
-// res_1080_15x and fast_sprites patch the game's code at the same late hook; read_ahead hooks imports at once
+// res_1080_15x and fast_sprites patch the game's code at the same late hook
 template <class Say>
 static void Res1080(const std::wstring& ini, Say say) {
     const int def = GetPrivateProfileIntW(L"filter", L"defaults", 1, ini.c_str()) != 0 ? 1 : 0;  // like the layer
     g_r1080Want = GetPrivateProfileIntW(L"filter", L"res_1080_15x", def, ini.c_str()) != 0;
     if (!g_r1080Want) say(L"res_1080_15x: off (res_1080_15x=0, or defaults=0 without the key)");
-    if (GetPrivateProfileIntW(L"filter", L"read_ahead", def, ini.c_str()))
-        say(RaHook(ini.substr(0, ini.find_last_of(L"\\/"))) ? L"read_ahead: on: Sims.exe's reads of read-only .far / .iff files in the game folder through a 32 KB window"
-                     : L"read_ahead: NOT applied: no ReadFile / SetFilePointer / CloseHandle entry in Sims.exe's import table, or the game folder not found");
-    else say(L"read_ahead: off (read_ahead=0, or defaults=0 without the key)");
     g_fastPix = GetPrivateProfileIntW(L"filter", L"fast_sprites", def, ini.c_str()) ? (GetPrivateProfileIntW(L"filter", L"fast_sprites_check", 0, ini.c_str()) ? 2 : 1) : 0;
     if (g_fastPix) say(L"fast_sprites: on (applied at the game's first display call)");
     else say(L"fast_sprites: off (fast_sprites=0, or defaults=0 without the key)");
@@ -1164,11 +945,10 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) Activate(h);
     if (reason == DLL_PROCESS_DETACH && g_r1080Waiting)  // the hooked calls never came
         ProxyLogLater(L"%ls: NOT applied: the game never called EnumDisplayDevicesA / EnumDisplaySettingsA", LateNames().c_str());
-    if (reason == DLL_PROCESS_DETACH && (g_r1080On || g_raRead || g_pixOrig) && g_proxyLog[0]) {  // counters, at the end
+    if (reason == DLL_PROCESS_DETACH && (g_r1080On || g_pixOrig) && g_proxyLog[0]) {  // counters, at the end
         FILE* f = nullptr;
         if (_wfopen_s(&f, g_proxyLog, L"a") == 0 && f) {
             if (g_r1080On) fwprintf(f, L"res_1080_15x: 1920x1080 given as 1280x720 %ld times this session\n", g_r1080Hits);
-            if (g_raRead) fwprintf(f, L"read_ahead: %ld files windowed, %ld reads served, %ld window fills\n", g_raFiles, g_raReads, g_raFills);
             if (g_pixOrig) {
                 LARGE_INTEGER fq;
                 QueryPerformanceFrequency(&fq);

@@ -53,15 +53,17 @@ static void DropShadows(DeviceData* dd, SetInfo& si) {
 static VkDescriptorSet FillShadow(DeviceData* dd, uint64_t setHandle, SetInfo& si, uint32_t key, const LayoutInfo& li,
                                   std::vector<VkWriteDescriptorSet>& writes, std::vector<VkDescriptorImageInfo>& infos) {
     Shadow& sh = si.shadows[key];
-    if (!sh.ds) {
-        if (!AllocShadow(dd, si.layout, sh)) {
-            si.shadows.erase(key);
-            ++g_shadowFails;
-            return VK_NULL_HANDLE;
-        }
-        sh.stale = true;
-        ++g_shadowAllocs;
+    if (sh.ds) {  // stale: a recorded or running draw may still read it, so a fresh set; the old one goes 120 frames later
+        g_shadowGrave.emplace_back(g_frames + kGraveFrames, sh);
+        sh.ds = VK_NULL_HANDLE;
+        ++g_shadowRefills;
     }
+    if (!AllocShadow(dd, si.layout, sh)) {
+        si.shadows.erase(key);
+        ++g_shadowFails;
+        return VK_NULL_HANDLE;
+    }
+    ++g_shadowAllocs;
     // Two calls: within one vkUpdateDescriptorSets the writes are applied before the copies.
     VkDescriptorSet orig = (VkDescriptorSet)setHandle;
     std::vector<VkCopyDescriptorSet> copies;
@@ -82,6 +84,5 @@ static VkDescriptorSet FillShadow(DeviceData* dd, uint64_t setHandle, SetInfo& s
     }
     dd->UpdateDescriptorSets(dd->device, (uint32_t)writes.size(), writes.data(), 0, nullptr);
     sh.stale = false;
-    ++g_shadowFills;
     return sh.ds;
 }

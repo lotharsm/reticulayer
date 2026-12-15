@@ -2257,6 +2257,11 @@ int main(int argc, char** argv) {
                 memcpy(mat, identity, sizeof mat);
                 mat[0] = sc * QW / W;
                 cur.push = mat;
+                if (sc == 2) {  // the 2x twin's upload recorded, then the recording begun again unsubmitted: made again
+                    CHECK(render(img));
+                    CHECK(vkBeginCommandBuffer(cb, &cbbi));
+                    CHECK(vkEndCommandBuffer(cb));
+                }
                 for (int rep = 0; rep < 2; ++rep) CHECK(render(img));
                 cur.push = identity;
                 const float x0 = W / 2.0f - QW * sc / 2;
