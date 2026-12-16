@@ -149,7 +149,7 @@ Reticulayer writes its logs into the `reticulayer\` folder next to `Sims.exe`:
     changed (most likely an update), and the filters for those shaders are off. Please report it.
   - Lines such as `vkCreateShaderModule: UNKNOWN module u00 ... dumped` are normal: those are shaders Reticulayer
     doesn't change.
-- `version_proxy.log`: how Reticulayer was switched on. Rewritten at each start. If there is no `reticulayer.log`
+- `reticulayer_proxy.log`: how Reticulayer was switched on. Rewritten at each start. If there is no `reticulayer.log`
   section for your start, look here first.
 - `vulkan_loader.log` (Linux only): the Vulkan loader's messages.
 
@@ -159,11 +159,12 @@ If nothing changes in game:
   are switched off.
 - No `reticulayer\` folder at all: the proxy was not loaded. On Linux, check the launch options (see
   [Installation](#installation)).
-- On Linux, `version_proxy.log` says when Wine loaded its own Vulkan loader instead of Reticulayer's: add
+- On Linux, `reticulayer_proxy.log` says when Wine loaded its own Vulkan loader instead of Reticulayer's: add
   `vulkan-1=n,b` to the launch options.
 
-To report a bug, open an issue on GitHub with the Reticulayer version, what you saw, and `version_proxy.log` plus the
-last section of `reticulayer.log`. The logs contain the path of your game folder, which may include your user name.
+To report a bug, open an issue on GitHub with the Reticulayer version, what you saw, and `reticulayer_proxy.log`
+plus the last section of `reticulayer.log`. The logs contain the path of your game folder, which may include your
+user name.
 
 ## Uninstalling
 Delete `msvfw32.dll` (or `version.dll`), `reticulayer.dll`, `reticulayer.ini`, `reticulayer-wine.dll`,

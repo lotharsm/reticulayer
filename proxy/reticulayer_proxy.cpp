@@ -14,7 +14,7 @@
 // under both names, only the first copy loaded does anything; the other only forwards.
 //
 // It only does this inside <folder of this DLL>\Sims.exe, and not when DISABLE_RETICULAYER=1. It writes
-// what it did to <game>\reticulayer\version_proxy.log (overwritten each start).
+// what it did to <game>\reticulayer\reticulayer_proxy.log (overwritten each start).
 //
 // Under Wine / Proton (ntdll exports wine_get_version; nothing of this runs on Windows) two things stand in the way:
 // Wine's own vulkan-1.dll loads no Windows layers, and the game runs elevated (integrity 0x3000), so the official
@@ -442,7 +442,7 @@ extern "C" __declspec(naked) void R1080Stub() {
 static bool g_r1080On = false;
 static wchar_t g_proxyLog[MAX_PATH * 2] = L"";
 
-// one more line in version_proxy.log after the start (the file is closed then)
+// one more line in reticulayer_proxy.log after the start (the file is closed then)
 static void ProxyLogLater(const wchar_t* fmt, ...) {
     FILE* f = nullptr;
     if (!g_proxyLog[0] || _wfopen_s(&f, g_proxyLog, L"a") != 0 || !f) return;
@@ -566,7 +566,7 @@ static void R1080LetModLoaderCheck() {
 // also go through the game's conversion, into a copy, and every pixel is compared: if one differs (the search pins the
 // conversion's code, not the data it reads), that sprite gets the game's bytes and every later one goes to the game's
 // conversion. That checks only the pixel values those sprites hold. fast_sprites_check=1 (debug): every sprite is
-// checked, and every differing one gets the game's bytes (version_proxy.log at exit).
+// checked, and every differing one gets the game's bytes (reticulayer_proxy.log at exit).
 static const LONG kPixCheck = 64;
 static int g_fastPix = 0;  // 1 on, 2 on and every sprite checked
 static DWORD g_pixOrig = 0, g_pixThunk = 0, g_pixKey = 0;
@@ -906,7 +906,7 @@ static void Activate(HMODULE self) {
     std::wstring outDir = dir + L"\\reticulayer";
     CreateDirectoryW(outDir.c_str(), nullptr);
     FILE* log = nullptr;
-    _wfopen_s(&log, (outDir + L"\\version_proxy.log").c_str(), L"w");
+    _wfopen_s(&log, (outDir + L"\\reticulayer_proxy.log").c_str(), L"w");
     auto say = [&](const wchar_t* fmt, auto... args) {
         if (!log) return;
         fwprintf(log, fmt, args...);
@@ -942,7 +942,7 @@ static void Activate(HMODULE self) {
     }
     if (GetEnv(L"DISABLE_RETICULAYER") != L"1") {
         Res1080(layerDir + L"\\reticulayer.ini", say);
-        wcscpy_s(g_proxyLog, (outDir + L"\\version_proxy.log").c_str());
+        wcscpy_s(g_proxyLog, (outDir + L"\\reticulayer_proxy.log").c_str());
     }
     if (log) fclose(log);
 }

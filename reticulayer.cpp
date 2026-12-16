@@ -1,6 +1,6 @@
 // Reticulayer - a Vulkan layer for The Sims Legacy Collection.
 //
-// The layer is switched on by the msvfw32.dll proxy next to Sims.exe (proxy\version_proxy.cpp), which sets
+// The layer is switched on by the msvfw32.dll proxy next to Sims.exe (proxy\reticulayer_proxy.cpp), which sets
 // VK_ADD_LAYER_PATH=<game> and VK_INSTANCE_LAYERS=VK_LAYER_reticulayer for the game process (and writes the
 // layer manifest there). The DLL sits next to Sims.exe and stays a pure pass-through in any other process.
 //

@@ -10,12 +10,12 @@ The game is a 32-bit Vulkan program. Reticulayer is a Vulkan layer (`reticulayer
 `VK_LAYER_reticulayer`) that the Vulkan loader places between the game and the driver.
 
 `Sims.exe` imports `msvfw32.dll` (video codec functions), which is not a KnownDLL, so Windows looks for it in the game
-folder first. The proxy (`proxy\version_proxy.cpp`) is that `msvfw32.dll`. It forwards every function to the system's
-copy, and when it is loaded:
+folder first. The proxy (`proxy\reticulayer_proxy.cpp`) is that `msvfw32.dll`. It forwards every function to the
+system's copy, and when it is loaded:
 
 1. In any process other than the `Sims.exe` in its own folder, it does nothing more. If another copy of the proxy has
    already done the steps below in this process, neither does this one (see the fallback name below).
-2. It creates `reticulayer\` next to `Sims.exe` and writes what it does to `reticulayer\version_proxy.log`.
+2. It creates `reticulayer\` next to `Sims.exe` and writes what it does to `reticulayer\reticulayer_proxy.log`.
 3. With `DISABLE_RETICULAYER=1` set, it stops here.
 4. If `reticulayer.dll` is there, it writes the layer manifest `VkLayer_reticulayer.json` next to `Sims.exe` (only
    when its content differs; the manifest points at `.\reticulayer.dll` and names `DISABLE_RETICULAYER=1` as its
@@ -225,9 +225,9 @@ The Steam release's `Sims.exe` is wrapped by Steam's DRM (a `.bind` section) and
 before the game starts, so the proxy hooks `EnumDisplayDevicesA` and `EnumDisplaySettingsA` in its import table and
 patches at the first call of either. A `Sims.exe` without the wrapper is patched the same way. There it redirects the
 two places that read a mode's size to a call of its own stub (see [Finding the game's code](#finding-the-games-code)).
-`version_proxy.log` says whether the patch was applied and where the two places were found, and at exit how often the
-game read the swapped size. Its second line identifies the `Sims.exe` (link time stamp, image size, file size, DRM
-wrapper), for reports after a game update.
+`reticulayer_proxy.log` says whether the patch was applied and where the two places were found, and at exit how
+often the game read the swapped size. Its second line identifies the `Sims.exe` (link time stamp, image size, file
+size, DRM wrapper), for reports after a game update.
 
 ### Finding the game's code
 
@@ -295,8 +295,8 @@ conversion's code, not the data it reads (palette and pixels as the game stores 
 colour-key test and the first 64 without it also go through the game's own conversion, into a copy, and every pixel is
 compared (once; 11 ms for 64 sprites in game). If one differs, that sprite gets the game's bytes, every later sprite
 goes to the game's conversion, and the log says so. That checks only the pixel values those sprites hold. At exit
-`version_proxy.log` gets the sprite and pixel counts, the time, and what the check found. The test harness checks this
-with a stand-in for the game's conversion that differs in one pixel (`ratest.exe`).
+`reticulayer_proxy.log` gets the sprite and pixel counts, the time, and what the check found. The test harness checks
+this with a stand-in for the game's conversion that differs in one pixel (`ratest.exe`).
 
 `fast_sprites_check=1` (debug) checks every sprite instead, and times both conversions; every differing sprite gets the
 game's bytes. Measured 2026-12-13 at 4K on the Mayer lot (zooming across all levels):
@@ -371,7 +371,7 @@ The layer writes into `reticulayer\` next to `Sims.exe`:
 |---|---|
 | `reticulayer.log` | events: instance, device, the settings read, shaders recognised and patched, twins made, the toggles, problems. Appended; each session starts with a `==== reticulayer <version> session` line (the version is `git describe` at build time, from `build.bat`), and at the first present a status line says whether all 33 known game shaders were created (or which were not: `WARNING`). |
 | `reticulayer_summary.txt` | a table of the draws by shader, sampler and texture size, with counts per feature. Rewritten every 600 frames and at exit. |
-| `version_proxy.log` | what the proxy did. Rewritten at each start. |
+| `reticulayer_proxy.log` | what the proxy did. Rewritten at each start. |
 | `vulkan_loader.log` | Wine / Proton only: the Vulkan loader's messages. Rewritten at each start, at most 1 MiB. |
 | `vulkan-1.dll` | Wine / Proton only: the official Vulkan loader, unpacked from `reticulayer-wine.dll`. Rewritten only when it differs. |
 
@@ -408,7 +408,7 @@ for 32-bit Windows, unchanged (so its signature still holds), and its licence as
 `build.bat` compiles everything with MSVC for x86 into `out\`:
 
 - `reticulayer.dll` from `reticulayer.cpp`, with `reticulayer.def` (exports) and `reticulayer.rc` (the font);
-- `msvfw32.dll` from `proxy\version_proxy.cpp` and `proxy\version.def` (also works renamed to `version.dll`);
+- `msvfw32.dll` from `proxy\reticulayer_proxy.cpp` and `proxy\version.def` (also works renamed to `version.dll`);
 - `ovtest.exe` from `ovtest.cpp`;
 - `trtest.exe` from `trtest.cpp`;
 - `ratest.exe` from `proxy\ratest.cpp`;

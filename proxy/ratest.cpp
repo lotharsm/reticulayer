@@ -1,7 +1,7 @@
-// ratest.cpp: the proxy's code patches (version_proxy.cpp): fast_sprites' check against the game's conversion, with
+// ratest.cpp: the proxy's code patches (reticulayer_proxy.cpp): fast_sprites' check against the game's conversion, with
 // a stand-in for it; the search for the patched code, on made-up code; the res_1080_15x stub. Built by build.bat, run by
 // test.bat.
-#include "version_proxy.cpp"
+#include "reticulayer_proxy.cpp"
 
 // the game's conversion, stood in for: FastPix's result, with pixel g_refFlip changed
 static int g_refCalls = 0, g_refFlip = -1;
