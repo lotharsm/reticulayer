@@ -2,6 +2,10 @@
 // Part of reticulayer.cpp's one translation unit, included there only.
 #pragma once
 
+#ifndef RL_VERSION
+#define RL_VERSION "unknown"  // build.bat passes git describe
+#endif
+
 // ---------------------------------------------------------------------------------------------
 // Logging
 // ---------------------------------------------------------------------------------------------
@@ -47,7 +51,7 @@ static void Log(const char* fmt, ...) {
         if (!g_log) return;
         SYSTEMTIME st;
         GetLocalTime(&st);
-        fprintf(g_log, "\n==== reticulayer session %04u-%02u-%02u %02u:%02u:%02u pid %lu\n", st.wYear, st.wMonth, st.wDay,
+        fprintf(g_log, "\n==== reticulayer " RL_VERSION " session %04u-%02u-%02u %02u:%02u:%02u pid %lu\n", st.wYear, st.wMonth, st.wDay,
                 st.wHour, st.wMinute, st.wSecond, GetCurrentProcessId());
     }
     fprintf(g_log, "[%9.3f] ", (GetTickCount() - g_t0) / 1000.0);
@@ -189,6 +193,8 @@ typedef std::tuple<uint32_t, uint32_t, uint32_t, uint32_t, int /*filter*/, bool 
 typedef std::tuple<uint32_t, uint32_t, uint32_t, uint32_t, bool /*dst swap*/> CopyKey;
 
 static std::unordered_map<uint64_t, SamplerInfo> g_samplers;
+static constexpr int kShaders = (int)(sizeof kKnownShaders / sizeof kKnownShaders[0]);
+static bool g_shaderSeen[kShaders] = {};  // known shaders created this session (the status line at the first present)
 static std::unordered_map<uint64_t, int> g_modules;  // shader module -> index into kKnownShaders, or 100+n for unknown modules
 static std::unordered_map<uint64_t, PipeInfo> g_pipes;
 static std::unordered_map<uint64_t, ImageInfo> g_images;

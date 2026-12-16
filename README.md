@@ -104,8 +104,7 @@ frame more delay.
 
 ### Shorter pauses when zooming
 A zoom level change makes the game load and convert every sprite of the new level, and it pauses for a moment.
-Reticulayer reads the game's files in larger blocks and converts the sprites with faster code (to the same pixels),
-which cuts those pauses by about two thirds.
+Reticulayer converts the sprites with faster code (to the same pixels), which shortens those pauses.
 
 ### Easy to compare, easy to tune
 - **Ctrl+F11** switches the filters on and off while you play.
@@ -122,12 +121,13 @@ which cuts those pauses by about two thirds.
 **First, back up your user data.** Copy the whole folder `%USERPROFILE%\Saved Games\Electronic Arts\The Sims 25` (your
 neighbourhoods, families, lots and options) somewhere safe. To go back, close the game and put the copy in its place.
 
-This repository contains the source code; build it first (see [Building from source](#building-from-source)). Then
-copy into the game folder, next to `Sims.exe`:
+Download the zip of the latest release from the [Releases](https://github.com/lotharsm/reticulayer/releases) page and
+unzip it (or build it yourself, see [Building from source](#building-from-source); the files are then in `out\`). Copy
+into the game folder, next to `Sims.exe`:
 
-- `msvfw32.dll` and `reticulayer.dll` from `out\`
+- `msvfw32.dll` and `reticulayer.dll`
 - `reticulayer.ini` (optional, only needed to turn features off)
-- on Linux with Proton / Wine also `reticulayer-wine.dll` from `out\`
+- on Linux with Proton / Wine also `reticulayer-wine.dll`
 
 On Linux, also set the game's launch options in Steam (Properties > General) to
 `WINEDLLOVERRIDES="msvfw32=n,b;vulkan-1=n,b" %command%`, so that Wine uses Reticulayer's `msvfw32.dll` and the
@@ -137,6 +137,33 @@ If another mod already puts an `msvfw32.dll` in the game folder, keep that one a
 `version.dll` instead (on Linux, use `WINEDLLOVERRIDES="version=n,b;vulkan-1=n,b" %command%` then). Both mods then load.
 
 Start the game as usual. Reticulayer switches itself on for The Sims only and leaves every other program alone.
+
+## Troubleshooting
+Reticulayer writes its logs into the `reticulayer\` folder next to `Sims.exe`:
+
+- `reticulayer.log`: what the filters did. Each game start adds a section that begins with
+  `==== reticulayer <version> session`. Once the game shows its first picture, the section has one of these lines:
+  - `Reticulayer <version>: all 33 game shaders recognised, filter override ON (Ctrl+F11 toggles)`: everything
+    works.
+  - `WARNING Reticulayer <version>: game shaders #... not seen before the first frame (game updated?)`: the game has
+    changed (most likely an update), and the filters for those shaders are off. Please report it.
+  - Lines such as `vkCreateShaderModule: UNKNOWN module u00 ... dumped` are normal: those are shaders Reticulayer
+    doesn't change.
+- `version_proxy.log`: how Reticulayer was switched on. Rewritten at each start. If there is no `reticulayer.log`
+  section for your start, look here first.
+- `vulkan_loader.log` (Linux only): the Vulkan loader's messages.
+
+If nothing changes in game:
+
+- Check that `msvfw32.dll` and `reticulayer.dll` are next to `Sims.exe`, and press **Ctrl+F11** in case the filters
+  are switched off.
+- No `reticulayer\` folder at all: the proxy was not loaded. On Linux, check the launch options (see
+  [Installation](#installation)).
+- On Linux, `version_proxy.log` says when Wine loaded its own Vulkan loader instead of Reticulayer's: add
+  `vulkan-1=n,b` to the launch options.
+
+To report a bug, open an issue on GitHub with the Reticulayer version, what you saw, and `version_proxy.log` plus the
+last section of `reticulayer.log`. The logs contain the path of your game folder, which may include your user name.
 
 ## Uninstalling
 Delete `msvfw32.dll` (or `version.dll`), `reticulayer.dll`, `reticulayer.ini`, `reticulayer-wine.dll`,

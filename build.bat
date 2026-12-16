@@ -20,9 +20,13 @@ call "%VSDIR%\VC\Auxiliary\Build\vcvars32.bat" >nul || exit /b 1
 
 :build
 if not exist out mkdir out
+rem the version in both logs: git describe (v0.9.1, v0.9.1-3-gabc1234, ...-dirty), "unknown" without git
+set "RLV=unknown"
+for /f "usebackq delims=" %%v in (`git describe --tags --always --dirty 2^>nul`) do set "RLV=%%v"
+echo Reticulayer %RLV%
 rc /nologo /fo out\reticulayer.res reticulayer.rc || exit /b 1
-cl /nologo /O2 /MT /EHsc /std:c++17 /W3 /LD /Iinclude reticulayer.cpp /Fo:out\ /Fe:out\reticulayer.dll gdiplus.lib delayimp.lib out\reticulayer.res /link /DEF:reticulayer.def /DELAYLOAD:gdiplus.dll /NODEFAULTLIB:libucrt.lib ucrt.lib || exit /b 1
-cl /nologo /O2 /MT /EHsc /std:c++17 /W3 /LD /DUNICODE /D_UNICODE proxy\version_proxy.cpp /Fo:out\ /Fe:out\msvfw32.dll /link /DEF:proxy\version.def advapi32.lib /NODEFAULTLIB:libucrt.lib ucrt.lib || exit /b 1
+cl /nologo /O2 /MT /EHsc /std:c++17 /W3 /LD /Iinclude /DRL_VERSION=\"%RLV%\" reticulayer.cpp /Fo:out\ /Fe:out\reticulayer.dll gdiplus.lib delayimp.lib out\reticulayer.res /link /DEF:reticulayer.def /DELAYLOAD:gdiplus.dll /NODEFAULTLIB:libucrt.lib ucrt.lib || exit /b 1
+cl /nologo /O2 /MT /EHsc /std:c++17 /W3 /LD /DUNICODE /D_UNICODE /DRL_VERSION=\"%RLV%\" proxy\version_proxy.cpp /Fo:out\ /Fe:out\msvfw32.dll /link /DEF:proxy\version.def advapi32.lib /NODEFAULTLIB:libucrt.lib ucrt.lib || exit /b 1
 rem reticulayer-wine.dll (Wine / Proton only): no code, the official loader from vendor\vulkan-loader as a resource
 rc /nologo /fo out\reticulayer-wine.res proxy\reticulayer-wine.rc || exit /b 1
 link /nologo /dll /noentry /machine:x86 /out:out\reticulayer-wine.dll out\reticulayer-wine.res || exit /b 1

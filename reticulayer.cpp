@@ -481,6 +481,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateShaderModule(VkDevice device
                 dump = true;
             }
             g_modules[(uint64_t)*p] = idx;
+            if (idx < kShaders) g_shaderSeen[idx] = true;
         }
         if (dump) {
             wchar_t name[64];
@@ -1605,12 +1606,25 @@ static bool CtrlKeyPressed(int vk, bool& was) {
 
 static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pi) {
     uint64_t frame, drawsNow;
+    std::string missing;
     {
         std::lock_guard<std::mutex> l(g_st);
         frame = ++g_frames;
         drawsNow = g_draws;
+        if (frame == 1)
+            for (int i = 0; i < kShaders; i++)
+                if (!g_shaderSeen[i]) missing += " #" + std::to_string(i);
     }
-    if (frame == 1) Log("first vkQueuePresentKHR");
+    if (frame == 1) {
+        // the status line: the game makes all its shaders before its first frame; one missing = the game changed
+        Log("first vkQueuePresentKHR");
+        if (missing.empty())
+            Log("Reticulayer %s: all %d game shaders recognised, filter override %s (Ctrl+F11 toggles)", RL_VERSION,
+                kShaders, g_ovOn ? "ON" : "OFF");
+        else
+            Log("WARNING Reticulayer %s: game shaders%s not seen before the first frame (game updated?): filters for "
+                "them are off, filter override %s", RL_VERSION, missing.c_str(), g_ovOn ? "ON" : "OFF");
+    }
     GtPresent(Dev(queue));
     if (g_spCache) SpPresent(Dev(queue), frame);
     if (g_frameStats) {  // frame_stats=1: one line a second

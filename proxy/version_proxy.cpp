@@ -36,6 +36,9 @@
 #include <string>
 #include <vector>
 
+#ifndef RL_VERSION
+#define RL_VERSION "unknown"  // build.bat passes git describe
+#endif
 #define LAYER_NAME L"VK_LAYER_reticulayer"
 #define LAYER_JSON L"VkLayer_reticulayer.json"
 #define LAYER_DLL L"reticulayer.dll"
@@ -911,7 +914,7 @@ static void Activate(HMODULE self) {
     };
     SYSTEMTIME st;
     GetLocalTime(&st);
-    say(L"Reticulayer proxy %ls %04d-%02d-%02d %02d:%02d:%02d in %ls", buf + dir.size() + 1, st.wYear, st.wMonth,
+    say(L"Reticulayer proxy " TEXT(RL_VERSION) L" %ls %04d-%02d-%02d %02d:%02d:%02d in %ls", buf + dir.size() + 1, st.wYear, st.wMonth,
         st.wDay, st.wHour, st.wMinute, st.wSecond, exe);
     say(L"%ls", SimsVersion(exe).c_str());
 
