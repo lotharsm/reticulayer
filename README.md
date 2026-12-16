@@ -130,10 +130,11 @@ copy into the game folder, next to `Sims.exe`:
 - on Linux with Proton / Wine also `reticulayer-wine.dll` from `out\`
 
 On Linux, also set the game's launch options in Steam (Properties > General) to
-`WINEDLLOVERRIDES="msvfw32=n,b" %command%`, so that Wine uses Reticulayer's `msvfw32.dll` instead of its own.
+`WINEDLLOVERRIDES="msvfw32=n,b;vulkan-1=n,b" %command%`, so that Wine uses Reticulayer's `msvfw32.dll` and the
+Vulkan loader it brings instead of its own.
 
 If another mod already puts an `msvfw32.dll` in the game folder, keep that one and copy Reticulayer's `msvfw32.dll` as
-`version.dll` instead (on Linux, use `WINEDLLOVERRIDES="version=n,b" %command%` then). Both mods then load.
+`version.dll` instead (on Linux, use `WINEDLLOVERRIDES="version=n,b;vulkan-1=n,b" %command%` then). Both mods then load.
 
 Start the game as usual. Reticulayer switches itself on for The Sims only and leaves every other program alone.
 

@@ -23,7 +23,7 @@
 //     game's own Wine prefix; only when it is not already there),
 //   - unpacks the official loader from <game>\reticulayer-wine.dll to <game>\reticulayer\vulkan-1.dll (only when that
 //     file differs) and loads it by its full path, so that the game's later LoadLibrary("vulkan-1.dll") gets that
-//     module instead of Wine's,
+//     module instead of Wine's (needs vulkan-1=n,b in WINEDLLOVERRIDES, or Wine 11 loads its own anyway; logged),
 //   - logs the registered Vulkan drivers, sets VK_LOADER_DEBUG=error,warn,layer and copies the loader's messages
 //     (OutputDebugString) to <game>\reticulayer\vulkan_loader.log (overwritten each start, at most 1 MiB).
 //
@@ -295,6 +295,9 @@ static void WineSetup(const std::wstring& dir, const std::wstring& outDir, const
         if (byName) GetModuleFileNameW(byName, got, MAX_PATH * 2);
         say(L"loader %ls: %ls; vulkan-1.dll by name -> %ls", loader.c_str(), m ? L"loaded" : L"load FAILED", got);
         if (!m) say(L"  error %lu", err);
+        // Wine marks its own PE DLLs with this text right after the DOS header
+        if (m && !memcmp(reinterpret_cast<const char*>(m) + sizeof(IMAGE_DOS_HEADER), "Wine builtin DLL", 16))
+            say(L"  but Wine loaded its OWN vulkan-1.dll instead (no layers): add vulkan-1=n,b to WINEDLLOVERRIDES");
     }
 }
 

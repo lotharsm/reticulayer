@@ -378,7 +378,9 @@ The layer writes into `reticulayer\` next to `Sims.exe`:
 ## Wine / Proton
 
 Wine prefers its own built-in `msvfw32.dll`, so the proxy only loads with `WINEDLLOVERRIDES="msvfw32=n,b"` (the
-game's Steam launch options: `WINEDLLOVERRIDES="msvfw32=n,b" %command%`; for the fallback name `version=n,b`). No
+game's Steam launch options: `WINEDLLOVERRIDES="msvfw32=n,b;vulkan-1=n,b" %command%`; for the fallback name
+`version=n,b`). `vulkan-1=n,b` is for the bundled loader below: without it, Proton 11 (Wine 11) loads its own built-in
+`vulkan-1.dll` even when the proxy names our file by its full path (seen 2026-12-16; the proxy logs it). No
 other DLL can do without the override: of the game's imports, all but `steam_api.dll` are Windows DLLs Wine builds in,
 and `steam_api.dll` is the game's own file.
 The one DLL the game looks for and does not ship, `ijl15.dll` (it tries `ijl15`, `ijl11`, then its own `ijl10`, the
