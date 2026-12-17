@@ -3,7 +3,6 @@
 #pragma once
 
 // ---- sprite_cache= (see g_spCache) ----
-static VkFormat SpColFmt() { return VK_FORMAT_R16G16B16A16_UNORM; }
 
 // the bake's sampler, set layout, pipeline layout, render pass, quad and pipeline (the game's vertex stage, the bake module)
 static std::string SpMakeBake(DeviceData* dd, const VkGraphicsPipelineCreateInfo& ci, VkShaderModule bake) {
@@ -28,7 +27,7 @@ static std::string SpMakeBake(DeviceData* dd, const VkGraphicsPipelineCreateInfo
     if (dd->CreatePipelineLayout(dd->device, &plci, nullptr, &g_spBakeLayout) != VK_SUCCESS) return g_spBakeLayout = VK_NULL_HANDLE, "NOT made (pipeline layout)";
     VkAttachmentDescription at[2] = {};
     for (int k = 0; k < 2; ++k) {
-        at[k].format = k ? VK_FORMAT_R8G8_UNORM : SpColFmt();
+        at[k].format = k ? VK_FORMAT_R8G8_UNORM : VK_FORMAT_R16G16B16A16_UNORM;
         at[k].samples = VK_SAMPLE_COUNT_1_BIT;
         at[k].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
         at[k].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -195,7 +194,7 @@ static std::string SpMake(DeviceData* dd, VkCommandBuffer cb, const SpKey& key) 
     c.w = cii.w * c.k, c.h = cii.h * c.k;
     const char* why = nullptr;
     for (int k = 0; k < 2 && !why; ++k) {
-        const VkImageCreateInfo ici = Image2D(k ? VK_FORMAT_R8G8_UNORM : SpColFmt(), c.w, c.h,
+        const VkImageCreateInfo ici = Image2D(k ? VK_FORMAT_R8G8_UNORM : VK_FORMAT_R16G16B16A16_UNORM, c.w, c.h,
                                               VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
         VkDeviceSize bytes = 0;
         why = MakeImage(dd, kMemSprites, ici, &c.img[k], &c.mem[k], &c.view[k], VK_IMAGE_ASPECT_COLOR_BIT, &bytes);
@@ -297,18 +296,7 @@ static bool SpReadSets(DeviceData* dd, SpCopy& c, const CbState& s) {
                 if (c.rdDs[k]) dd->FreeDescriptorSets(dd->device, c.rdPool[k], 1, &c.rdDs[k]), c.rdDs[k] = VK_NULL_HANDLE;
             return false;
         }
-        std::vector<VkCopyDescriptorSet> copies;
-        for (auto& x : lit->second.bindings) {
-            if (!x.count) continue;
-            VkCopyDescriptorSet cp{VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET};
-            cp.srcSet = (VkDescriptorSet)s.sets[si];
-            cp.srcBinding = x.binding;
-            cp.dstSet = sh.ds;
-            cp.dstBinding = x.binding;
-            cp.descriptorCount = x.count;
-            copies.push_back(cp);
-        }
-        if (!copies.empty()) dd->UpdateDescriptorSets(dd->device, 0, nullptr, (uint32_t)copies.size(), copies.data());
+        CopySetBindings(dd, lit->second, (VkDescriptorSet)s.sets[si], sh.ds);
         VkDescriptorImageInfo di{g_spSampler, c.view[si], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
         w.dstSet = sh.ds;

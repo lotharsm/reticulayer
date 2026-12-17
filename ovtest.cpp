@@ -5,8 +5,8 @@
 //
 // Usage: ovtest.exe <layer folder with reticulayer.dll + VkLayer_reticulayer_test.json> <shader_16.spv> <shader_15.spv> <mode>
 //                   [<#29> <#21> <#30> <#26> <#22> <#27> <#28> <#32> <#31> <#23>]   (the game's shader_NN.spv)
-// test.bat passes all 10 game shaders to every mode but depthflags (#16/#15 only); the passes that need a game shader
-// run only when it is given (argc checks below), and spcache fails without #30/#26.
+// test.bat passes all 10 game shaders to most modes (depthflags: #16/#15 only; the [filter] nearest run: none); the
+// passes that need a game shader run only when it is given (argc checks below), and spcache fails without #30/#26.
 //
 // Modes (the details sit above each mode's flags and branches below):
 //   nearest     no filter expected (test.bat: enabled=0, or defaults=0 alone): every row a hard step
@@ -141,7 +141,7 @@ int main(int argc, char** argv) {
     // soften: test.bat adds soften=15 22 (soft edges on the #15 and #22 passes, outline on the others)
     bool softMode = !strcmp(argv[4], "soften");
     // endnear: plus endbias=22 end_bias=4 0.002 (the near end column)
-    int endMode = !strcmp(argv[4], "endnear") ? 1 : 0;
+    bool endMode = !strcmp(argv[4], "endnear");
     // fsr: plus fsr=<all smooth shaders>
     bool fsrMode = !strcmp(argv[4], "fsr");
     // upscale: upscale=15 only: pass 21 alone
@@ -1750,10 +1750,8 @@ int main(int argc, char** argv) {
         };
         const char* clsName[5] = {"3x / 2x read, white", "3x read, tinted", "3x read, vertex alpha 0.6", "kept the twin", "3x read, 2 quads in a draw"};
         std::vector<Item> items;
-        // OVTEST_SPSHIFT=n: every draw n pixels further right (far from the screen origin: the offset the layer measures)
-        const double spShift = getenv("OVTEST_SPSHIFT") ? atof(getenv("OVTEST_SPSHIFT")) : 0.0;
         auto add = [&](int sp, double k, double x0, double y0, bool flip, const float* c, float z0, float z1, int cls, int quads = 1) {
-            Item it{sp, k, x0 + spShift, y0, flip, {c[0], c[1], c[2], c[3]}, z0, z1, cls, quads};
+            Item it{sp, k, x0, y0, flip, {c[0], c[1], c[2], c[3]}, z0, z1, cls, quads};
             items.push_back(it);
         };
         const float white[4] = {1, 1, 1, 1}, tint[4] = {0.62f, 0.81f, 0.47f, 1}, half[4] = {0.6f, 0.6f, 0.6f, 0.6f};
@@ -1775,25 +1773,12 @@ int main(int argc, char** argv) {
         const float pushS[16] = {2.0f / TW, 0, 0, 0, 0, 2.0f / TH, 0, 0, 0, 0, 1, 0, -1, -1, -0.0f, 1};
         std::vector<V26> vs;
         std::vector<std::pair<uint32_t, uint32_t>> drawRange;  // (first vertex, count) per item
-        // OVTEST_SPNUDGE="du dv": every draw's texture coordinates moved by that many texels (inside the 2e-3 phase gate;
-        // positions snap to 1/256 pixel, so a small offset can only come from the texture coordinates): the game's uv
-        // do not land exactly on the texel centres the integer origins give here
-        // OVTEST_SPVARY=1: per draw that offset times other factors (the same signs, other sizes and x : y ratios, down to
-        // 0.1): a copy baked for one draw is read by draws whose offsets differ
-        double nudgeU = 0, nudgeV = 0;
-        if (const char* nz = getenv("OVTEST_SPNUDGE")) sscanf(nz, "%lf %lf", &nudgeU, &nudgeV);
-        const bool spVary = getenv("OVTEST_SPVARY") && atoi(getenv("OVTEST_SPVARY")) != 0;
-        const double varyU[5] = {1.0, 0.1, 2.0, 0.37, 1.6}, varyV[7] = {1.0, 0.5, 1.9, 0.12, 1.3, 0.8, 0.1};
-        size_t itemNo = 0;
         for (const Item& it : items) {
-            const double fU = spVary ? varyU[itemNo % 5] : 1.0, fV = spVary ? varyV[itemNo % 7] : 1.0;
-            ++itemNo;
             drawRange.push_back({(uint32_t)vs.size(), (uint32_t)(6 * it.quads)});
             for (int q = 0; q < it.quads; ++q) {
                 const Spr& sp = spr[it.spr];
                 const float x0 = (float)(it.x0 + q * (sp.w * it.k + 9)), y0 = (float)it.y0, x1 = (float)(x0 + sp.w * it.k), y1 = (float)(y0 + sp.h * it.k);
-                const float du = (float)(nudgeU * fU / sp.w), dv = (float)(nudgeV * fV / sp.h);
-                const float u0 = (it.flip ? 1.0f : 0.0f) + du, u1 = (it.flip ? 0.0f : 1.0f) + du, v0 = dv, v1 = 1.0f + dv;
+                const float u0 = it.flip ? 1.0f : 0.0f, u1 = it.flip ? 0.0f : 1.0f, v0 = 0.0f, v1 = 1.0f;
                 auto V = [&](float x, float y, float u, float v) { return V26{{x, y, 0}, {it.c[0], it.c[1], it.c[2], it.c[3]}, {u, v}, {it.z0, it.z1}}; };
                 const V26 a = V(x0, y0, u0, v0), b = V(x1, y0, u1, v0), d = V(x1, y1, u1, v1), e = V(x0, y1, u0, v1);
                 vs.insert(vs.end(), {a, b, d, d, e, a});
@@ -1853,12 +1838,6 @@ int main(int argc, char** argv) {
         CHECK(frame(cC, dC));
         uint64_t n3[4];
         spCnt(n3);
-        if (const char* dp = getenv("OVTEST_DUMP")) {
-            for (int f = 0; f < 2; ++f) {
-                FILE* fo = fopen((std::string(dp) + (f ? ".B" : ".A")).c_str(), "wb");
-                if (fo) fwrite((f ? cB : cA).data(), 1, cA.size(), fo), fclose(fo);
-            }
-        }
         const uint64_t readsA = n1[0] - n0[0], readsB = n2[0] - n1[0], readsC = n3[0] - n2[0], madeB = n2[1] - n1[1];
         uint64_t wantReads = 0;
         for (const Item& it : items) wantReads += it.cls != 3;
@@ -1866,8 +1845,7 @@ int main(int argc, char** argv) {
                "copies now %llu, failed %llu (draws that should read: %llu of %zu)\n",
                (unsigned long long)readsA, (unsigned long long)readsB, (unsigned long long)madeB, (unsigned long long)readsC,
                (unsigned long long)n3[2], (unsigned long long)n3[3], (unsigned long long)wantReads, items.size());
-        // OVTEST_SPVARY: draws of one sprite fall in several tie classes, so more copies (one per class), at least 3
-        bool ok = readsA == 0 && readsB == wantReads && readsC == wantReads && n3[3] == 0 && (spVary ? madeB >= 3 : madeB == 3);
+        bool ok = readsA == 0 && readsB == wantReads && readsC == wantReads && n3[3] == 0 && madeB == 3;
         failures += !ok;
         printf("%-15s copies made once (3: sprite 0 at 3x and 2x, sprite 1 at 3x) and read by every qualifying draw -> %s\n", "spcache count",
                ok ? "ok" : "FAIL");
@@ -1974,9 +1952,7 @@ int main(int argc, char** argv) {
                 const int o = own[p];
                 if (o >= 0 && items[o].k == 2 && (cA[p * 4 + 3] != cX[p * 4 + 3] || dA[p] != dX[p])) ++at2x;
             }
-            // OVTEST_SPVARY: the nine read draws may read copies of other tie classes (not alike); each must still equal
-            // the twin at the offset its copy was baked with, which the colour, mark and depth limits below cover
-            const bool okT = sameAs >= 0 && (readBlocksAlike || spVary) && at2x == 0;
+            const bool okT = sameAs >= 0 && readBlocksAlike && at2x == 0;
             failures += !okT;
             printf("%-15s frame %s: the nine read 3x draws alike %s; equal to the twin's draw at origin %d of 9 (marks and depth "
                    "exact); 2x draws: marks or depth differ at %llu pixels -> %s\n", "spcache place", pass ? "C" : "B",
@@ -1986,9 +1962,7 @@ int main(int argc, char** argv) {
             // one sprite at other origins (ties the twin breaks by the pixel's place on screen)
             bool okK = acc[3].diff == 0 && acc[3].dDiff == 0 && acc[5].diff == 0 && acc[5].dDiff == 0;
             bool okR = worstMk <= selfMk && worstDp <= selfDp;
-            // OVTEST_SPVARY: colour within 2 levels (the copy's rounding plus the twin's own change between offsets of
-            // one tie class)
-            for (int c : {0, 1, 2, 4}) okR &= (spVary ? acc[c].maxRgb <= 2 : acc[c].rgbBig == 0) && acc[c].cov == 0 && acc[c].aOther == 0;
+            for (int c : {0, 1, 2, 4}) okR &= acc[c].rgbBig == 0 && acc[c].cov == 0 && acc[c].aOther == 0;
             failures += !okK + !okR;
             printf("%-15s frame %s: per draw, marks / depths that differ: read vs the twin at most %llu / %llu; the twin between "
                    "origins at most %llu / %llu\n", "spcache spread", pass ? "C" : "B", (unsigned long long)worstMk,
@@ -3997,8 +3971,8 @@ int main(int argc, char** argv) {
 
             // Pass 16: #22 depth. Pass 15's draw into a colour + D32F target (depth test and write,
             // LESS_OR_EQUAL, cleared to 1), with depth z = 0.25 + 0.25 * u along each row. Drawn pixels must
-            // write z; with soften, soft edge pixels z + (1 - ramp) * (4 * fwidth(z) + 0.002) (test.bat sets
-            // soft_bias=4 0.002); every other pixel stays 1.
+            // write z; with soften, soft edge pixels z + (1 - ramp) * (4 * fwidth(z) + 0.002) (the built-in
+            // depth bias); every other pixel stays 1.
             {
                 VkImageCreateInfo ic{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
                 ic.imageType = VK_IMAGE_TYPE_2D;
@@ -4119,7 +4093,7 @@ int main(int argc, char** argv) {
                         if (outlineMode && fabsf(cov - 0.5f) < 1e-3f) continue;
                         if (drawn) {
                             // end_bias: z grows with u, so the near end is the first column, the far end the last
-                            bool endCol = endMode == 1 && x == 0;
+                            bool endCol = endMode && x == 0;
                             float e = endCol ? biasPx * fwz + biasAbs : 0.0f;
                             ok &= fabsf(d - (z + e)) < 1e-5f + 0.02f * e;
                         } else if (softMode && bilC > 0) {

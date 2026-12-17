@@ -2666,9 +2666,9 @@ static inline void AddToEntryPoint(std::vector<uint32_t>& m, uint32_t var) {
 // whose aux .g is below 1 stores that as its alpha; every other pixel stores a + 3/255 (1 - a) (hole: as the twin does
 // with hole marks) or a. The true alpha goes to a second output at Location 0, Index 1 (dual-source blending, as the
 // twin). Needs exactly one read of the mask texture (a vec4), a single function, and the colour output's stores in one
-// block after that read. opaqueTol: opaque from 254.5 / 255 (it stores 255; as the twin with Rule::opaqueTol).
+// block after that read. Opaque from 254.5 / 255 (it stores 255; as the twin with Rule::opaqueTol).
 // Returns false (code unchanged) otherwise.
-static inline bool PatchSpriteRead(std::vector<uint32_t>& code, uint32_t maskSet, uint32_t maskBinding, bool hole, bool opaqueTol) {
+static inline bool PatchSpriteRead(std::vector<uint32_t>& code, uint32_t maskSet, uint32_t maskBinding, bool hole) {
     if (code.size() < 5 || code[0] != 0x07230203) return false;
     std::vector<Insn> ins = Parse(code);
     if (ins.empty()) return false;
@@ -2753,7 +2753,7 @@ static inline bool PatchSpriteRead(std::vector<uint32_t>& code, uint32_t maskSet
     const uint32_t c1 = id(), c0 = id(), cE = id(), out1 = id();
     emit(g, OpConstant, {tFloat, c1, FloatBits(1.0f)});
     const uint32_t cOpq = id();
-    emit(g, OpConstant, {tFloat, cOpq, FloatBits(opaqueTol ? kOpaqueTol : 1.0f)});
+    emit(g, OpConstant, {tFloat, cOpq, FloatBits(kOpaqueTol)});
     emit(g, OpConstant, {tFloat, c0, FloatBits(0.0f)});
     emit(g, OpConstant, {tFloat, cE, FloatBits(3.0f / 255.0f)});
     emit(g, OpVariable, {outPtr, out1, 3 /*Output*/});

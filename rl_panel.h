@@ -195,7 +195,7 @@ static std::string MakeRtFb(DeviceData* dd, const VkFramebufferCreateInfo* ci, u
     if (!ci->pAttachments) return "";
     {
         FbCi& c = g_rtFbCi[fb];
-        c.rp = (uint64_t)ci->renderPass, c.w = ci->width, c.h = ci->height, c.flags = ci->flags, c.layers = ci->layers;
+        c.rp = (uint64_t)ci->renderPass, c.w = ci->width, c.h = ci->height;
         c.views.assign(ci->pAttachments, ci->pAttachments + ci->attachmentCount);
     }
     std::vector<uint64_t> imgs;
@@ -308,11 +308,10 @@ static void RescalePanels(DeviceData* dd, uint32_t q, std::vector<std::string>& 
     std::vector<std::pair<uint64_t, FbCi>> all(g_rtFbCi.begin(), g_rtFbCi.end());  // MakeRtFb records them again
     for (auto& kv : all) {
         VkFramebufferCreateInfo ci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-        ci.flags = kv.second.flags;
         ci.renderPass = (VkRenderPass)kv.second.rp;
         ci.attachmentCount = (uint32_t)kv.second.views.size();
         ci.pAttachments = kv.second.views.data();
-        ci.width = kv.second.w, ci.height = kv.second.h, ci.layers = kv.second.layers;
+        ci.width = kv.second.w, ci.height = kv.second.h, ci.layers = 1;
         std::string m = MakeRtFb(dd, &ci, kv.first);
         if (!m.empty()) lines.push_back(m);
         made += g_rtFbs.count(kv.first) ? 1 : 0;

@@ -153,7 +153,6 @@ static void Rebuild(DeviceData* dd, VkCommandBuffer cb, CbState& s) {
     s.dirty = false;
 }
 
-static uint32_t SpDrawScale(const CbState& s, const PipeInfo& pi, uint32_t first, uint32_t count, int* why);
 // Returns the pipeline to bind for this draw in place of the bound one (world or depth twin, portrait twin, sprite-cache
 // read twin, or the game's own pipeline with twin descriptor sets for panel-twin and text-twin reads), else
 // VK_NULL_HANDLE; then *restore is the pipeline to bind back after the draw.
@@ -648,7 +647,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateShaderModule(VkDevice device
                 bool bo = false;
                 const int bn = spvpatch::PatchSmooth(bk, t.set, t.binding, br, &bo, nullptr, nullptr, nullptr, &bx);
                 const bool marks = (extra & (spvpatch::kExSeamMark | spvpatch::kExHoleMark)) != 0;
-                const bool rdOk = !marks || spvpatch::PatchSpriteRead(rd, 1, 0, (extra & spvpatch::kExHoleMark) != 0, true);
+                const bool rdOk = !marks || spvpatch::PatchSpriteRead(rd, 1, 0, (extra & spvpatch::kExHoleMark) != 0);
                 const char* st = !outlined ? "NOT made (the twin has no outline)" : bn <= 0 || !bo || !(bx & spvpatch::kExSpBake) ? "NOT made (bake not patched)"
                                  : !rdOk ? "NOT made (read variant not patched)" : nullptr;
                 VkShaderModule bm = VK_NULL_HANDLE, rm = VK_NULL_HANDLE;
@@ -699,11 +698,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateShaderModule(VkDevice device
                 endState = !rule.outline ? ", end bias NOT applied (needs outline)"
                            : endBiased   ? ", end bias"
                                          : ", end bias NOT applied (no single FragDepth store)";
-            bool wantBias = rule.soften && (g_softBiasPx > 0 || g_softBiasAbs > 0);
             if (rule.outline)
                 outlineState = !outlined    ? ", outline NOT applied (unexpected shader layout)"
                                : !rule.soften ? ", outline"
-                               : !wantBias    ? ", outline, soft edges"
                                : biased       ? ", outline, soft edges, depth bias"
                                               : ", outline, soft edges, depth bias NOT applied (no single FragDepth store)";
         }
@@ -781,8 +778,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateGraphicsPipelines(VkDevice d
             {
                 std::lock_guard<std::mutex> l(g_st);
                 pi.id = g_nextPipe++;
-                auto lit = g_pipelineLayoutSets.find((uint64_t)ci[i].layout);
-                if (lit != g_pipelineLayoutSets.end()) pi.setCount = std::min<uint32_t>(lit->second, 8);
+                auto lit = g_plInfo.find((uint64_t)ci[i].layout);
+                if (lit != g_plInfo.end()) pi.setCount = std::min<uint32_t>((uint32_t)lit->second.sets.size(), 8);
                 for (uint32_t s = 0; s < ci[i].stageCount; ++s) {
                     const VkPipelineShaderStageCreateInfo& st = ci[i].pStages[s];
                     auto it = g_modules.find((uint64_t)st.module);
@@ -866,7 +863,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateGraphicsPipelines(VkDevice d
                 } else if (Dev(device)->CreateGraphicsPipelines(device, cache, 1, &tci, nullptr, &alt) == VK_SUCCESS && alt) {
                     std::lock_guard<std::mutex> l(g_st);
                     g_altPipe[(uint64_t)p[i]] = alt;
-                    twinState = straightTwin ? " (smooth twin created, straight alpha)" : seamTwin && tci.pColorBlendState == &seamCbs ? " (smooth twin created, dual-source blend)" : " (smooth twin created)";
+                    twinState = straightTwin ? " (smooth twin created, straight alpha)" : seamTwin ? " (smooth twin created, dual-source blend)" : " (smooth twin created)";
                 } else {
                     twinState = " (smooth twin FAILED)";
                 }
@@ -998,8 +995,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreatePipelineLayout(VkDevice devi
     VkResult r = Dev(device)->CreatePipelineLayout(device, ci, a, p);
     if (r == VK_SUCCESS) {
         std::lock_guard<std::mutex> l(g_st);
-        g_pipelineLayoutSets[(uint64_t)*p] = ci->setLayoutCount;
-        {  // edge_depth=: the depth twin's layout is built from these
+        {  // edge_depth=: the depth twin's layout is built from these (and the set count of its pipelines)
             PlInfo& pl = g_plInfo[(uint64_t)*p];
             pl.sets.assign(ci->pSetLayouts, ci->pSetLayouts + ci->setLayoutCount);
             pl.pc.assign(ci->pPushConstantRanges, ci->pPushConstantRanges + ci->pushConstantRangeCount);
@@ -2046,16 +2042,6 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdBindDescriptorSets(VkCommandBuffer 
     Dev(cb)->CmdBindDescriptorSets(cb, bp, layout, first, count, sets, dynCount, dyn);
 }
 
-// hide= (debug): true if the bound pipeline's fragment shader is listed and the override is on.
-static bool HiddenDraw(VkCommandBuffer cb) {
-    if (!g_ovOn) return false;
-    std::lock_guard<std::mutex> l(g_st);
-    auto pit = g_pipes.find(g_cbs[cb].pipe);
-    if (pit == g_pipes.end() || pit->second.frag < 0 || pit->second.frag >= 100 || !g_hide[pit->second.frag]) return false;
-    ++g_hiddenDraws;
-    return true;
-}
-
 static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdBindVertexBuffers(VkCommandBuffer cb, uint32_t first, uint32_t n,
                                                               const VkBuffer* b, const VkDeviceSize* off) {
     if (first == 0 && n > 0 && b) {
@@ -2146,7 +2132,6 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdDraw(VkCommandBuffer cb, uint32_t v
     DeviceData* dd = Dev(cb);
     VkPipeline restore = VK_NULL_HANDLE;
     VkPipeline twin = OnDraw(dd, cb, &restore, vc, false, fv);
-    if (HiddenDraw(cb)) return;
     if (twin) dd->CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, twin);
     dd->CmdDraw(cb, vc, ic, fv, fi);
     GtStamp(dd, cb, kGtDraw);
@@ -2158,7 +2143,6 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdDrawIndexed(VkCommandBuffer cb, uin
     DeviceData* dd = Dev(cb);
     VkPipeline restore = VK_NULL_HANDLE;
     VkPipeline twin = OnDraw(dd, cb, &restore, ic, true, 0);
-    if (HiddenDraw(cb)) return;
     if (twin) dd->CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, twin);
     dd->CmdDrawIndexed(cb, ic, inst, fi, vo, finst);
     GtStamp(dd, cb, kGtDraw);
@@ -2698,7 +2682,6 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateInstance(const VkInstanceCre
     {
         std::lock_guard<std::mutex> l(g_dispMtx);
         g_instances[Key(*p)] = id;
-        g_lastInstance = *p;
     }
     std::string ext;
     for (uint32_t i = 0; i < ci->enabledExtensionCount; ++i) ext += std::string(" ") + ci->ppEnabledExtensionNames[i];

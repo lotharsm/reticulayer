@@ -15,8 +15,6 @@ static bool g_ovAny = false;  // the override has something to switch (smooth=, 
 static std::string g_targetText = "none";
 static bool g_outline[100] = {};  // outline=<shader> ...: smooth targets that also get smoother outlines
 static bool g_soften[100] = {};   // soften=<shader> ...: outline plus a 1-pixel alpha ramp outside the edge
-static bool g_hide[100] = {};     // hide=<shader> ... (debug): skip those draws while the override is on
-static uint64_t g_hiddenDraws = 0;
 // text_redraw=: magnified text reads a twin (BuildTwin); text_redraw=1 is kRedrawFonts (glyphs redrawn from fonts),
 // text_redraw=copy is kRedrawCopy (debug: the twin is a nearest copy, nothing redrawn)
 enum RedrawMode { kRedrawOff = 0, kRedrawCopy = 1, kRedrawFonts = 2 };
@@ -146,7 +144,7 @@ static std::unordered_map<uint64_t, RtFb> g_rtFbs;    // game framebuffer -> its
 // none: at 1080 the guess is no whole scale, at 1066x600 on a 4K screen it is 3 while the game draws at 4)
 struct FbCi {
     uint64_t rp = 0;
-    uint32_t w = 0, h = 0, flags = 0, layers = 1;
+    uint32_t w = 0, h = 0;  // flags 0, layers 1: MakeRtFb takes no others
     std::vector<VkImageView> views;
 };
 static std::unordered_map<uint64_t, FbCi> g_rtFbCi;
@@ -257,7 +255,7 @@ static uint64_t g_rtReadBacks = 0;  // transfers that read a panel image after i
 static uint64_t g_rtColClears = 0, g_rtDepthClears = 0;  // vkCmdClearColorImage / vkCmdClearDepthStencilImage repeated on twins
 static float g_uiScale = 0;  // the UI scale last measured on text drawn into a full-size target (0 = none yet)
 static const uint32_t kRtShadowKey = 0x40000000u;  // SetInfo::shadows key of the copy that reads panel twins
-static float g_softBiasPx = 4.0f, g_softBiasAbs = 0.002f;  // soft_bias=<pixels> <absolute>: depth bias of soft pixels
+static const float g_softBiasPx = 4.0f, g_softBiasAbs = 0.002f;  // depth bias of soft pixels: pixels, absolute
 // endbias=<shader> ...: outline shaders whose end pixel column stores its depth farther away (wall corners);
 // end_bias=<pixels> <absolute>: the bias of the end column of the quad whose depth is nearer
 static bool g_endBias[100] = {};
@@ -322,7 +320,7 @@ static VkSampler g_edSampler = VK_NULL_HANDLE;
 // crease_flags=1 (with edge_depth): the depth flags (steps, kinks, crease texels) come from a flag image that a compute
 // pass fills once per depth copy, right after it (spvpatch::DepthFlagsModule), instead of being worked out per pixel
 // from the depth by the world copy (spvpatch::Rule::edFlags). Same image, less work; built in
-// (kDefCreaseFlags).
+// (an on/off key).
 static bool g_creaseFlags = false;
 static VkDescriptorSetLayout g_fgDsl = VK_NULL_HANDLE;  // the flag pass: the depth copy (binding 0), the flags (binding 1)
 static VkPipelineLayout g_fgLayout = VK_NULL_HANDLE;
@@ -449,8 +447,8 @@ static std::unordered_map<uint64_t, bool> g_seamModules;  // sprite twin modules
 static bool g_holeMark[100] = {};
 static bool g_holeAny = false;
 // upscale=<shader> ...: 2D shaders (#15: pictures, UI, text) whose magnified draws get FSR 1 EASU for colour and
-// alpha, with the magenta colour key left out of the colour; upscale_min=<factor>: only where the texture is drawn
-// at least that many times its size (default 1.25; 1:1 copies and minified fills keep the game's own sample).
+// alpha, with the magenta colour key left out of the colour; only where the texture is drawn at least kUpscaleMin
+// times its size (1:1 copies and minified fills keep the game's own sample).
 // Pipelines that blend straight alpha (SRC_ALPHA) get a straight-alpha variant of the module.
 static bool g_upscale[100] = {};
 static const float kUpscaleMin = 1.25f;
@@ -472,33 +470,33 @@ static const wchar_t kDefCoherence[] = L"26 27 28 31";  // EASU coherence gate o
 static const wchar_t kDefEdgeAA[] = L"1";       // edge_aa (smoothing along straight edges)
 static const wchar_t kDefEdgeDepth[] = L"1";    // edge_depth (outlines from the world depth, with edge_aa)
 static const wchar_t kDefEdgeCrease[] = L"1";   // edge_crease (creases from the world depth, with edge_depth)
-static const int kDefEaEnergy = 1;              // edge_aa_energy (edge_aa coherence from the energy-weighted tensor)
-static const int kDefEaPrepass = 1;            // edge_aa_prepass (edge_aa's Sobel products from a compute pass, 16-bit)
-static const int kDefEdgeSkip1x = 1;           // edge_skip_1x (world edge filters off where the game draws at 1x: 1080p fences crisp)
-static const int kDefUpscaleBranch = 1;         // upscale_branch (skip the upscale filter where not magnified; same image, less GPU time)
-static const int kDefEdDefer = 1;             // edge_defer_copy (the depth copy recorded late, dropped when the world pass repeats; same image)
-static const int kDefCreaseMask = 1;            // crease_mask (blur branches and weights from a compute pass, 32-bit; same image)
-static const int kDefCreaseFlags = 1;           // crease_flags (depth flags from a compute pass; same image, less GPU time)
-static const int kDefPassTiles = 1;             // pass_tiles (flag and mask passes read through group-shared tiles; same image)
-static const int kDefSpCache = 1;              // sprite_cache (#26 copies per texture, 16-bit; tie bias)
-static const int kDefEdOffSkip = 1;             // edge_off_skip (no depth copy or passes with the override off; same image)
+// edge_aa_energy (built in): edge_aa coherence from the energy-weighted tensor
+// edge_aa_prepass (built in): edge_aa's Sobel products from a compute pass, 16-bit
+// edge_skip_1x (built in): world edge filters off where the game draws at 1x: 1080p fences crisp
+// upscale_branch (built in): skip the upscale filter where not magnified; same image, less GPU time
+// edge_defer_copy (built in): the depth copy recorded late, dropped when the world pass repeats; same image
+// crease_mask (built in): blur branches and weights from a compute pass, 32-bit; same image
+// crease_flags (built in): depth flags from a compute pass; same image, less GPU time
+// pass_tiles (built in): flag and mask passes read through group-shared tiles; same image
+// sprite_cache (built in): #26 copies per texture, 16-bit; tie bias
+// edge_off_skip (built in): no depth copy or passes with the override off; same image
 static const wchar_t kDefSeamBlend[] = L"21 22 26 27 28";  // seam_blend on floors, walls and objects
 static const wchar_t kDefTextRedraw[] = L"1";            // UI text redrawn from Comic Sans MS at the UI scale
 static const wchar_t kDefPanelScale[] = L"1";            // small UI targets drawn at the UI scale
-static const int kDefRedrawSimoleon = 1;                 // text_redraw_simoleon (Simoleon from the embedded font's U+E000)
+// text_redraw_simoleon (built in): Simoleon from the embedded font's U+E000
 static const wchar_t kDefFsrAlpha[] = L"23";            // bubble icons: EASU alpha, no grey hatch on the ink
 static const wchar_t kDefCornerAlpha[] = L"26 27 28";    // objects: alpha from the kept corners, see-through art fades smoothly
 static const wchar_t kDefHoleFill[] = L"26 27 28";       // objects: enclosed 1-2 pixel holes filled at 2.62x and more
 static const wchar_t kDefUpscaleSoft[] = L"0.3";         // softer UI and icon edges
 static const wchar_t kDefPortraits[] = L"0 0.4 180x135"; // family portraits: no sharpen, soft 0.4
-// soft_bias 4 0.002, end_bias 0 0.00002, upscale_min 1.25, upscale_text_atlas 512 10: fixed values (the harness's [test]
-// section can change them). hide, world_any_size, panel_scale_skip: test only.
+// end_bias 0 0.00002, upscale_text_atlas 512 10: fixed values (the harness's [test]
+// section can change them). world_any_size, panel_scale_skip: test only.
 
 // reticulayer.ini. The game's [filter] section only switches features on and off: a key set to 0 turns its feature
 // off, any other number (or a missing key) leaves it on with the built-in value above; defaults=0 makes missing keys
 // off, enabled=0 turns the override off. Target lists, strengths and variants are not read from it. The test harness
 // (RETICULAYER_FORCE=1 outside Sims.exe) reads a [test] section instead, where each key keeps its full value (shader
-// lists, strengths, 16/32-bit variants, debug values) and a missing key falls back as in the game; with
+// lists, strengths, debug values) and a missing key falls back as in the game; with
 // RETICULAYER_GAME_INI=1 the harness reads [filter] as the game does.
 struct Ini {
     std::wstring path = g_dllDir + L"\\reticulayer.ini";
@@ -519,8 +517,6 @@ struct Ini {
         if (g_testIni) Str(key, builtIn, buf);
         else wcscpy_s(buf, builtIn);
     }
-    // an on/off key with a built-in variant v: v when on, 0 when not; [test]: the number given
-    int Var(const wchar_t* key, int v) const { return g_testIni ? Int(key, defs ? v : 0) : On(key) ? v : 0; }
     // a debug or test key, off unless set: [filter] gives `on` for any number but 0, [test] the number given
     int Dbg(const wchar_t* key, int on) const { return g_testIni ? Int(key, 0) : Int(key, 0) ? on : 0; }
 };
@@ -546,13 +542,11 @@ static void LoadConfig() {
             }
         }
     }
-    // outline= and soften= (soft edges, implies outline): lists of shader numbers (def: the built-in list; nullptr: a
-    // test-only key, empty unless [test] gives one)
+    // outline= and soften= (soft edges, implies outline): lists of shader numbers (def: the built-in list)
     auto readList = [&](const wchar_t* key, bool* flags, const char* label, const wchar_t* def) {
         memset(flags, 0, 100 * sizeof(bool));
         wchar_t buf[512] = {};
-        if (def) ini.Val(key, def, L"", buf);
-        else ini.Fix(key, L"", buf);
+        ini.Val(key, def, L"", buf);
         wchar_t* ctx = nullptr;
         std::string list;
         for (wchar_t* tok = wcstok_s(buf, L" ,;\t", &ctx); tok; tok = wcstok_s(nullptr, L" ,;\t", &ctx)) {
@@ -568,13 +562,6 @@ static void LoadConfig() {
     readList(L"outline", g_outline, "outline", kDefOutline);
     readList(L"soften", g_soften, "soft edges", kDefSoften);
     {
-        wchar_t buf[128] = {};
-        ini.Fix(L"soft_bias", L"4 0.002", buf);
-        float px = 4.0f, ab = 0.002f;
-        if (swscanf_s(buf, L"%f %f", &px, &ab) >= 1) {
-            g_softBiasPx = px < 0 ? 0 : px;
-            g_softBiasAbs = ab < 0 ? 0 : ab;
-        }
         bool any = false;
         for (bool b : g_soften) any |= b;
         if (any) {
@@ -583,7 +570,6 @@ static void LoadConfig() {
             text += s;
         }
     }
-    readList(L"hide", g_hide, "DEBUG hide", nullptr);
     readList(L"endbias", g_endBias, "end bias", kDefEndBias);
     {
         wchar_t buf[128] = {};
@@ -643,7 +629,7 @@ static void LoadConfig() {
         float so = 0;
         g_upscaleSoft = swscanf_s(buf, L"%f", &so) == 1 && so > 0 && so <= 1 ? so : 0;
         // upscale_branch (built in): the magnification test before the filter, branching around it
-        g_upscaleBranch = ini.Var(L"upscale_branch", kDefUpscaleBranch) != 0;
+        g_upscaleBranch = ini.On(L"upscale_branch");
         // upscale_text_atlas=<min width> <min width:height> ([test] only): the images that count as font atlases (512 10:
         // the game's fonts are 1005-1018 wide strips, 43-82 tall; the 804x100 needs panel and the icon sheets are not)
         ini.Fix(L"upscale_text_atlas", L"512 10", buf);
@@ -697,16 +683,16 @@ static void LoadConfig() {
         const int ecN = swscanf_s(buf, L"%f %f", &ec, &ecA);
         g_edgeCrease = ecN >= 1 && ec > 0 && ec <= 1 && g_edgeDepth > 0 ? ec : 0;
         g_ecAng = ecN >= 2 && ecA >= 0 && ecA <= 0.5f ? ecA : 0.17f;
-        g_creaseFlags = g_edgeDepth > 0 && ini.Var(L"crease_flags", kDefCreaseFlags) != 0;
+        g_creaseFlags = g_edgeDepth > 0 && ini.On(L"crease_flags");
         g_worldAnySize = g_testIni && ini.Int(L"world_any_size", 0) != 0;  // test only
-        g_edgeSkip1x = g_edgeAA > 0 && ini.Var(L"edge_skip_1x", kDefEdgeSkip1x) != 0;
+        g_edgeSkip1x = g_edgeAA > 0 && ini.On(L"edge_skip_1x");
         if (g_edgeSkip1x) Log("edge_skip_1x: the world edge filters are skipped where the game draws at 1x");
-        g_eaEnergy = g_edgeAA > 0 && ini.Var(L"edge_aa_energy", kDefEaEnergy) != 0;
-        g_eaPrepass = g_edgeDepth > 0 && ini.Var(L"edge_aa_prepass", kDefEaPrepass) != 0;
-        g_creaseMask = g_creaseFlags && ini.Var(L"crease_mask", kDefCreaseMask) != 0;
-        g_passTiles = g_edgeDepth > 0 && ini.Var(L"pass_tiles", kDefPassTiles) != 0;
-        g_edOffSkip = g_edgeDepth > 0 && ini.Var(L"edge_off_skip", kDefEdOffSkip) != 0;
-        g_edDefer = g_edgeDepth > 0 && ini.Var(L"edge_defer_copy", kDefEdDefer) != 0;
+        g_eaEnergy = g_edgeAA > 0 && ini.On(L"edge_aa_energy");
+        g_eaPrepass = g_edgeDepth > 0 && ini.On(L"edge_aa_prepass");
+        g_creaseMask = g_creaseFlags && ini.On(L"crease_mask");
+        g_passTiles = g_edgeDepth > 0 && ini.On(L"pass_tiles");
+        g_edOffSkip = g_edgeDepth > 0 && ini.On(L"edge_off_skip");
+        g_edDefer = g_edgeDepth > 0 && ini.On(L"edge_defer_copy");
     }
     {
         // the world copy: edge_aa; the UI is drawn after it
@@ -752,7 +738,7 @@ static void LoadConfig() {
         const float asp = ab[0] ? (float)_wtof(ab) : 0;
         if (asp >= 1 && asp <= 64) g_redrawAspect = asp;
         // built in; text_redraw_simoleon=0 turns it off
-        g_redrawSimoleon = ini.Var(L"text_redraw_simoleon", kDefRedrawSimoleon) == 1;
+        g_redrawSimoleon = ini.On(L"text_redraw_simoleon");
         if (g_redraw)
         {
             char tb[260], sc[64];
@@ -783,7 +769,7 @@ static void LoadConfig() {
         g_gpuTiming = ini.Dbg(L"gpu_timing", 3);  // every 3 s; [test]: the seconds given
         if (g_gpuTiming < 0 || g_gpuTiming > 600) g_gpuTiming = 0;
         if (g_gpuTiming) Log("gpu timing: one frame every %d s (debug)", g_gpuTiming);
-        g_spCache = ini.Var(L"sprite_cache", kDefSpCache) != 0;
+        g_spCache = ini.On(L"sprite_cache");
         if (g_spCache) Log("sprite cache: #26 copies per texture (16-bit colour)");
         if (g_spCache) Log("sprite cache: tie bias %g %g texels", spvpatch::Rule{}.tieBiasX, spvpatch::Rule{}.tieBiasY);
         if (g_frameStats) text += "; DEBUG frame stats (once a second)";

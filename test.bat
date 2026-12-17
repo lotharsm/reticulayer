@@ -19,7 +19,6 @@ set GAME=test\shader_29.spv test\shader_21.spv test\shader_30.spv test\shader_26
 echo === smooth=15:0.0 21:0.0 22:0.0 26:0.0 27:0.0 28:0.0 31:0.0 (patched shaders)
 > "%M%\reticulayer.ini" (echo [test]& echo defaults=0& echo enabled=1& echo smooth=15:0.0 21:0.0 22:0.0 26:0.0 27:0.0 28:0.0 31:0.0)
 out\ovtest.exe "%M%" %SPV% smooth %GAME% || set FAIL=1
-findstr /c:"smooth: patched #21" "%M%\reticulayer\reticulayer.log" >nul || (echo FAIL: #21 was not patched& set FAIL=1)
 findstr /c:"frag #21 sets=1 (smooth twin created)" "%M%\reticulayer\reticulayer.log" >nul || (echo FAIL: no #21 twin pipeline& set FAIL=1)
 for %%S in (21 22 26 27 28 31) do findstr /c:"smooth: patched #%%S" "%M%\reticulayer\reticulayer.log" >nul || (echo FAIL: #%%S was not patched& set FAIL=1)
 for %%S in (21 22 26 27 28 31) do findstr /r /c:"frag #%%S sets=[0-9] (smooth twin created)" "%M%\reticulayer\reticulayer.log" >nul || (echo FAIL: no #%%S twin pipeline& set FAIL=1)
@@ -32,7 +31,7 @@ for %%S in (15 21 22 26 27 28 31) do findstr /r /c:"smooth: patched #%%S, .* mod
 findstr /c:"NOT applied" "%M%\reticulayer\reticulayer.log" && (echo FAIL: outline not applied& set FAIL=1)
 echo === smooth + outline + soften=15 22 (soft edges)
 if exist "%M%\reticulayer\reticulayer.log" del "%M%\reticulayer\reticulayer.log"
-> "%M%\reticulayer.ini" (echo [test]& echo defaults=0& echo enabled=1& echo smooth=15:0.0 21:0.0 22:0.0 26:0.0 27:0.0 28:0.0 31:0.0& echo outline=21 26 27 28 31& echo soften=15 22& echo soft_bias=4 0.002)
+> "%M%\reticulayer.ini" (echo [test]& echo defaults=0& echo enabled=1& echo smooth=15:0.0 21:0.0 22:0.0 26:0.0 27:0.0 28:0.0 31:0.0& echo outline=21 26 27 28 31& echo soften=15 22)
 out\ovtest.exe "%M%" %SPV% soften %GAME% || set FAIL=1
 rem #22 writes gl_FragDepth and gets the depth bias; #15 has no depth write to bias
 findstr /r /c:"smooth: patched #22, .* module created, outline, soft edges, depth bias$" "%M%\reticulayer\reticulayer.log" >nul || (echo FAIL: #22 has no soft edges with depth bias& set FAIL=1)
@@ -52,12 +51,12 @@ for %%S in (21 22 23 26 27 28 31) do findstr /r /c:"smooth: patched #%%S, .* mod
 findstr /r /c:"frag #23 sets=[0-9] (smooth twin created)" "%M%\reticulayer\reticulayer.log" >nul || (echo FAIL: no #23 twin pipeline& set FAIL=1)
 echo === smooth + outline + soften + fsr (the game setup with FSR 1)
 if exist "%M%\reticulayer\reticulayer.log" del "%M%\reticulayer\reticulayer.log"
-> "%M%\reticulayer.ini" (echo [test]& echo defaults=0& echo enabled=1& echo smooth=15:0.0 21:0.0 22:0.0 26:0.0 27:0.0 28:0.0 31:0.0& echo outline=21 26 27 28 31& echo soften=15 22& echo soft_bias=4 0.002& echo fsr=15 21 22 26 27 28 31)
+> "%M%\reticulayer.ini" (echo [test]& echo defaults=0& echo enabled=1& echo smooth=15:0.0 21:0.0 22:0.0 26:0.0 27:0.0 28:0.0 31:0.0& echo outline=21 26 27 28 31& echo soften=15 22& echo fsr=15 21 22 26 27 28 31)
 out\ovtest.exe "%M%" %SPV% soften %GAME% || set FAIL=1
 findstr /r /c:"smooth: patched #22, .* module created, outline, soft edges, depth bias, FSR 1$" "%M%\reticulayer\reticulayer.log" >nul || (echo FAIL: #22 is not soft + FSR 1& set FAIL=1)
 echo === smooth + outline + soften + fsr + wall_gauss=0.7 (built in: the soft-edge cut over the 12 taps with Gauss weights, bilinear at isolated texels)
 if exist "%M%\reticulayer\reticulayer.log" del "%M%\reticulayer\reticulayer.log"
-> "%M%\reticulayer.ini" (echo [test]& echo defaults=0& echo enabled=1& echo smooth=15:0.0 21:0.0 22:0.0 26:0.0 27:0.0 28:0.0 31:0.0& echo outline=21 26 27 28 31& echo soften=15 22& echo soft_bias=4 0.002& echo fsr=15 21 22 26 27 28 31& echo wall_gauss=0.7)
+> "%M%\reticulayer.ini" (echo [test]& echo defaults=0& echo enabled=1& echo smooth=15:0.0 21:0.0 22:0.0 26:0.0 27:0.0 28:0.0 31:0.0& echo outline=21 26 27 28 31& echo soften=15 22& echo fsr=15 21 22 26 27 28 31& echo wall_gauss=0.7)
 out\ovtest.exe "%M%" %SPV% soften %GAME% || set FAIL=1
 findstr /r /c:"smooth: patched #22, .* module created, outline, soft edges, depth bias, FSR 1, wall gauss$" "%M%\reticulayer\reticulayer.log" >nul || (echo FAIL: #22 has no wall gauss& set FAIL=1)
 for %%S in (21 26 27 28 31) do findstr /r /c:"smooth: patched #%%S, .* module created, outline, FSR 1$" "%M%\reticulayer\reticulayer.log" >nul || (echo FAIL: #%%S is not plain outline + FSR 1& set FAIL=1)
@@ -428,7 +427,7 @@ set RETICULAYER_GAME_INI=
 call :defaults || set FAIL=1
 echo === the game's [filter]: keys only switch features (values are not read, 0 turns off), and [test] is not read
 if exist "%M%\reticulayer\reticulayer.log" del "%M%\reticulayer\reticulayer.log"
-> "%M%\reticulayer.ini" (echo [filter]& echo smooth=15:0.0& echo edge_aa=1 0.1 0.2 0.0001 0.002& echo upscale_soft=2& echo edge_crease=0& echo world_any_size=1& echo hide=26& echo [test]& echo outline=0& echo defaults=0)
+> "%M%\reticulayer.ini" (echo [filter]& echo smooth=15:0.0& echo edge_aa=1 0.1 0.2 0.0001 0.002& echo upscale_soft=2& echo edge_crease=0& echo world_any_size=1& echo [test]& echo outline=0& echo defaults=0)
 set RETICULAYER_GAME_INI=1
 out\ovtest.exe "%M%" %SPV% nearest >nul
 set RETICULAYER_GAME_INI=
@@ -439,7 +438,6 @@ findstr /c:"edge AA 1 along straight edges (coherence 0.6-0.8" "%M%\reticulayer\
 findstr /c:"soft 0.3" "%M%\reticulayer\reticulayer.log" >nul || (echo FAIL: game ini: upscale_soft value read& set FAIL=1)
 findstr /c:"and creases" "%M%\reticulayer\reticulayer.log" >nul && (echo FAIL: game ini: edge_crease=0 did not turn creases off& set FAIL=1)
 findstr /c:"TEST: any size" "%M%\reticulayer\reticulayer.log" >nul && (echo FAIL: game ini: world_any_size read& set FAIL=1)
-findstr /c:"DEBUG hide" "%M%\reticulayer\reticulayer.log" >nul && (echo FAIL: game ini: hide read& set FAIL=1)
 echo === text redraw self-test (needs the game's UIGraphics\UIGraphics.far one folder up; skipped without it)
 if exist "..\UIGraphics\UIGraphics.far" (out\trtest.exe "..\UIGraphics\UIGraphics.far" selftest || set FAIL=1) else echo skipped: no UIGraphics.far
 echo === the Simoleon with the installed Comic Sans MS (no U+E000 there: the game's sign must be left alone)

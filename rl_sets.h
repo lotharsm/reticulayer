@@ -1,10 +1,7 @@
-// rl_sets.h: draw-state bookkeeping and shadow descriptor sets.
+// rl_sets.h: shadow descriptor sets.
 // Part of reticulayer.cpp's one translation unit, included there only.
 #pragma once
 
-// ---------------------------------------------------------------------------------------------
-// Draw-state bookkeeping
-// ---------------------------------------------------------------------------------------------
 // ---------------------------------------------------------------------------------------------
 // Shadow sets (all under g_st)
 // ---------------------------------------------------------------------------------------------
@@ -49,6 +46,22 @@ static void DropShadows(DeviceData* dd, SetInfo& si) {
     si.shadows.clear();
 }
 
+// copies every binding of the game's set `src` into `dst`
+static void CopySetBindings(DeviceData* dd, const LayoutInfo& li, VkDescriptorSet src, VkDescriptorSet dst) {
+    std::vector<VkCopyDescriptorSet> copies;
+    for (auto& x : li.bindings) {
+        if (!x.count) continue;
+        VkCopyDescriptorSet c{VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET};
+        c.srcSet = src;
+        c.srcBinding = x.binding;
+        c.dstSet = dst;
+        c.dstBinding = x.binding;
+        c.descriptorCount = x.count;
+        copies.push_back(c);
+    }
+    if (!copies.empty()) dd->UpdateDescriptorSets(dd->device, 0, nullptr, (uint32_t)copies.size(), copies.data());
+}
+
 // fills shadow `key` of the set: a copy of every binding of the game's set, then the given writes
 static VkDescriptorSet FillShadow(DeviceData* dd, uint64_t setHandle, SetInfo& si, uint32_t key, const LayoutInfo& li,
                                   std::vector<VkWriteDescriptorSet>& writes, std::vector<VkDescriptorImageInfo>& infos) {
@@ -65,19 +78,7 @@ static VkDescriptorSet FillShadow(DeviceData* dd, uint64_t setHandle, SetInfo& s
     }
     ++g_shadowAllocs;
     // Two calls: within one vkUpdateDescriptorSets the writes are applied before the copies.
-    VkDescriptorSet orig = (VkDescriptorSet)setHandle;
-    std::vector<VkCopyDescriptorSet> copies;
-    for (auto& x : li.bindings) {
-        if (!x.count) continue;
-        VkCopyDescriptorSet c{VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET};
-        c.srcSet = orig;
-        c.srcBinding = x.binding;
-        c.dstSet = sh.ds;
-        c.dstBinding = x.binding;
-        c.descriptorCount = x.count;
-        copies.push_back(c);
-    }
-    if (!copies.empty()) dd->UpdateDescriptorSets(dd->device, 0, nullptr, (uint32_t)copies.size(), copies.data());
+    CopySetBindings(dd, li, (VkDescriptorSet)setHandle, sh.ds);
     for (size_t i = 0; i < writes.size(); ++i) {
         writes[i].dstSet = sh.ds;
         writes[i].pImageInfo = &infos[i];

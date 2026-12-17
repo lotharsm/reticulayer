@@ -121,10 +121,6 @@ struct InstanceData {
     F(QueueSubmit) \
     F(QueueSubmit2) \
     F(QueueSubmit2KHR) \
-    F(CreateFence) \
-    F(DestroyFence) \
-    F(GetFenceStatus) \
-    F(ResetFences) \
     F(CmdBlitImage) \
     F(CmdCopyImage) \
     F(DestroySampler) \

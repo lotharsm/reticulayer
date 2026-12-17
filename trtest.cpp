@@ -1,6 +1,5 @@
-// trtest: runs the text redraw (textredraw.h) on an atlas saved as raw BGRA texels and saves the result as PNG.
-// usage: trtest <UIGraphics.far> <atlas .bin (BGRA, tightly packed)> <width> <height> <scale> <out.png> [gate]
-//        trtest <UIGraphics.far> selftest [png folder]: packs Fonts\variablesans_08/16/18/20/48.ffn as the game does and redraws
+// trtest: self-tests of the text redraw (textredraw.h).
+// usage: trtest <UIGraphics.far> selftest [png folder]: packs Fonts\variablesans_08/16/18/20/48.ffn as the game does and redraws
 //        them at 3x, 3.001x and 2.8125x (1364x768 on a 4K screen: fractional scales), optionally saving each as PNG; then
 //        the Simoleon (text_redraw_simoleon) off and on for several fonts and scales
 //        trtest <UIGraphics.far> simoleon-installed: the Simoleon with the installed Comic Sans MS (no U+E000): '$' left alone
@@ -215,29 +214,6 @@ int wmain(int argc, wchar_t** argv) {
         printf("simoleon-installed: outline from %s\n", src.c_str());
         return SimoleonCheck(fonts, "Fonts\\variablesans_20.ffn", 3.0f, false, nullptr, "has no Simoleon") ? 0 : 1;
     }
-    if (argc < 7) {
-        printf("usage: trtest <far> <atlas.bin> <w> <h> <scale> <out.png> [gate]\n");
-        return 2;
-    }
-    const uint32_t w = _wtoi(argv[3]), h = _wtoi(argv[4]);
-    const float k = (float)_wtof(argv[5]);
-    const float gate = argc > 7 ? (float)_wtof(argv[7]) : 0.15f;
-    std::vector<tr::Font> fonts;
-    std::string err;
-    if (!tr::LoadFonts(argv[1], fonts, err)) return printf("fonts: %s\n", err.c_str()), 1;
-    printf("%zu fonts loaded\n", fonts.size());
-    FILE* fp = nullptr;
-    if (_wfopen_s(&fp, argv[2], L"rb") || !fp) return printf("atlas not found\n"), 1;
-    std::vector<uint8_t> src((size_t)w * h * 4);
-    size_t got = fread(src.data(), 1, src.size(), fp);
-    fclose(fp);
-    if (got != src.size()) return printf("atlas: %zu of %zu bytes\n", got, src.size()), 1;
-    uint32_t W = 0, H = 0;
-    std::vector<uint8_t> px = Nearest(src, w, h, k, W, H);
-    tr::Report rep;
-    if (!tr::Redraw(fonts, src.data(), w, w, h, k, gate, px, rep, err)) return printf("redraw: %s\n", err.c_str()), 1;
-    printf("font %s: %d of %d glyphs found, %d redrawn, kept: %s; origin offsets A %.3f B %.3f px; %.0f ms\n", rep.font.c_str(),
-           rep.matched, rep.glyphs, rep.redrawn, rep.kept.c_str(), rep.A, rep.B, rep.ms);
-    if (!SavePng(px, W, H, argv[6])) return printf("PNG not written\n"), 1;
-    return 0;
+    printf("usage: trtest <far> selftest [png folder] | simoleon-installed\n");
+    return 2;
 }

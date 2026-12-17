@@ -19,11 +19,11 @@ static void WriteSummary(const char* reason) {
         out += MemLine("now") + "\n\n";
         snprintf(line, sizeof line,
                  "filter override: %s, targets: %s\n  draws with a smooth (patched) shader %llu, %u twin pipelines, "
-                 "hidden (debug) %llu, world copies filtered %llu, text draws %llu, portrait draws %llu\n"
+                 "world copies filtered %llu, text draws %llu, portrait draws %llu\n"
                  "  shadow sets made %llu (of them for a refill %llu), failed %llu\n\n",
                  g_ovOn ? "ON" : "OFF", g_targetText.c_str(), (unsigned long long)g_smoothDraws,
-                 (unsigned)g_altPipe.size(), (unsigned long long)g_hiddenDraws,
-                 (unsigned long long)g_worldDraws, (unsigned long long)g_textDraws, (unsigned long long)g_portDraws,
+                 (unsigned)g_altPipe.size(), (unsigned long long)g_worldDraws, (unsigned long long)g_textDraws,
+                 (unsigned long long)g_portDraws,
                  (unsigned long long)g_shadowAllocs, (unsigned long long)g_shadowRefills,
                  (unsigned long long)g_shadowFails);
         out += line;

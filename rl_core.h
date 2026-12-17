@@ -207,7 +207,6 @@ static std::unordered_map<uint64_t, std::unordered_set<uint64_t>> g_poolSets;   
 static std::unordered_map<uint64_t, VkShaderModule> g_smoothModule;              // game module -> patched twin
 static std::unordered_map<uint64_t, VkShaderModule> g_straightModule;  // upscale=: game module -> straight-alpha twin
 static std::unordered_map<uint64_t, VkPipeline> g_altPipe;                       // game pipeline -> twin with it
-static std::unordered_map<uint64_t, uint32_t> g_pipelineLayoutSets;  // pipeline layout -> set count
 static std::unordered_set<VkCommandBuffer> g_secondaryCbs;
 static std::unordered_map<VkCommandBuffer, CbState> g_cbs;
 static std::map<StatKey, Stat> g_stats;
@@ -294,11 +293,7 @@ static uint64_t Fnv1a(const void* p, size_t n) {
 }
 
 
-static std::string VertexDump(const CbState& s, const PipeInfo& pi, uint32_t first, uint32_t count);
-static bool MeasureScale(const CbState& s, const PipeInfo& pi, uint32_t first, uint32_t count, float* mx, float* my);
-static std::string BuildTwin(DeviceData* dd, VkCommandBuffer cb, uint64_t img, uint32_t q);
 static int g_vdumps = 0;  // vertex dumps in this Ctrl+F9 frame
-static VkDescriptorSet GetRtShadow(DeviceData* dd, uint64_t setHandle, SetInfo& si, uint32_t* k);
 
 // the aspects of an image of this format
 static VkImageAspectFlags AspectOf(VkFormat f) {

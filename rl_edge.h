@@ -12,7 +12,6 @@ static uint64_t FbDepth(uint64_t fb) {
     }
     return 0;
 }
-static int MemType(DeviceData* dd, uint32_t bits, VkMemoryPropertyFlags want);
 static void EdFree(DeviceData* dd, EdCopy& c) {
     if (c.ds && c.pool) dd->FreeDescriptorSets(dd->device, c.pool, 1, &c.ds);
     if (c.fds && c.fpool) dd->FreeDescriptorSets(dd->device, c.fpool, 1, &c.fds);
