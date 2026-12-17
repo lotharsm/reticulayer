@@ -16,6 +16,7 @@ static void WriteSummary(const char* reason) {
                  reason, (GetTickCount() - g_t0) / 1000.0, (unsigned long long)g_frames, (unsigned long long)g_draws,
                  (unsigned long long)g_imagesCreated, g_deviceName.c_str());
         out += line;
+        out += MemLine("now") + "\n\n";
         snprintf(line, sizeof line,
                  "filter override: %s, targets: %s\n  draws with a smooth (patched) shader %llu, %u twin pipelines, "
                  "hidden (debug) %llu, world copies filtered %llu, text draws %llu, portrait draws %llu\n"
@@ -99,17 +100,19 @@ static void WriteSummary(const char* reason) {
                      "shaders than #15 %llu, draws with a fixed viewport in twin passes %llu, twins that failed %llu, "
                      "framebuffers left at 1x %llu, twins dropped %llu, transfers on panels with a twin %llu, clears repeated on twins "
                      "(colour %llu, depth %llu); all twins made "
-                     "again at a newly measured UI scale %llu times (now at %s); twins of destroyed panels freed once the GPU had "
-                     "finished their submits %llu (%u waiting%s); read-backs of panels with the twin scaled into them first %llu\n\n",
+                     "again at a newly measured UI scale %llu times (now at %s); twins freed with their destroyed panels %llu; "
+                     "read-backs of panels with the twin scaled into them first %llu; "
+                     "shared depth twins made %llu (live %u, given to %llu panels; passes that loaded one another panel had "
+                     "drawn into, uncleared %llu; depths read by a shader %llu)\n\n",
                      (unsigned long long)g_rtMade, (unsigned)g_rtFbs.size(), (unsigned)g_rtImgs.size(),
                      (unsigned long long)g_rtPasses, (unsigned long long)g_rtReads, (unsigned long long)g_rtReadsOff,
                      (unsigned long long)g_rtMissed, (unsigned long long)g_rtBarriers, (unsigned long long)g_rtForeign,
                      (unsigned long long)g_rtStaticVp, (unsigned long long)g_rtFailed, (unsigned long long)g_rtRefused,
                      (unsigned long long)g_rtBadN, (unsigned long long)g_rtTransfers, (unsigned long long)g_rtColClears,
                      (unsigned long long)g_rtDepthClears, (unsigned long long)g_rtRescales,
-                     g_rtCurQ ? (QStr(g_rtCurQ) + "x").c_str() : "none", (unsigned long long)g_rtFreedGpu,
-                     (unsigned)g_rtImgDone.size(), g_rtQueues2 ? ", more than one queue: the frame graves" : "",
-                     (unsigned long long)g_rtReadBacks);
+                     g_rtCurQ ? (QStr(g_rtCurQ) + "x").c_str() : "none", (unsigned long long)g_rtFreed,
+                     (unsigned long long)g_rtReadBacks, (unsigned long long)g_rtDepthMade, (unsigned)g_rtDepth.size(),
+                     (unsigned long long)g_rtDepthShared, (unsigned long long)g_rtDepthNoClear, (unsigned long long)g_rtDepthReads);
             out += line;
         }
         out += "== Swapchains\n";
@@ -199,4 +202,5 @@ static void WriteSummary(const char* reason) {
     }
     Log("summary written (%s): %llu frames, %llu draws", reason, (unsigned long long)g_frames,
         (unsigned long long)g_draws);
+    Log("%s", MemLine("at the summary").c_str());
 }

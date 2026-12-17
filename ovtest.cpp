@@ -1033,6 +1033,9 @@ int main(int argc, char** argv) {
         const uint32_t PW = 16, PH = 10;
         const bool pd = getenv("OVTEST_PANEL_DEPTH") != nullptr;
         const bool prb = getenv("OVTEST_PANEL_READBACK") != nullptr;
+        // the game's panel depths have these too (usage 0x27 with the attachment bit), though it never reads them
+        const VkImageUsageFlags kGameDepthUsage =
+            VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
         VkImage pimg;
         VkImageView pview;
         CHECK(makeImage(PW, PH, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
@@ -1058,10 +1061,12 @@ int main(int argc, char** argv) {
         VkImage dimgP = VK_NULL_HANDLE;
         VkImageView dviewP = VK_NULL_HANDLE;
         VkRenderPass rpPD = VK_NULL_HANDLE, rpPclr = VK_NULL_HANDLE;
-        VkFramebuffer fbPD = VK_NULL_HANDLE;
+        VkFramebuffer fbPD = VK_NULL_HANDLE, fbPB = VK_NULL_HANDLE;
+        VkImage dimgB = VK_NULL_HANDLE, pimgB = VK_NULL_HANDLE;
+        VkImageView dviewB = VK_NULL_HANDLE, pviewB = VK_NULL_HANDLE;
         VkPipeline pipePD = VK_NULL_HANDLE;
         if (pd) {
-            CHECK(makeImage(PW, PH, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, &dimgP,
+            CHECK(makeImage(PW, PH, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | kGameDepthUsage, &dimgP,
                             &dviewP, VK_FORMAT_D32_SFLOAT));
             VkAttachmentDescription pa[2] = {patt, patt};
             pa[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
@@ -1104,6 +1109,15 @@ int main(int argc, char** argv) {
             pg.renderPass = rpPD;
             pg.pDepthStencilState = &dsLess;
             CHECK(vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &pg, nullptr, &pipePD));
+            // a second panel of the same size with a depth (B): the layer gives both one shared depth twin. Each run B's
+            // depth is cleared and its quad drawn after the panel's depth clear and before its pass: the panel's quad
+            // shows only if its pass starts from its own clear, not from B's depth (z = 0 under the quad).
+            CHECK(makeImage(PW, PH, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | kGameDepthUsage, &dimgB,
+                            &dviewB, VK_FORMAT_D32_SFLOAT));
+            CHECK(makeImage(PW, PH, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, &pimgB, &pviewB));
+            VkImageView pvB[2] = {pviewB, dviewB};
+            pf2.pAttachments = pvB;
+            CHECK(vkCreateFramebuffer(dev, &pf2, nullptr, &fbPB));
         }
         const float xe = -1.0f + 2.0f * 5.5f / PW, tu = 1.5f / 6, tv = 1.5f / 5;
         const V pq[6] = {{{-1, -1, 0}, {1, 1, 1, 1}, {tu, tv}}, {{xe, -1, 0}, {1, 1, 1, 1}, {tu, tv}},
@@ -1131,6 +1145,53 @@ int main(int argc, char** argv) {
         }
         vkUpdateDescriptorSets(dev, 2, wr, 0, nullptr);
         const uint8_t* want = texQData + 7 * 4;  // texel (1,1)
+        // the 64x3 target's pass: each row shows the panel 1:1 (sets[1]); then copied to the readback buffer
+        auto drawTarget = [&]() {
+            VkClearValue clear{};
+            VkRenderPassBeginInfo rpbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+            rpbi.renderPass = rp;
+            rpbi.framebuffer = fb;
+            rpbi.renderArea = {{0, 0}, {W, H}};
+            rpbi.clearValueCount = 1;
+            rpbi.pClearValues = &clear;
+            vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+            VkDeviceSize off = 0;
+            vkCmdBindVertexBuffers(cb, 0, 1, &vbuf, &off);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pl, 0, 1, &sets[1], 0, nullptr);
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeTarget);
+            vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_VERTEX_BIT, 0, 64, identity);
+            for (uint32_t row = 0; row < H; ++row) {
+                VkViewport vp{0, (float)row, (float)W, 1, 0, 1};
+                VkRect2D sc{{0, (int32_t)row}, {W, 1}};
+                vkCmdSetViewport(cb, 0, 1, &vp);
+                vkCmdSetScissor(cb, 0, 1, &sc);
+                vkCmdDraw(cb, 6, 1, 0, 0);
+            }
+            vkCmdEndRenderPass(cb);
+            VkBufferImageCopy bic{};
+            bic.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            bic.imageExtent = {W, H, 1};
+            vkCmdCopyImageToBuffer(cb, target, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback, 1, &bic);
+        };
+        // each row: texel (1,1) in its first n pixels, cleared after
+        auto checkTarget = [&](const char* name, int run, uint32_t n) {
+            const uint8_t* px = (const uint8_t*)readPtr;
+            for (uint32_t row = 0; row < H; ++row) {
+                std::string pat;
+                int bad = 0, coloured = 0;
+                for (uint32_t x = 0; x < W; ++x) {
+                    const uint8_t* g = px + (row * W + x) * 4;
+                    bool ok = true;
+                    for (int ch = 0; ch < 4; ++ch) ok &= abs(g[ch] - (x < n ? want[ch] : 0)) <= 1;
+                    bad += !ok;
+                    coloured += g[3] != 0;
+                    pat += !ok ? 'X' : g[3] ? '#' : '.';
+                }
+                failures += bad != 0;
+                printf("%-15s run %d row %u %s (%d coloured, want %u) -> %s\n", name, run, row, pat.c_str(), coloured, n,
+                       bad ? "FAIL" : "ok");
+            }
+        };
         for (int rep = 0; rep < 2; ++rep) {
             CHECK(vkBeginCommandBuffer(cb, &cbbi));
             VkClearValue clear{};
@@ -1161,6 +1222,45 @@ int main(int argc, char** argv) {
                 vkCmdClearColorImage(cb, pimg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &ccv, 1, &crg);
                 VkClearDepthStencilValue dcv{1.0f, 0};
                 vkCmdClearDepthStencilImage(cb, dimgP, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &dcv, 1, &drg);
+                // panel B between the panel's clear and its pass: B's depth cleared (1.0) and its quad drawn (z = 0
+                // into the shared depth twin); the panel's pass must start from its own clear again
+                VkImageMemoryBarrier bB[2] = {{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER}, {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER}};
+                for (int i = 0; i < 2; ++i) {
+                    bB[i].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+                    bB[i].srcQueueFamilyIndex = bB[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                }
+                bB[0].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                bB[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                bB[0].image = dimgB;
+                bB[0].subresourceRange = drg;
+                bB[1].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+                bB[1].newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                bB[1].image = pimgB;
+                bB[1].subresourceRange = crg;
+                vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
+                                     nullptr, 2, bB);
+                vkCmdClearDepthStencilImage(cb, dimgB, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &dcv, 1, &drg);
+                bB[0].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                bB[0].dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+                bB[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                bB[0].newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+                vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
+                                     nullptr, 1, bB);
+                VkRenderPassBeginInfo rB = rpbi;
+                rB.renderPass = rpPD;
+                rB.framebuffer = fbPB;
+                rB.clearValueCount = 0;
+                rB.pClearValues = nullptr;
+                vkCmdBeginRenderPass(cb, &rB, VK_SUBPASS_CONTENTS_INLINE);
+                VkDeviceSize offB = 0;
+                vkCmdBindVertexBuffers(cb, 0, 1, &pvb, &offB);
+                vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pl, 0, 1, &sets[0], 0, nullptr);
+                vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipePD);
+                vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_VERTEX_BIT, 0, 64, identity);
+                VkViewport pvpB{0, 0, (float)PW, (float)PH, 0, 1};
+                vkCmdSetViewport(cb, 0, 1, &pvpB);
+                vkCmdDraw(cb, 6, 1, 0, 0);
+                vkCmdEndRenderPass(cb);
                 VkImageMemoryBarrier ib2[2] = {{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER}, {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER}};
                 for (int i = 0; i < 2; ++i) {
                     ib2[i].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -1193,48 +1293,11 @@ int main(int argc, char** argv) {
             vkCmdSetViewport(cb, 0, 1, &pvp);
             vkCmdDraw(cb, 6, 1, 0, 0);
             vkCmdEndRenderPass(cb);
-            rpbi.renderPass = rp;
-            rpbi.framebuffer = fb;
-            rpbi.renderArea = {{0, 0}, {W, H}};
-            rpbi.clearValueCount = 1;
-            rpbi.pClearValues = &clear;
-            vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
-            vkCmdBindVertexBuffers(cb, 0, 1, &vbuf, &off);
-            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pl, 0, 1, &sets[1], 0, nullptr);
-            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeTarget);
-            vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_VERTEX_BIT, 0, 64, identity);
-            for (uint32_t row = 0; row < H; ++row) {
-                VkViewport vp{0, (float)row, (float)W, 1, 0, 1};
-                VkRect2D sc{{0, (int32_t)row}, {W, 1}};
-                vkCmdSetViewport(cb, 0, 1, &vp);
-                vkCmdSetScissor(cb, 0, 1, &sc);
-                vkCmdDraw(cb, 6, 1, 0, 0);
-            }
-            vkCmdEndRenderPass(cb);
-            VkBufferImageCopy bic{};
-            bic.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            bic.imageExtent = {W, H, 1};
-            vkCmdCopyImageToBuffer(cb, target, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback, 1, &bic);
+            drawTarget();
             CHECK(vkEndCommandBuffer(cb));
             CHECK(vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE));
             CHECK(vkDeviceWaitIdle(dev));
-            const uint8_t* px = (const uint8_t*)readPtr;
-            for (uint32_t row = 0; row < H; ++row) {
-                std::string pat;
-                int bad = 0, coloured = 0;
-                for (uint32_t x = 0; x < W; ++x) {
-                    const uint8_t* g = px + (row * W + x) * 4;
-                    const bool in = x < 22;
-                    bool ok = true;
-                    for (int ch = 0; ch < 4; ++ch) ok &= abs(g[ch] - (in ? want[ch] : 0)) <= 1;
-                    bad += !ok;
-                    coloured += g[3] != 0;
-                    pat += !ok ? 'X' : g[3] ? '#' : '.';
-                }
-                failures += bad != 0;
-                printf("%-15s run %d row %u %s (%d coloured, want 22) -> %s\n", pd ? "panel+depth" : "panel", rep + 1, row, pat.c_str(), coloured,
-                       bad ? "FAIL" : "ok");
-            }
+            checkTarget(pd ? "panel+depth" : "panel", rep + 1, 22);
         }
         // OVTEST_PANEL_READBACK set: as the game saving a lot or Sim picture, the panel is copied to a buffer (after a
         // barrier to the transfer layout). The layer first scales the twin into it (nearest), so each row must hold the
@@ -1275,9 +1338,8 @@ int main(int argc, char** argv) {
             }
         }
         // OVTEST_PANEL_CHURN set: as the game's first-launch expansion import, 100 panel targets made, drawn (one pass,
-        // one submit each) and destroyed, with no present. test.bat checks in the summary that the destroyed panels'
-        // twins were freed once the GPU had finished their submits: a fence goes behind a submit only while twins wait,
-        // so they are freed two at a time; 98 freed, 3 waiting at the end (the last two and the 16x10 panel's).
+        // one submit each) and destroyed, with no present. test.bat checks in the summary that each destroyed panel's
+        // twin was freed with it.
         if (getenv("OVTEST_PANEL_CHURN")) {
             for (int i = 0; i < 100; ++i) {
                 VkImage ci;

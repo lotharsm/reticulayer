@@ -373,15 +373,17 @@ set OVTEST_PANEL_DEPTH=1
 out\ovtest.exe "%M%" %SPV% panel %GAME% || set FAIL=1
 set OVTEST_PANEL_DEPTH=
 findstr /c:"panel scale: a depth clear repeated on a twin (a panel drawn with depth)" "%M%\reticulayer\reticulayer.log" >nul || (echo FAIL: the depth clear not repeated on the twin& set FAIL=1)
-findstr /c:"transfers on panels with a twin 0, clears repeated on twins (colour 2, depth 2);" "%M%\reticulayer\reticulayer_summary.txt" >nul || (echo FAIL: panel depth, clear counts& set FAIL=1)
+findstr /c:"transfers on panels with a twin 0, clears repeated on twins (colour 2, depth 4);" "%M%\reticulayer\reticulayer_summary.txt" >nul || (echo FAIL: panel depth, clear counts& set FAIL=1)
+findstr /c:"shared depth twins made 1 (" "%M%\reticulayer\reticulayer_summary.txt" | findstr /c:"given to 2 panels;" | findstr /c:"uncleared 0; depths read by a shader 0)" >nul || (echo FAIL: the two panels' depths not one shared twin& set FAIL=1)
 findstr /c:"FAILED" "%M%\reticulayer\reticulayer.log" && (echo FAIL: see reticulayer.log& set FAIL=1)
-echo === panel_scale=4 + 100 panels made, drawn and destroyed with no present (as the first-launch expansion import): their twins freed once the GPU has finished their submits
+echo === panel_scale=4 + 100 panels made, drawn and destroyed with no present (as the first-launch expansion import): each twin freed with its panel, never more than 2 alive
 if exist "%M%\reticulayer\reticulayer.log" del "%M%\reticulayer\reticulayer.log"
 > "%M%\reticulayer.ini" (echo [test]& echo defaults=0& echo enabled=1& echo panel_scale=4& echo panel_scale_skip=64x3)
 set OVTEST_PANEL_CHURN=1
 out\ovtest.exe "%M%" %SPV% panel %GAME% || set FAIL=1
 set OVTEST_PANEL_CHURN=
-findstr /c:"twins of destroyed panels freed once the GPU had finished their submits 98 (3 waiting)" "%M%\reticulayer\reticulayer_summary.txt" >nul || (echo FAIL: destroyed panels' twins not freed after their GPU work& set FAIL=1)
+findstr /c:"twins freed with their destroyed panels 101;" "%M%\reticulayer\reticulayer_summary.txt" >nul || (echo FAIL: destroyed panels' twins not freed with them& set FAIL=1)
+findstr /c:"panel twins 0 MB in 0 (peak 0 MB, 2)" "%M%\reticulayer\reticulayer_summary.txt" >nul || (echo FAIL: destroyed panels' twins piled up& set FAIL=1)
 findstr /c:"FAILED" "%M%\reticulayer\reticulayer.log" && (echo FAIL: see reticulayer.log& set FAIL=1)
 echo === panel_scale=4 + the panel copied to a buffer (as the game saving a lot or Sim picture): the twin scaled into it first, 5 coloured pixels per row
 if exist "%M%\reticulayer\reticulayer.log" del "%M%\reticulayer\reticulayer.log"

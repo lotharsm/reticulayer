@@ -5,9 +5,9 @@
 static void FreeTwin(DeviceData* dd, AtlasTwin& t) {
     if (t.view) dd->DestroyImageView(dd->device, t.view, nullptr);
     if (t.img) dd->DestroyImage(dd->device, t.img, nullptr);
-    if (t.mem) dd->FreeMemory(dd->device, t.mem, nullptr);
+    if (t.mem) FreeMem(dd, t.mem);
     if (t.stage) dd->DestroyBuffer(dd->device, t.stage, nullptr);
-    if (t.stageMem) dd->FreeMemory(dd->device, t.stageMem, nullptr);
+    if (t.stageMem) FreeMem(dd, t.stageMem);
     t = AtlasTwin{};
 }
 
@@ -218,6 +218,7 @@ static std::string BuildTwin(DeviceData* dd, VkCommandBuffer cb, uint64_t img, u
         ai.memoryTypeIndex = (uint32_t)mt;
         void* p = nullptr;
         ok = mt >= 0 && dd->AllocateMemory(dd->device, &ai, nullptr, &t.stageMem) == VK_SUCCESS &&
+             (MemAdd(t.stageMem, mr.size, kMemText), true) &&
              dd->BindBufferMemory(dd->device, t.stage, t.stageMem, 0) == VK_SUCCESS &&
              dd->MapMemory(dd->device, t.stageMem, 0, VK_WHOLE_SIZE, 0, &p) == VK_SUCCESS;
         if (ok) {
@@ -227,7 +228,7 @@ static std::string BuildTwin(DeviceData* dd, VkCommandBuffer cb, uint64_t img, u
     }
     // the twin image and its view
     if (ok)
-        ok = !MakeImage(dd, Image2D(as.fmt, W, H, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT), &t.img, &t.mem, &t.view);
+        ok = !MakeImage(dd, kMemText, Image2D(as.fmt, W, H, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT), &t.img, &t.mem, &t.view);
     if (!ok) {
         FreeTwin(dd, t);
         snprintf(b, sizeof b, "text redraw: I%d %ux%u: twin at %sx FAILED (memory, image or view)", as.id, as.w, as.h, QStr(q).c_str());

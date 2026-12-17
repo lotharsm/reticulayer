@@ -98,38 +98,23 @@ static VkImageUsageFlags RtReadBackUsage(const VkImageCreateInfo* ci) {
 }
 
 static void FreeRtImg(DeviceData* dd, RtImg& t) {
+    if (t.shared) {  // a shared depth twin: freed with the last panel that refers to it
+        for (auto it = g_rtDepth.begin(); it != g_rtDepth.end(); ++it)
+            if (it->second.first.img == t.img) {
+                if (--it->second.second <= 0) {
+                    RtImg s = it->second.first;
+                    g_rtDepth.erase(it);
+                    FreeRtImg(dd, s);
+                }
+                break;
+            }
+        t = RtImg{};
+        return;
+    }
     if (t.view) dd->DestroyImageView(dd->device, t.view, nullptr);
     if (t.img) dd->DestroyImage(dd->device, t.img, nullptr);
-    if (t.mem) dd->FreeMemory(dd->device, t.mem, nullptr);
+    if (t.mem) FreeMem(dd, t.mem);
     t = RtImg{};
-}
-
-// panel_scale=: after the game's submit on q: the destroyed panels' twins whose submits the GPU has finished are freed
-// and, while more wait, a fence goes behind this submit (an empty submit of the layer's own)
-static void RtSubmitted(VkQueue q) {
-    if (!g_panelScale) return;
-    DeviceData* dd = Dev(q);
-    bool fence = false;
-    {
-        std::lock_guard<std::mutex> l(g_st);
-        ++g_submits;
-        if (g_rtQueue && q != g_rtQueue) g_rtQueues2 = true;
-        g_rtQueue = q;
-        if (g_rtFenceAt && dd->GetFenceStatus(dd->device, g_rtFence) == VK_SUCCESS) {
-            Reap(g_rtFbDone, g_rtFenceAt, [&](VkFramebuffer fb) { dd->DestroyFramebuffer(dd->device, fb, nullptr); });
-            Reap(g_rtImgDone, g_rtFenceAt, [&](RtImg& t) { FreeRtImg(dd, t), ++g_rtFreedGpu; });
-            g_rtFenceAt = 0;
-            dd->ResetFences(dd->device, 1, &g_rtFence);
-        }
-        if (!g_rtFenceAt && (!g_rtImgDone.empty() || !g_rtFbDone.empty())) {
-            VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-            if (g_rtFence || dd->CreateFence(dd->device, &fci, nullptr, &g_rtFence) == VK_SUCCESS) g_rtFenceAt = g_submits, fence = true;
-        }
-    }
-    if (fence && dd->QueueSubmit(q, 0, nullptr, g_rtFence) != VK_SUCCESS) {
-        std::lock_guard<std::mutex> l(g_st);
-        g_rtFenceAt = 0;
-    }
 }
 
 // the twin from before a remake of a game image is no longer read (its new twin is drawn, dropped, or the image goes)
@@ -165,9 +150,37 @@ static bool MakeRtImg(DeviceData* dd, const ImageInfo& ii, uint32_t q, RtImg& t)
     VkImageCreateInfo ici = Image2D(ii.fmt, QScaled(ii.w, q), QScaled(ii.h, q), ii.usage);
     ici.flags = ii.flags;
     t.q = q, t.w = ii.w, t.h = ii.h, t.id = ii.id, t.aspect = AspectOf(ii.fmt);
-    const bool ok = !MakeImage(dd, ici, &t.img, &t.mem, &t.view, t.aspect);
+    const bool ok = !MakeImage(dd, kMemPanel, ici, &t.img, &t.mem, &t.view, t.aspect);
     if (!ok) FreeRtImg(dd, t);
     return ok;
+}
+
+// A depth attachment shares one twin with every panel of its size: the game clears a panel's depth before each pass
+// (vkCmdClearDepthStencilImage, kept per panel and done inside the twin pass), so no content has to survive between
+// passes. Halves the panel twins' memory (colour + D32F). The game creates its panel depths with sampled and transfer
+// usage (0x27) but never reads them; a descriptor that does gets the game image (GetRtShadow: that panel back at 1x),
+// and a transfer is counted as for any panel (RtTransfer).
+static bool RtDepthShareable(const ImageInfo& ii) { return (AspectOf(ii.fmt) & VK_IMAGE_ASPECT_DEPTH_BIT) != 0; }
+static bool GetRtDepth(DeviceData* dd, const ImageInfo& ii, uint32_t q, RtImg& t) {
+    const auto key = std::make_tuple((uint32_t)ii.fmt, (uint32_t)ii.usage, (uint32_t)ii.flags, ii.w, ii.h, q);
+    auto it = g_rtDepth.find(key);
+    if (it == g_rtDepth.end()) {
+        RtImg s;
+        if (!MakeRtImg(dd, ii, q, s)) return false;
+        it = g_rtDepth.emplace(key, std::make_pair(s, 0)).first;
+        ++g_rtDepthMade;
+    }
+    ++it->second.second, ++g_rtDepthShared;
+    t = it->second.first;
+    t.id = ii.id, t.shared = true;
+    return true;
+}
+
+// the g_rtDepth record of a shared depth twin
+static RtImg* RtDepthRec(VkImage img) {
+    for (auto& kv : g_rtDepth)
+        if (kv.second.first.img == img) return &kv.second.first;
+    return nullptr;
 }
 
 // panel_scale=: a small framebuffer (not the screen's size, not a swapchain image) gets a twin at the UI scale k on the
@@ -219,7 +232,7 @@ static std::string MakeRtFb(DeviceData* dd, const VkFramebufferCreateInfo* ci, u
             auto t = g_rtImgs.find(imgs[i]);
             if (t == g_rtImgs.end()) {
                 RtImg ri;
-                if (!MakeRtImg(dd, *infos[i], q, ri)) {
+                if (RtDepthShareable(*infos[i]) ? !GetRtDepth(dd, *infos[i], q, ri) : !MakeRtImg(dd, *infos[i], q, ri)) {
                     why = "image, memory or view FAILED";
                     break;
                 }
@@ -239,10 +252,12 @@ static std::string MakeRtFb(DeviceData* dd, const VkFramebufferCreateInfo* ci, u
     if (!colour) return "";
     if (why) {
         // twins already made for these images (by other framebuffers) must not be read: this one draws into the originals
+        // (not a shared depth twin: the game clears a panel's depth before each pass, so no twin pass needs what this
+        // framebuffer draws into the 1x depth)
         int dropped = 0;
         for (auto& img : imgs) {
             auto t = g_rtImgs.find(img);
-            if (t != g_rtImgs.end() && !t->second.bad) t->second.bad = true, ++g_rtBadN, ++dropped, StaleRtShadows();
+            if (t != g_rtImgs.end() && !t->second.bad && !t->second.shared) t->second.bad = true, ++g_rtBadN, ++dropped, StaleRtShadows();
             BuryRtPrev(img);
         }
         if (strstr(why, "FAILED")) ++g_rtFailed;
@@ -276,7 +291,7 @@ static void RescalePanels(DeviceData* dd, uint32_t q, std::vector<std::string>& 
     g_rtFbs.clear();
     for (auto& kv : g_rtImgs) {
         auto p = g_rtPrev.find(kv.first);
-        if (kv.second.drawn && !kv.second.bad) {  // its content stays readable until the new twin is drawn
+        if (kv.second.drawn && !kv.second.bad && !kv.second.shared) {  // its content stays readable until the new twin is drawn
             if (p != g_rtPrev.end()) g_rtImgGrave.emplace_back(g_frames + kGraveFrames, p->second);
             g_rtPrev[kv.first] = kv.second;
         } else
@@ -324,6 +339,12 @@ static VkDescriptorSet GetRtShadow(DeviceData* dd, uint64_t setHandle, SetInfo& 
         if (vit == g_views.end()) continue;
         auto t = g_rtImgs.find(vit->second);
         if (t == g_rtImgs.end()) continue;
+        if (t->second.shared && !t->second.bad) {  // a shared depth holds another panel's: drawn at 1x from now on
+            t->second.bad = true, ++g_rtBadN, ++g_rtDepthReads;
+            if (g_rtProblemLogged++ < 40)
+                g_deferLog.push_back("panel scale: I" + std::to_string(t->second.id) +
+                                     ", a depth with a shared twin, is read by a shader: drawn at 1x from now on");
+        }
         if (t->second.bad) {  // read from the game image (drawn there since its twin was dropped)
             if (t->second.drawn) ++g_rtMissed;
             continue;
@@ -369,6 +390,10 @@ static void MirrorRtBarriers(uint32_t n, const B* ib, std::vector<B>& out) {
     for (uint32_t i = 0; i < n; ++i) {
         auto t = g_rtImgs.find((uint64_t)ib[i].image);
         if (t == g_rtImgs.end() || ib[i].subresourceRange.baseMipLevel || ib[i].subresourceRange.baseArrayLayer) continue;
+        if (t->second.shared) {  // a shared depth twin follows only the panel that drew into it last (see the pass)
+            const RtImg* rec = RtDepthRec(t->second.img);
+            if (!rec || rec->owner != (uint64_t)ib[i].image || !t->second.drawn) continue;
+        }
         B m = ib[i];
         m.image = t->second.img;
         m.subresourceRange.levelCount = 1;

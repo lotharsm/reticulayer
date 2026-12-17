@@ -334,13 +334,84 @@ static VkImageCreateInfo Image2D(VkFormat fmt, uint32_t w, uint32_t h, VkImageUs
     return ici;
 }
 
+// Memory counts: every VkDeviceMemory of the game (vkAllocateMemory) and of the layer's own images, by kind. A
+// "memory:" line goes to the log each time the total's peak grows by kMemStep, so a run that hangs or crashes still leaves
+// its last figures (with the device's heap budget, VK_EXT_memory_budget, and the process's address space).
+enum MemKind { kMemGame, kMemPanel, kMemText, kMemWorld, kMemSprites, kMemKinds };
+static const char* const kMemKindName[kMemKinds] = {"game", "panel twins", "text twins", "world passes", "sprite cache"};
+struct MemCount { int64_t bytes = 0, peak = 0; int n = 0, nPeak = 0; };
+static const int64_t kMemStep = 64ll << 20;
+static std::mutex g_memMtx;
+static std::unordered_map<uint64_t, std::pair<int64_t, int>> g_memOf;  // memory -> (bytes, kind)
+static MemCount g_mem[kMemKinds], g_memAll;
+static int64_t g_memLogged = 0;  // the total's peak at the last memory: line
+static uint32_t g_memMaxAllocs = 0;  // the device's maxMemoryAllocationCount
+static VkPhysicalDevice g_memPd = VK_NULL_HANDLE;
+static PFN_vkGetPhysicalDeviceMemoryProperties2 g_memProps2 = nullptr;  // set when the device has VK_EXT_memory_budget
+
+static std::string MemLine(const char* why) {
+    char b[1600];
+    int n;
+    {
+        std::lock_guard<std::mutex> l(g_memMtx);
+        n = snprintf(b, sizeof b, "memory (%s): %lld MB in %d allocations (peak %lld MB, %d; device limit %u)", why,
+                     (long long)(g_memAll.bytes >> 20), g_memAll.n, (long long)(g_memAll.peak >> 20), g_memAll.nPeak, g_memMaxAllocs);
+        for (int k = 0; k < kMemKinds; ++k)
+            n += snprintf(b + n, sizeof b - n, "; %s %lld MB in %d (peak %lld MB, %d)", kMemKindName[k],
+                          (long long)(g_mem[k].bytes >> 20), g_mem[k].n, (long long)(g_mem[k].peak >> 20), g_mem[k].nPeak);
+    }
+    if (g_memProps2) {
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT bp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+        VkPhysicalDeviceMemoryProperties2 mp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, &bp};
+        g_memProps2(g_memPd, &mp);
+        n += snprintf(b + n, sizeof b - n, "; heaps used/budget (whole process):");
+        for (uint32_t h = 0; h < mp.memoryProperties.memoryHeapCount && n < (int)sizeof b - 64; ++h)
+            n += snprintf(b + n, sizeof b - n, " %u%s %llu/%llu MB", h,
+                          mp.memoryProperties.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT ? " local" : "",
+                          (unsigned long long)(bp.heapUsage[h] >> 20), (unsigned long long)(bp.heapBudget[h] >> 20));
+    }
+    MEMORYSTATUSEX ms{sizeof ms};
+    if (GlobalMemoryStatusEx(&ms) && n < (int)sizeof b - 80)
+        snprintf(b + n, sizeof b - n, "; address space used %llu of %llu MB",
+                 (unsigned long long)((ms.ullTotalVirtual - ms.ullAvailVirtual) >> 20), (unsigned long long)(ms.ullTotalVirtual >> 20));
+    return b;
+}
+
+static void MemAdd(VkDeviceMemory m, VkDeviceSize size, MemKind k) {
+    bool log = false;
+    {
+        std::lock_guard<std::mutex> l(g_memMtx);
+        g_memOf[(uint64_t)m] = {(int64_t)size, k};
+        for (MemCount* c : {&g_mem[k], &g_memAll}) {
+            c->bytes += (int64_t)size, ++c->n;
+            c->peak = std::max(c->peak, c->bytes), c->nPeak = std::max(c->nPeak, c->n);
+        }
+        if (g_memAll.peak >= g_memLogged + kMemStep) g_memLogged = g_memAll.peak, log = true;
+    }
+    if (log) Log("%s", MemLine("new peak").c_str());
+}
+
+static void MemSub(VkDeviceMemory m) {
+    std::lock_guard<std::mutex> l(g_memMtx);
+    auto it = g_memOf.find((uint64_t)m);
+    if (it == g_memOf.end()) return;
+    for (MemCount* c : {&g_mem[it->second.second], &g_memAll}) c->bytes -= it->second.first, --c->n;
+    g_memOf.erase(it);
+}
+
+// the layer's own memory goes back through here (MemSub, then the driver)
+static void FreeMem(DeviceData* dd, VkDeviceMemory m) {
+    MemSub(m);
+    dd->FreeMemory(dd->device, m, nullptr);
+}
+
 // MakeImage's failure reasons by default (image, memory, bind, view)
 static const char* const kMakeImageWhy[4] = {"image creation failed", "no memory", "memory bind failed", "view creation failed"};
 // An image of the layer's own: made from `ici`, its memory (device-local, else any type) allocated and bound and, if
 // `view` is given, a 2D view of it (format ici.format, `aspect`). Each handle is stored as soon as it is made, so the
 // caller's cleanup also frees a part-made image; *bytes (if given) gets the allocation size once it is allocated.
 // Returns nullptr, or the failure reason why[0..3] for the step that failed (image, memory, bind, view).
-static const char* MakeImage(DeviceData* dd, const VkImageCreateInfo& ici, VkImage* img, VkDeviceMemory* mem,
+static const char* MakeImage(DeviceData* dd, MemKind kind, const VkImageCreateInfo& ici, VkImage* img, VkDeviceMemory* mem,
                              VkImageView* view = nullptr, VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT,
                              VkDeviceSize* bytes = nullptr, const char* const* why = kMakeImageWhy) {
     if (dd->CreateImage(dd->device, &ici, nullptr, img) != VK_SUCCESS) {
@@ -358,6 +429,7 @@ static const char* MakeImage(DeviceData* dd, const VkImageCreateInfo& ici, VkIma
         *mem = VK_NULL_HANDLE;
         return why[1];
     }
+    MemAdd(*mem, mr.size, kind);
     if (bytes) *bytes = mr.size;
     if (dd->BindImageMemory(dd->device, *img, *mem, 0) != VK_SUCCESS) return why[2];
     if (!view) return nullptr;

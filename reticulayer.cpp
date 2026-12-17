@@ -1066,9 +1066,11 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateRenderPass(VkDevice device, 
             std::lock_guard<std::mutex> l(g_st);
             std::vector<VkImageLayout>& il = g_rpInit[(uint64_t)*p];
             std::vector<VkImageLayout>& fl = g_rpFinal[(uint64_t)*p];
-            il.clear(), fl.clear();
+            std::vector<VkAttachmentLoadOp>& lo = g_rpLoad[(uint64_t)*p];
+            il.clear(), fl.clear(), lo.clear();
             for (uint32_t i = 0; i < ci->attachmentCount; ++i)
-                il.push_back(ci->pAttachments[i].initialLayout), fl.push_back(ci->pAttachments[i].finalLayout);
+                il.push_back(ci->pAttachments[i].initialLayout), fl.push_back(ci->pAttachments[i].finalLayout),
+                    lo.push_back(ci->pAttachments[i].loadOp);
         }
         static int no = 0;
         std::string s;
@@ -1257,6 +1259,7 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyRenderPass(VkDevice device, VkR
         std::lock_guard<std::mutex> l(g_st);
         g_rpInit.erase((uint64_t)rp);
         g_rpFinal.erase((uint64_t)rp);
+        g_rpLoad.erase((uint64_t)rp);
     }
     Dev(device)->DestroyRenderPass(device, rp, a);
 }
@@ -1273,9 +1276,8 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyFramebuffer(VkDevice device, Vk
         std::lock_guard<std::mutex> l(g_st);
         g_fbs.erase((uint64_t)fb);  // (EdSetFor looks a world image's depth up among the live framebuffers)
         auto it = g_rtFbs.find((uint64_t)fb);
-        if (it != g_rtFbs.end()) {
-            if (g_rtQueues2) g_rtFbGrave.emplace_back(g_frames + kGraveFrames, it->second.fb);
-            else g_rtFbDone.emplace_back(g_submits, it->second.fb);
+        if (it != g_rtFbs.end()) {  // freed with the game's (see vkDestroyImage)
+            Dev(device)->DestroyFramebuffer(device, it->second.fb, nullptr);
             g_rtFbs.erase(it);
         }
         g_rtFbCi.erase((uint64_t)fb);
@@ -1786,7 +1788,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkBeginCommandBuffer(VkCommandBuffer
 static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdBeginRenderPass(VkCommandBuffer cb, const VkRenderPassBeginInfo* rp,
                                                             VkSubpassContents contents) {
     VkRenderPassBeginInfo redirected{};
-    std::vector<VkImageMemoryBarrier> inits;
+    std::vector<VkImageMemoryBarrier> inits, depthBars;  // depthBars: shared depth twins (GetRtDepth)
+    std::vector<std::pair<VkImageAspectFlags, VkClearDepthStencilValue>> depthClears;  // done inside the twin pass
     uint32_t rk = 0;
     VkViewport vp{};
     VkRect2D sc{};
@@ -1857,11 +1860,39 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdBeginRenderPass(VkCommandBuffer cb,
             auto rpi = g_rpInit.find((uint64_t)rp->renderPass);
             const std::vector<VkImageLayout>& ils =
                 rpi != g_rpInit.end() && rpi->second.size() == rf.imgs.size() ? rpi->second : rf.initLayouts;
+            auto rpl = g_rpLoad.find((uint64_t)rp->renderPass);
             bool flip = false;
             for (size_t i = 0; i < rf.imgs.size(); ++i) {
                 auto t = g_rtImgs.find(rf.imgs[i]);
                 if (t == g_rtImgs.end()) continue;
                 const VkImageLayout il = i < ils.size() ? ils[i] : VK_IMAGE_LAYOUT_UNDEFINED;
+                if (t->second.shared) {
+                    // a shared depth twin: kept as it is while this panel drew into it last and the game has not
+                    // cleared its depth since (its barriers were mirrored); else the content is another panel's or
+                    // stale, so it starts from UNDEFINED (after the last pass's writes) and, if the pass loads it,
+                    // gets the game's last clear of this panel's depth.
+                    // shortcut: ownership follows recording order, as the twins' layouts do (the game records and
+                    // submits one command buffer at a time)
+                    RtImg* rec = RtDepthRec(t->second.img);
+                    const bool keep = rec && rec->owner == rf.imgs[i] && t->second.drawn && !t->second.clearPending;
+                    if (rec) rec->owner = rf.imgs[i];
+                    if (keep) continue;
+                    VkImageMemoryBarrier ib{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+                    ib.srcQueueFamilyIndex = ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    ib.image = t->second.img;
+                    ib.subresourceRange = {t->second.aspect, 0, 1, 0, 1};
+                    ib.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+                    ib.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+                    ib.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+                    ib.newLayout = il;
+                    depthBars.push_back(ib);  // (an UNDEFINED initial layout: a memory barrier, see below)
+                    const bool load = rpl != g_rpLoad.end() && i < rpl->second.size() && rpl->second[i] == VK_ATTACHMENT_LOAD_OP_LOAD;
+                    if (load && t->second.clearPending) depthClears.push_back({t->second.aspect, t->second.clearV});
+                    else if (load) ++g_rtDepthNoClear;  // another panel drew into it since, and no new clear: content lost
+                    t->second.clearPending = false;
+                    t->second.inited = t->second.drawn = true;
+                    continue;
+                }
                 if (!t->second.inited && il != VK_IMAGE_LAYOUT_UNDEFINED && il != VK_IMAGE_LAYOUT_PREINITIALIZED) {
                     VkImageMemoryBarrier ib{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
                     ib.srcQueueFamilyIndex = ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -1901,7 +1932,7 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdBeginRenderPass(VkCommandBuffer cb,
             for (auto& img : it->second.imgs) {
                 auto t = g_rtImgs.find(img);
                 BuryRtPrev(img);
-                if (t != g_rtImgs.end() && !t->second.bad) {
+                if (t != g_rtImgs.end() && !t->second.bad && !t->second.shared) {  // (a shared depth: see MakeRtFb)
                     t->second.bad = true, ++g_rtBadN;
                     StaleRtShadows();
                     if (g_rtProblemLogged++ < 40)
@@ -1920,8 +1951,32 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdBeginRenderPass(VkCommandBuffer cb,
     if (!inits.empty())
         dd->CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr,
                                (uint32_t)inits.size(), inits.data());
+    if (!depthBars.empty()) {
+        std::vector<VkImageMemoryBarrier> ib;
+        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        mb.srcAccessMask = depthBars[0].srcAccessMask, mb.dstAccessMask = depthBars[0].dstAccessMask;
+        for (auto& b : depthBars)
+            if (b.newLayout != VK_IMAGE_LAYOUT_UNDEFINED) ib.push_back(b);
+        dd->CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
+                               ib.size() < depthBars.size() ? 1 : 0, &mb, 0, nullptr, (uint32_t)ib.size(), ib.data());
+    }
     dd->CmdBeginRenderPass(cb, rk ? &redirected : rp, contents);
     GtStamp(dd, cb, kGtPassBegin << 8 | 255);
+    if (!depthClears.empty()) {
+        // shortcut: the clear goes to the first subpass's depth attachment, the only one the game's panel passes have
+        std::lock_guard<std::mutex> l(g_st);
+        if (contents != VK_SUBPASS_CONTENTS_INLINE) g_rtDepthNoClear += depthClears.size();  // not allowed there
+        else {
+            for (auto& c : depthClears) {
+                VkClearAttachment ca{c.first, 0, {}};
+                ca.clearValue.depthStencil = c.second;
+                VkClearRect cr{redirected.renderArea, 0, 1};
+                dd->CmdClearAttachments(cb, 1, &ca, 1, &cr);
+            }
+            if (!g_rtDepthClears) g_deferLog.push_back("panel scale: a depth clear repeated on a twin (a panel drawn with depth)");
+            g_rtDepthClears += depthClears.size();
+        }
+    }
     if (rk) {
         if (vpSet) {
             const VkViewport v = ScaleViewport(vp, rk);
@@ -2028,7 +2083,6 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkQueueSubmit(VkQueue q, uint32_t n,
     for (uint32_t i = 0; i < n; ++i) SpSubmitted(si[i].pCommandBuffers, si[i].commandBufferCount);
     FlushDeferLog();
     const VkResult r = Dev(q)->QueueSubmit(q, n, si, f);
-    if (r == VK_SUCCESS) RtSubmitted(q);
     return r;
 }
 
@@ -2044,14 +2098,12 @@ static void TwinsSubmitted2(uint32_t n, const VkSubmitInfo2* si) {
 static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkQueueSubmit2(VkQueue q, uint32_t n, const VkSubmitInfo2* si, VkFence f) {
     TwinsSubmitted2(n, si);
     const VkResult r = Dev(q)->QueueSubmit2(q, n, si, f);
-    if (r == VK_SUCCESS) RtSubmitted(q);
     return r;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkQueueSubmit2KHR(VkQueue q, uint32_t n, const VkSubmitInfo2* si, VkFence f) {
     TwinsSubmitted2(n, si);
     const VkResult r = Dev(q)->QueueSubmit2KHR(q, n, si, f);
-    if (r == VK_SUCCESS) RtSubmitted(q);
     return r;
 }
 
@@ -2192,7 +2244,17 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkUnmapMemory(VkDevice device, VkDeviceM
     Dev(device)->UnmapMemory(device, m);
 }
 
+static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkAllocateMemory(VkDevice device, const VkMemoryAllocateInfo* ai,
+                                                            const VkAllocationCallbacks* a, VkDeviceMemory* m) {
+    VkResult r = Dev(device)->AllocateMemory(device, ai, a, m);
+    if (r == VK_SUCCESS) MemAdd(*m, ai->allocationSize, kMemGame);
+    else Log("vkAllocateMemory: the game's %llu MB (type %u) FAILED (%d); %s", (unsigned long long)(ai->allocationSize >> 20),
+             ai->memoryTypeIndex, (int)r, MemLine("then").c_str());
+    return r;
+}
+
 static VKAPI_ATTR void VKAPI_CALL Layer_vkFreeMemory(VkDevice device, VkDeviceMemory m, const VkAllocationCallbacks* a) {
+    MemSub(m);
     if (TrackUploads()) {
         std::lock_guard<std::mutex> l(g_st);
         g_memMap.erase((uint64_t)m);
@@ -2225,9 +2287,13 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyImage(VkDevice device, VkImage 
         std::lock_guard<std::mutex> l(g_st);
         if (g_redraw) BuryTwin((uint64_t)img);
         auto t = g_rtImgs.find((uint64_t)img);
+        // freed at once: the game may destroy an image only once its submitted work on it is done (Vulkan spec), and its
+        // twin was used only in that work. The first-launch expansion import destroys some 500 panels between two
+        // submits, so twins kept until a fence after the next submit held 200 MB and more.
+        // shortcut: trusts the game to follow that rule (it has in every run); a game that breaks it would need the
+        // twins kept until a fence again
         if (t != g_rtImgs.end()) {
-            if (g_rtQueues2) g_rtImgGrave.emplace_back(g_frames + kGraveFrames, t->second);
-            else g_rtImgDone.emplace_back(g_submits, t->second);
+            FreeRtImg(Dev(device), t->second), ++g_rtFreed;
             g_rtImgs.erase(t);
             StaleRtShadows();
         }
@@ -2314,6 +2380,15 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdClearDepthStencilImage(VkCommandBuf
     // panel_scale=: the clear is repeated on the twin, as colour clears are. A panel drawn with depth testing (the
     // game's event inset, a small 3D view, clears its depth this way and loads it in the pass) otherwise draws into a
     // twin depth that was never cleared, and nothing passes the depth test: the inset stayed grey.
+    // A shared depth twin (GetRtDepth) is not cleared here: the value is kept and the twin pass clears it.
+    if (g_panelScale && v) {
+        std::lock_guard<std::mutex> l(g_st);
+        auto t = g_rtImgs.find((uint64_t)img);
+        if (t != g_rtImgs.end() && t->second.shared) {
+            t->second.clearPending = true, t->second.clearV = *v;
+            return;
+        }
+    }
     std::vector<VkImageSubresourceRange> rr;
     if (VkImage twin = RtClearTwin(img, n, r, rr)) {
         Dev(cb)->CmdClearDepthStencilImage(cb, twin, il, v, (uint32_t)rr.size(), rr.data());
@@ -2413,8 +2488,6 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyDevice(VkDevice device, const V
         g_rtFbs.clear();
         for (auto& g : g_rtFbGrave) dd->DestroyFramebuffer(device, g.second, nullptr);
         g_rtFbGrave.clear();
-        for (auto& g : g_rtFbDone) dd->DestroyFramebuffer(device, g.second, nullptr);
-        g_rtFbDone.clear();
         // the pools are gone already: their sets are not freed one by one
         for (auto& g : g_edGrave) g.second.ds = g.second.fds = g.second.pds = g.second.mds = VK_NULL_HANDLE, EdFree(dd, g.second);
         g_edGrave.clear();
@@ -2446,17 +2519,15 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyDevice(VkDevice device, const V
         g_rtImgs.clear();
         for (auto& g : g_rtImgGrave) FreeRtImg(dd, g.second);
         g_rtImgGrave.clear();
-        for (auto& g : g_rtImgDone) FreeRtImg(dd, g.second);
-        g_rtImgDone.clear();
         for (auto& kv : g_rtPrev) FreeRtImg(dd, kv.second);
         g_rtPrev.clear(), g_rtFbCi.clear();
+        for (auto& kv : g_rtDepth) FreeRtImg(dd, kv.second.first);  // (none left once every panel has freed its share)
+        g_rtDepth.clear();
         // world twins of #15 pipelines and modules the game left alive; handles of the dying device forgotten
         for (auto& kv : g_worldPipe) dd->DestroyPipeline(device, kv.second, nullptr);
         for (auto& kv : g_worldModule) dd->DestroyShaderModule(device, kv.second, nullptr);
         g_worldPipe.clear(), g_worldModule.clear(), g_worldSrc.clear(), g_seamModules.clear();
-        g_images.clear(), g_views.clear(), g_rpInit.clear(), g_rpFinal.clear(), g_swapchains.clear();
-        if (g_rtFence) dd->DestroyFence(device, g_rtFence, nullptr);
-        g_rtFence = VK_NULL_HANDLE, g_rtFenceAt = 0, g_rtQueue = VK_NULL_HANDLE;
+        g_images.clear(), g_views.clear(), g_rpInit.clear(), g_rpFinal.clear(), g_rpLoad.clear(), g_swapchains.clear();
         // sprite_cache=: the copies (their sets went with the pools) and the bake's objects
         auto spDrop = [&](SpCopy& c) {
             for (int k = 0; k < 2; ++k) c.bakeDs[k] = c.rdDs[k] = VK_NULL_HANDLE;
@@ -2563,6 +2634,7 @@ static PFN_vkVoidFunction DeviceIntercept(const char* n) {
     X(vkBindBufferMemory2)
     X(vkMapMemory)
     X(vkUnmapMemory)
+    X(vkAllocateMemory)
     X(vkFreeMemory)
     X(vkCmdCopyBufferToImage)
     X(vkCmdCopyBufferToImage2)
@@ -2773,6 +2845,17 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateDevice(VkPhysicalDevice pd, 
         dd->tsPeriod = props.limits.timestampPeriod;
         g_spSubPix = props.limits.subPixelPrecisionBits ? props.limits.subPixelPrecisionBits : 8;
         dd->tsOk = props.limits.timestampComputeAndGraphics == VK_TRUE;
+        g_memMaxAllocs = props.limits.maxMemoryAllocationCount;
+        // the memory: lines' heap figures, when the device has VK_EXT_memory_budget (queried, need not be enabled)
+        auto enumExt = (PFN_vkEnumerateDeviceExtensionProperties)id->gipa(inst, "vkEnumerateDeviceExtensionProperties");
+        uint32_t ne = 0;
+        if (enumExt && enumExt(pd, nullptr, &ne, nullptr) == VK_SUCCESS) {
+            std::vector<VkExtensionProperties> ex(ne);
+            if (enumExt(pd, nullptr, &ne, ex.data()) == VK_SUCCESS)
+                for (auto& e : ex)
+                    if (!strcmp(e.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) && props.apiVersion >= VK_API_VERSION_1_1)
+                        g_memPd = pd, g_memProps2 = (PFN_vkGetPhysicalDeviceMemoryProperties2)id->gipa(inst, "vkGetPhysicalDeviceMemoryProperties2");
+        }
         char b[400];
         snprintf(b, sizeof b, "%s (driver 0x%x, Vulkan %u.%u.%u)", props.deviceName, props.driverVersion,
                  VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion),

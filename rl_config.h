@@ -121,7 +121,16 @@ struct RtImg {
     bool inited = false;  // its layout has been set (by a mirrored barrier or before its first pass)
     bool drawn = false, bad = false;
     int id = -1;
+    // a depth twin shared by every panel of its size (g_rtDepth): the game's depth clear is kept here and done inside
+    // the twin pass (clearPending), as the content of the shared image belongs to whichever panel drew last
+    bool shared = false, clearPending = false;
+    VkClearDepthStencilValue clearV{};
+    uint64_t owner = 0;  // (the g_rtDepth record) the game image whose pass drew into it last
 };
+// shared depth twins: (format, usage, flags, w, h, q) -> the twin and how many panels' RtImg refer to it
+static std::map<std::tuple<uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t>, std::pair<RtImg, int>> g_rtDepth;
+static uint64_t g_rtDepthMade = 0, g_rtDepthShared = 0, g_rtDepthNoClear = 0, g_rtDepthReads = 0;  // made; panels given one;
+// passes that load it uncleared; panels whose depth a shader read (GetRtShadow)
 struct RtFb {
     VkFramebuffer fb = VK_NULL_HANDLE;
     uint32_t q = 0, w = 0, h = 0;
@@ -150,22 +159,10 @@ static std::vector<std::pair<uint64_t, RtImg>> g_rtImgGrave;
 // pass draws into the new twin, so that a panel the game drew only once keeps its content
 static std::unordered_map<uint64_t, RtImg> g_rtPrev;
 static std::vector<std::pair<uint64_t, VkFramebuffer>> g_rtFbGrave;
-// The twins (and twin framebuffers) of game images and framebuffers the game destroyed, with the submit count at that
-// time: every use of them was submitted by then, so each is freed once the GPU has finished those submits (g_rtFence,
-// RtSubmitted). Not kGraveFrames presents later: the first-launch expansion import remakes its panels thousands of
-// times between presents, and the waiting twins filled video memory (a hang).
-static std::vector<std::pair<uint64_t, RtImg>> g_rtImgDone;
-static std::vector<std::pair<uint64_t, VkFramebuffer>> g_rtFbDone;
-static uint64_t g_submits = 0;              // the game's vkQueueSubmit* calls (while panel_scale is on)
-static VkFence g_rtFence = VK_NULL_HANDLE;  // put behind the g_rtFenceAt-th submit
-static uint64_t g_rtFenceAt = 0;            // 0: no fence in flight
-static VkQueue g_rtQueue = VK_NULL_HANDLE;  // the queue the game submits to
-// shortcut: the fence covers one queue; once the game submits on a second one, destroyed panels go to the frame graves
-// again (upgrade to a fence per queue if a game does that)
-static bool g_rtQueues2 = false;
-static uint64_t g_rtFreedGpu = 0;  // twins freed by RtSubmitted
+static uint64_t g_rtFreed = 0;  // twins freed with their game images (vkDestroyImage)
 static std::unordered_map<uint64_t, std::vector<VkImageLayout>> g_rpInit;  // render pass -> initial layout per attachment
 static std::unordered_map<uint64_t, std::vector<VkImageLayout>> g_rpFinal;  // render pass -> final layout per attachment
+static std::unordered_map<uint64_t, std::vector<VkAttachmentLoadOp>> g_rpLoad;  // render pass -> load op per attachment (depth, or stencil if it has none)
 // frame_stats=1 (debug): logs the frame rate once a second (frames, mean and worst frame time, draws per frame,
 // override on/off), to measure what the filters cost.
 static bool g_frameStats = false;

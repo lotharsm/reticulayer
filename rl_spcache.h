@@ -143,7 +143,7 @@ static void SpFree(DeviceData* dd, SpCopy& c) {
         if (c.src[k]) dd->DestroyImageView(dd->device, c.src[k], nullptr);
         if (c.view[k]) dd->DestroyImageView(dd->device, c.view[k], nullptr);
         if (c.img[k]) dd->DestroyImage(dd->device, c.img[k], nullptr);
-        if (c.mem[k]) dd->FreeMemory(dd->device, c.mem[k], nullptr);
+        if (c.mem[k]) FreeMem(dd, c.mem[k]);
     }
     c = SpCopy{};
 }
@@ -198,7 +198,7 @@ static std::string SpMake(DeviceData* dd, VkCommandBuffer cb, const SpKey& key) 
         const VkImageCreateInfo ici = Image2D(k ? VK_FORMAT_R8G8_UNORM : SpColFmt(), c.w, c.h,
                                               VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
         VkDeviceSize bytes = 0;
-        why = MakeImage(dd, ici, &c.img[k], &c.mem[k], &c.view[k], VK_IMAGE_ASPECT_COLOR_BIT, &bytes);
+        why = MakeImage(dd, kMemSprites, ici, &c.img[k], &c.mem[k], &c.view[k], VK_IMAGE_ASPECT_COLOR_BIT, &bytes);
         c.bytes += bytes;
         if (why) break;
         VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};  // our view of the game's texture k (the bake reads it)

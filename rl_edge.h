@@ -20,17 +20,17 @@ static void EdFree(DeviceData* dd, EdCopy& c) {
     if (c.mds && c.mpool) dd->FreeDescriptorSets(dd->device, c.mpool, 1, &c.mds);
     if (c.mview) dd->DestroyImageView(dd->device, c.mview, nullptr);
     if (c.mimg) dd->DestroyImage(dd->device, c.mimg, nullptr);
-    if (c.mmem) dd->FreeMemory(dd->device, c.mmem, nullptr);
+    if (c.mmem) FreeMem(dd, c.mmem);
     if (c.pview) dd->DestroyImageView(dd->device, c.pview, nullptr);
     if (c.cview) dd->DestroyImageView(dd->device, c.cview, nullptr);
     if (c.pimg) dd->DestroyImage(dd->device, c.pimg, nullptr);
-    if (c.pmem) dd->FreeMemory(dd->device, c.pmem, nullptr);
+    if (c.pmem) FreeMem(dd, c.pmem);
     if (c.fview) dd->DestroyImageView(dd->device, c.fview, nullptr);
     if (c.fimg) dd->DestroyImage(dd->device, c.fimg, nullptr);
-    if (c.fmem) dd->FreeMemory(dd->device, c.fmem, nullptr);
+    if (c.fmem) FreeMem(dd, c.fmem);
     if (c.view) dd->DestroyImageView(dd->device, c.view, nullptr);
     if (c.img) dd->DestroyImage(dd->device, c.img, nullptr);
-    if (c.mem) dd->FreeMemory(dd->device, c.mem, nullptr);
+    if (c.mem) FreeMem(dd, c.mem);
     c = EdCopy{};
 }
 // edge_depth=: the Rule's depth-edge and crease fields from the settings: the depth twin and the mask pass
@@ -145,7 +145,7 @@ static EdCopy* EdCopyFor(DeviceData* dd, uint64_t depth) {
     if (!why) {
         const ImageInfo& info = ii->second;
         VkImageCreateInfo ici = Image2D(VK_FORMAT_D32_SFLOAT, info.w, info.h, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
-        why = MakeImage(dd, ici, &c.img, &c.mem, &c.view, VK_IMAGE_ASPECT_DEPTH_BIT);
+        why = MakeImage(dd, kMemWorld, ici, &c.img, &c.mem, &c.view, VK_IMAGE_ASPECT_DEPTH_BIT);
         if (!why && g_creaseFlags) {  // crease_flags=: the flag image, 2 texels larger on every side, rounded up to 8
             c.fw = (info.w + 4 + 7) / 8 * 8, c.fh = (info.h + 4 + 7) / 8 * 8;
             VkImageCreateInfo fci = ici;
@@ -154,7 +154,7 @@ static EdCopy* EdCopyFor(DeviceData* dd, uint64_t depth) {
             fci.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
             static const char* const kWhy[4] = {"flag image creation failed", "no memory for the flags",
                                                 "flag memory bind failed", "flag view creation failed"};
-            why = MakeImage(dd, fci, &c.fimg, &c.fmem, &c.fview, VK_IMAGE_ASPECT_COLOR_BIT, nullptr, kWhy);
+            why = MakeImage(dd, kMemWorld, fci, &c.fimg, &c.fmem, &c.fview, VK_IMAGE_ASPECT_COLOR_BIT, nullptr, kWhy);
         }
         if (!why && g_eaPrepass) {  // edge_aa_prepass=: the products image, 2 texels larger on every side, rounded up to 8
             c.pw = (info.w + 4 + 7) / 8 * 8, c.ph = (info.h + 4 + 7) / 8 * 8;
@@ -164,7 +164,7 @@ static EdCopy* EdCopyFor(DeviceData* dd, uint64_t depth) {
             pci.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
             static const char* const kWhy[4] = {"products image creation failed", "no memory for the products",
                                                 "products memory bind failed", "products view creation failed"};
-            why = MakeImage(dd, pci, &c.pimg, &c.pmem, &c.pview, VK_IMAGE_ASPECT_COLOR_BIT, nullptr, kWhy);
+            why = MakeImage(dd, kMemWorld, pci, &c.pimg, &c.pmem, &c.pview, VK_IMAGE_ASPECT_COLOR_BIT, nullptr, kWhy);
         }
         if (!why && g_creaseMask) {  // crease_mask=: the mask image, the depth's size rounded up to 8
             c.mw = (info.w + 7) / 8 * 8, c.mh = (info.h + 7) / 8 * 8;
@@ -174,7 +174,7 @@ static EdCopy* EdCopyFor(DeviceData* dd, uint64_t depth) {
             mci.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
             static const char* const kWhy[4] = {"mask image creation failed", "no memory for the mask",
                                                 "mask memory bind failed", "mask view creation failed"};
-            why = MakeImage(dd, mci, &c.mimg, &c.mmem, &c.mview, VK_IMAGE_ASPECT_COLOR_BIT, nullptr, kWhy);
+            why = MakeImage(dd, kMemWorld, mci, &c.mimg, &c.mmem, &c.mview, VK_IMAGE_ASPECT_COLOR_BIT, nullptr, kWhy);
         }
         auto alloc = [&](VkDescriptorSetLayout lay, VkDescriptorSet& ds, VkDescriptorPool& pool) {
             Shadow sh;
