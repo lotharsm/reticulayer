@@ -1145,53 +1145,6 @@ int main(int argc, char** argv) {
         }
         vkUpdateDescriptorSets(dev, 2, wr, 0, nullptr);
         const uint8_t* want = texQData + 7 * 4;  // texel (1,1)
-        // the 64x3 target's pass: each row shows the panel 1:1 (sets[1]); then copied to the readback buffer
-        auto drawTarget = [&]() {
-            VkClearValue clear{};
-            VkRenderPassBeginInfo rpbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-            rpbi.renderPass = rp;
-            rpbi.framebuffer = fb;
-            rpbi.renderArea = {{0, 0}, {W, H}};
-            rpbi.clearValueCount = 1;
-            rpbi.pClearValues = &clear;
-            vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
-            VkDeviceSize off = 0;
-            vkCmdBindVertexBuffers(cb, 0, 1, &vbuf, &off);
-            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pl, 0, 1, &sets[1], 0, nullptr);
-            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeTarget);
-            vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_VERTEX_BIT, 0, 64, identity);
-            for (uint32_t row = 0; row < H; ++row) {
-                VkViewport vp{0, (float)row, (float)W, 1, 0, 1};
-                VkRect2D sc{{0, (int32_t)row}, {W, 1}};
-                vkCmdSetViewport(cb, 0, 1, &vp);
-                vkCmdSetScissor(cb, 0, 1, &sc);
-                vkCmdDraw(cb, 6, 1, 0, 0);
-            }
-            vkCmdEndRenderPass(cb);
-            VkBufferImageCopy bic{};
-            bic.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            bic.imageExtent = {W, H, 1};
-            vkCmdCopyImageToBuffer(cb, target, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback, 1, &bic);
-        };
-        // each row: texel (1,1) in its first n pixels, cleared after
-        auto checkTarget = [&](const char* name, int run, uint32_t n) {
-            const uint8_t* px = (const uint8_t*)readPtr;
-            for (uint32_t row = 0; row < H; ++row) {
-                std::string pat;
-                int bad = 0, coloured = 0;
-                for (uint32_t x = 0; x < W; ++x) {
-                    const uint8_t* g = px + (row * W + x) * 4;
-                    bool ok = true;
-                    for (int ch = 0; ch < 4; ++ch) ok &= abs(g[ch] - (x < n ? want[ch] : 0)) <= 1;
-                    bad += !ok;
-                    coloured += g[3] != 0;
-                    pat += !ok ? 'X' : g[3] ? '#' : '.';
-                }
-                failures += bad != 0;
-                printf("%-15s run %d row %u %s (%d coloured, want %u) -> %s\n", name, run, row, pat.c_str(), coloured, n,
-                       bad ? "FAIL" : "ok");
-            }
-        };
         for (int rep = 0; rep < 2; ++rep) {
             CHECK(vkBeginCommandBuffer(cb, &cbbi));
             VkClearValue clear{};
@@ -1293,11 +1246,48 @@ int main(int argc, char** argv) {
             vkCmdSetViewport(cb, 0, 1, &pvp);
             vkCmdDraw(cb, 6, 1, 0, 0);
             vkCmdEndRenderPass(cb);
-            drawTarget();
+            rpbi.renderPass = rp;
+            rpbi.framebuffer = fb;
+            rpbi.renderArea = {{0, 0}, {W, H}};
+            rpbi.clearValueCount = 1;
+            rpbi.pClearValues = &clear;
+            vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+            vkCmdBindVertexBuffers(cb, 0, 1, &vbuf, &off);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pl, 0, 1, &sets[1], 0, nullptr);
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeTarget);
+            vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_VERTEX_BIT, 0, 64, identity);
+            for (uint32_t row = 0; row < H; ++row) {
+                VkViewport vp{0, (float)row, (float)W, 1, 0, 1};
+                VkRect2D sc{{0, (int32_t)row}, {W, 1}};
+                vkCmdSetViewport(cb, 0, 1, &vp);
+                vkCmdSetScissor(cb, 0, 1, &sc);
+                vkCmdDraw(cb, 6, 1, 0, 0);
+            }
+            vkCmdEndRenderPass(cb);
+            VkBufferImageCopy bic{};
+            bic.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            bic.imageExtent = {W, H, 1};
+            vkCmdCopyImageToBuffer(cb, target, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback, 1, &bic);
             CHECK(vkEndCommandBuffer(cb));
             CHECK(vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE));
             CHECK(vkDeviceWaitIdle(dev));
-            checkTarget(pd ? "panel+depth" : "panel", rep + 1, 22);
+            const uint8_t* px = (const uint8_t*)readPtr;
+            for (uint32_t row = 0; row < H; ++row) {
+                std::string pat;
+                int bad = 0, coloured = 0;
+                for (uint32_t x = 0; x < W; ++x) {
+                    const uint8_t* g = px + (row * W + x) * 4;
+                    const bool in = x < 22;
+                    bool ok = true;
+                    for (int ch = 0; ch < 4; ++ch) ok &= abs(g[ch] - (in ? want[ch] : 0)) <= 1;
+                    bad += !ok;
+                    coloured += g[3] != 0;
+                    pat += !ok ? 'X' : g[3] ? '#' : '.';
+                }
+                failures += bad != 0;
+                printf("%-15s run %d row %u %s (%d coloured, want 22) -> %s\n", pd ? "panel+depth" : "panel", rep + 1, row, pat.c_str(), coloured,
+                       bad ? "FAIL" : "ok");
+            }
         }
         // OVTEST_PANEL_READBACK set: as the game saving a lot or Sim picture, the panel is copied to a buffer (after a
         // barrier to the transfer layout). The layer first scales the twin into it (nearest), so each row must hold the
