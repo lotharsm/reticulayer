@@ -290,7 +290,7 @@ the values the proxy writes as the second line of `reticulayer_proxy.log`, plus 
 |---|---|---|
 | `res_1080_15x` (proxy) | the two code places that read a mode's size (`.text`) | in game: the 1.5x UI at 1920x1080 (2026-12-10); the code search finds and patches both places (log, 2026-12-17) |
 | `fast_sprites` (proxy) | the sprite conversion, the colour-key test and its thunk (`.text`) | in game: 0 pixels differ from the game's conversion (2026-12-13, again 2026-12-17) |
-| `native_res` (proxy) | the default mode name (`.rdata`) and the fallback that gives it (`.text`) | both found once, at VA 0x97EDAC and 0x4325E0 (2026-12-18); not yet run in the game |
+| `native_res` (proxy) | the default mode name (`.rdata`) and the fallback that gives it (`.text`) | in game under Proton: the first start at the screen's resolution (2026-12-18); both found once, at VA 0x97EDAC and 0x4325E0 (2026-12-18) |
 | SimsModLoader call (proxy) | a `ret` byte in `.text`, the `winmm` import `timeGetTime` | in game with SimsModLoader 1.4.7: every mod loads (2026-12-12) |
 | shader recognition (layer) | the 33 SPIR-V modules in `Sims.exe` (`known_shaders.h`) | in game: all 33 recognised |
 
