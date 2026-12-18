@@ -1524,7 +1524,7 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkUpdateDescriptorSetWithTemplateKHR(VkD
     TemplateUpdated(set);
 }
 
-// swap_images (see Layer_vkGetPhysicalDeviceSurfaceCapabilitiesKHR): whether the game asked for the surface's
+// swapchain images (see Layer_vkGetPhysicalDeviceSurfaceCapabilitiesKHR): whether the game asked for the surface's
 // capabilities through the hook at all
 static volatile LONG g_swapAsked = 0;
 
@@ -1533,7 +1533,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateSwapchainKHR(VkDevice device
     const VkResult r = Dev(device)->CreateSwapchainKHR(device, ci, a, p);
     static volatile LONG unasked = 0;  // logged once
     if (r == VK_SUCCESS && !g_swapAsked && !InterlockedExchange(&unasked, 1))
-        Log("swap_images: NOT applied: the game made a swapchain without asking for the surface's capabilities through "
+        Log("swapchain images: NOT applied: the game made a swapchain without asking for the surface's capabilities through "
             "vkGetPhysicalDeviceSurfaceCapabilitiesKHR (another game version?)");
     if (r == VK_SUCCESS) {
         {
@@ -2702,12 +2702,12 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyInstance(VkInstance instance, c
     Log("vkDestroyInstance");
 }
 
-// swap_images (always on): the surface reports at least 3 as its minImageCount. With the 2 images the game asks for
-// (FIFO), its CPU work and the GPU's run one after the other; once both together pass one refresh, every frame waits
-// for a second vblank (30 fps). The game raises its count to minImageCount (capped at maxImageCount) and makes one
-// colour+depth framebuffer per image it gets, so it asks for 3 itself and draws into all of them; nothing in Sims.exe
-// changes. (Asking the driver for 3 behind the game's back left the third image without a framebuffer, and the game
-// crashed.) A surface whose maxImageCount is 1 or 2 is left alone.
+// three swapchain images (always on): the surface reports at least 3 as its minImageCount. With the 2 images the game
+// asks for (FIFO), its CPU work and the GPU's run one after the other; once both together pass one refresh, every frame
+// waits for a second vblank (30 fps). The game raises its count to minImageCount (capped at maxImageCount) and makes
+// one colour+depth framebuffer per image it gets, so it asks for 3 itself and draws into all of them; nothing in
+// Sims.exe changes. (Asking the driver for 3 behind the game's back left the third image without a framebuffer, and the
+// game crashed.) A surface whose maxImageCount is 1 or 2 is left alone.
 static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice pd, VkSurfaceKHR surface,
                                                                                        VkSurfaceCapabilitiesKHR* caps) {
     InstanceData* id = Inst(pd);
@@ -2729,9 +2729,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkGetPhysicalDeviceSurfaceCapabiliti
     if (fits && real < 3) caps->minImageCount = 3;
     if (!logged) {
         logged = true;
-        if (fits) Log("swap_images: the surface's minImageCount %u given as %u (maxImageCount %u): the game asks for that many swapchain images",
+        if (fits) Log("swapchain images: the surface's minImageCount %u given as %u (maxImageCount %u): the game asks for that many swapchain images",
                       real, caps->minImageCount, caps->maxImageCount);
-        else Log("swap_images: NOT applied: the surface allows at most %u swapchain images", caps->maxImageCount);
+        else Log("swapchain images: NOT applied: the surface allows at most %u swapchain images", caps->maxImageCount);
     }
     return r;
 }

@@ -74,7 +74,7 @@ struct InstanceData {
     PFN_vkDestroyInstance DestroyInstance;
     PFN_vkGetPhysicalDeviceProperties GetPhysicalDeviceProperties;
     PFN_vkGetPhysicalDeviceMemoryProperties GetPhysicalDeviceMemoryProperties;
-    PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR GetPhysicalDeviceSurfaceCapabilitiesKHR;  // swap_images; null without VK_KHR_surface
+    PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR GetPhysicalDeviceSurfaceCapabilitiesKHR;  // three swapchain images; null without VK_KHR_surface
 };
 
 // the next layer's device functions the layer calls: one list for the members of DeviceData and for their loading in
