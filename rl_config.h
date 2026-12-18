@@ -451,8 +451,8 @@ static bool g_upscaleBranch = false;  // upscale_branch= (built in 1): skip the 
 static float g_upscaleSoft = 0;     // upscale_soft=: how far the upscale twins move towards bilinear (softer edges)
 static uint64_t g_smoothDraws = 0, g_shadowAllocs = 0, g_shadowRefills = 0, g_shadowFails = 0;
 
-// Built-in defaults: the setup confirmed in game. Each feature runs with the value here; reticulayer.ini only switches
-// it on or off (see Ini below).
+// Built-in defaults: the setup confirmed in game. Each feature runs with the value here; only the test harness
+// switches it or changes the value (see Ini below).
 static const wchar_t kDefSmooth[] = L"21:0.0 22:0.0 23:0.0 26:0.0 27:0.0 28:0.0 31:0.0";
 static const wchar_t kDefOutline[] = L"21 22 23 26 27 28 31";
 static const wchar_t kDefSoften[] = L"22";
@@ -486,25 +486,26 @@ static const wchar_t kDefPortraits[] = L"0 0.4 180x135"; // family portraits: no
 // Fixed values (Ini::Fix: end_bias, upscale_text_atlas, text_redraw_gate, text_redraw_atlas, panel_scale_skip) and
 // world_any_size are read only from [test].
 
-// reticulayer.ini. The game's [filter] section only switches features on and off: a key set to 0 turns its feature
-// off, any other number (or a missing key) leaves it on with the built-in value above; defaults=0 makes missing keys
-// off, enabled=0 turns the override off. Target lists, strengths and variants are not read from it. The test harness
-// (RETICULAYER_FORCE=1 outside Sims.exe) reads a [test] section instead, where each key keeps its full value (shader
-// lists, strengths, debug values) and a missing key falls back as in the game; with
+// reticulayer.ini. In the game's [filter] section the layer reads only enabled (0: the override starts off and
+// panel_scale is off) and the debug keys; every feature runs as built in above (the proxy reads its own keys,
+// res_1080_15x, native_res and fast_sprites). The test harness (RETICULAYER_FORCE=1 outside Sims.exe) reads a [test]
+// section instead, where each feature has its key with its full value (shader lists, strengths, debug values),
+// defaults=0 makes missing keys off, and a missing key otherwise falls back to the built-in value; with
 // RETICULAYER_GAME_INI=1 the harness reads [filter] as the game does.
 struct Ini {
     std::wstring path = g_dllDir + L"\\reticulayer.ini";
     const wchar_t* sec = g_testIni ? L"test" : L"filter";
-    bool defs = Int(L"defaults", 1) != 0;
+    bool defs = !g_testIni || Int(L"defaults", 1) != 0;
     int Int(const wchar_t* key, int def) const { return (int)GetPrivateProfileIntW(sec, key, def, path.c_str()); }
-    bool On(const wchar_t* key) const { return Int(key, defs ? 1 : 0) != 0; }
+    // a feature's switch: [filter] always on (built in), [test] the key
+    bool On(const wchar_t* key) const { return !g_testIni || Int(key, defs ? 1 : 0) != 0; }
     template <size_t N> void Str(const wchar_t* key, const wchar_t* def, wchar_t (&buf)[N]) const {
         GetPrivateProfileStringW(sec, key, def, buf, (DWORD)N, path.c_str());
     }
-    // a feature's value: the built-in one when it is on, `off` when not; [test]: the value given
+    // a feature's value: [filter] the built-in one, [test] the value given (`off` without it under defaults=0)
     template <size_t N> void Val(const wchar_t* key, const wchar_t* builtIn, const wchar_t* off, wchar_t (&buf)[N]) const {
         if (g_testIni) Str(key, defs ? builtIn : off, buf);
-        else wcscpy_s(buf, On(key) ? builtIn : off);
+        else wcscpy_s(buf, builtIn);
     }
     // a fixed value (no game key): [test] can change it
     template <size_t N> void Fix(const wchar_t* key, const wchar_t* builtIn, wchar_t (&buf)[N]) const {

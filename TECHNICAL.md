@@ -62,8 +62,8 @@ The game samples its textures with `NEAREST` filtering, so magnified art shows h
 
 ## Features
 
-Each feature is switched by one key in `reticulayer.ini` (see [Settings](#settings)); all are on by default. The key is
-in brackets.
+Every feature runs as built in; the key in brackets switches it only in the test harness (see [Settings](#settings)).
+Only the three proxy features have a player setting.
 
 ### Sprites (`#21`, `#22`, `#23`, `#26`, `#27`, `#28`, `#31`)
 
@@ -314,16 +314,16 @@ Seasons): the hash matches, every mod loads, the patch is applied. The proxy and
 
 ## Three swapchain images
 
-Key `swap_images`, applied by the layer; `swap_images=0` (or `defaults=0` without the key) turns it off. The game asks
-for 2 swapchain images (FIFO), so its CPU work and the GPU run one after the other; once both together take longer than
-one refresh, every frame waits for a second vblank, and far and middle zoom on a lot at 4K run at 30 fps. Before it
-creates its swapchain, the game reads the surface's capabilities, raises its count to their `minImageCount` and caps it
-at `maxImageCount` (standard Vulkan practice), and makes one colour+depth framebuffer per image it gets. The layer
-reports a `minImageCount` of at least 3 from `vkGetPhysicalDeviceSurfaceCapabilitiesKHR`, so the game asks for 3 images
-itself and makes a framebuffer for each. Nothing in `Sims.exe` changes, so a game update that keeps this standard step
-keeps the feature. A surface whose `maxImageCount` is 1 or 2 is left alone. (Asking the driver for 3 behind the game's
-back, in `vkCreateSwapchainKHR`, left the third image without a framebuffer, and the game crashed.) `reticulayer.log`
-says once what the surface reported and what the game was given, or, if the game made a swapchain without asking for the
+Built in, applied by the layer (the test key `swap_images` turns it off in `[test]`). The game asks for 2 swapchain
+images (FIFO), so its CPU work and the GPU run one after the other; once both together take longer than one refresh,
+every frame waits for a second vblank, and far and middle zoom on a lot at 4K run at 30 fps. Before it creates its
+swapchain, the game reads the surface's capabilities, raises its count to their `minImageCount` and caps it at
+`maxImageCount` (standard Vulkan practice), and makes one colour+depth framebuffer per image it gets. The layer reports
+a `minImageCount` of at least 3 from `vkGetPhysicalDeviceSurfaceCapabilitiesKHR`, so the game asks for 3 images itself
+and makes a framebuffer for each. Nothing in `Sims.exe` changes, so a game update that keeps this standard step keeps
+the feature. A surface whose `maxImageCount` is 1 or 2 is left alone. (Asking the driver for 3 behind the game's back,
+in `vkCreateSwapchainKHR`, left the third image without a framebuffer, and the game crashed.) `reticulayer.log` says
+once what the surface reported and what the game was given, or, if the game made a swapchain without asking for the
 surface's capabilities this way, that `swap_images` was not applied. Measured at 4K with vsync, paused: on the Mayer lot
 (2026-12-13, the count then set by a code patch) far and middle 30 -> 60 fps, closest 60; through the layer on the
 Charming lot (2026-12-14) far, middle and closest 60 fps, against 30-60, 30 and 30 with `swap_images=0`. It costs up to
@@ -332,7 +332,7 @@ one frame more latency and one more swapchain image.
 ## Faster sprite conversion (`fast_sprites`)
 
 Key `fast_sprites`, applied by the proxy at the game's first display call (with `res_1080_15x`, after SimsModLoader's
-check); `fast_sprites=0` (or `defaults=0` without the key) turns it off. A zoom level change converts every sprite of
+check); `fast_sprites=0` turns it off. A zoom level change converts every sprite of
 the new level: each pixel is a palette index and an alpha byte, which the game turns into premultiplied 32-bit colour at
 5-6-5 precision (in `Sims.exe` 1.10.7 at VA 0x679C30), with a virtual call per pixel to a colour-key test (magenta at
 full alpha is left out). Measured in Magic Town, that conversion was about 55 % of a 0.66-0.85 s level-change pause,
@@ -356,15 +356,28 @@ game's bytes. Measured 2026-12-13 at 4K on the Mayer lot (zooming across all lev
 
 ## Settings
 
-`reticulayer.ini` sits next to `Sims.exe`; the layer reads its `[filter]` section when the game creates its device, and
-the proxy reads `res_1080_15x`, `native_res` and `fast_sprites` at start (the layer reads `swap_images` when the game
-first asks for the surface's capabilities). Every value a feature uses is built in (the `kDef...` constants in
-`rl_config.h`). The ini only switches:
+`reticulayer.ini` sits next to `Sims.exe`. Every value a feature uses is built in (the `kDef...` constants in
+`rl_config.h`), and in the game every feature runs as built in. The game's `[filter]` section has four keys, each `0` or
+`1` (a missing key is `1`):
 
-- a key set to `0` turns its feature off;
-- a key set to `1`, or missing, leaves it on with its built-in value;
-- `defaults=0` turns every missing key off;
-- `enabled=0` starts with the filters off (Ctrl+F11 still turns them on) and turns `panel_scale` off.
+| Key | Read by | Effect of `0` |
+|---|---|---|
+| `enabled` | the layer, when the game creates its device | the filters start off (Ctrl+F11 still turns them on), and `panel_scale` is off |
+| `res_1080_15x` | the proxy, at start | the 1920x1080 setting keeps the game's small 1x UI |
+| `native_res` | the proxy, at start | with no resolution saved, the game starts at 1024x768 |
+| `fast_sprites` | the proxy, at start | the game converts its sprite pixels itself |
+
+These three proxy keys are the only ones that change the game's own code or memory. Debug keys, off unless set to a
+number other than 0 and not in the shipped ini: `gpu_timing` (one frame's GPU time per draw kind and pass, every 3 s),
+`frame_stats` (frame rate and frame times once a second) and, read by the proxy, `fast_sprites_check` (every sprite
+compared with the game's conversion).
+
+Ctrl+F11 (while a game window has the focus) switches every feature below except `panel_scale`, `swap_images`, the
+proxy features and the debug keys. Ctrl+F9 logs the next frame's render passes and draws as `seq` lines.
+
+The test harness reads a `[test]` section instead (see [Tests](#tests)). There each feature has its key, which takes
+the feature's full value (shader lists, strengths, fixed values); a missing key falls back to the built-in value, and
+`defaults=0` makes missing keys off. The features and what each needs:
 
 | Key | Feature | Needs |
 |---|---|---|
@@ -389,10 +402,7 @@ first asks for the surface's capabilities). Every value a feature uses is built 
 | `text_redraw` | UI text from the font outline | `upscale` (its twin is what the draws bind) |
 | `text_redraw_simoleon` | the Simoleon from the built-in font | `text_redraw` |
 | `panel_scale` | small UI targets at the UI scale | |
-| `res_1080_15x` | 1920x1080 with a 1.5x UI (proxy) | |
-| `native_res` | with no resolution saved, the screen's own one instead of 1024x768 (proxy) | |
 | `swap_images` | 3 swapchain images instead of 2 | |
-| `fast_sprites` | the proxy converts the game's sprite pixels (same bytes, shorter zoom pauses); `fast_sprites_check=1` (debug) compares every sprite with the game's (proxy) | |
 | `edge_aa` | edge smoothing on the world copy | |
 | `edge_aa_energy` | energy-weighted tensor | `edge_aa` |
 | `edge_skip_1x` | world filters off at 1x | `edge_aa` |
@@ -404,15 +414,8 @@ first asks for the surface's capabilities). Every value a feature uses is built 
 | `pass_tiles` | group-shared tiles in the passes | `edge_depth` |
 | `edge_defer_copy` | late depth copy | `edge_depth` |
 | `edge_off_skip` | no depth copy while off | `edge_depth` |
-| `gpu_timing` | debug, off unless set: one frame's GPU time per draw kind and pass, every 3 s | |
-| `frame_stats` | debug, off unless set: frame rate and frame times once a second | |
 
-Ctrl+F11 (while a game window has the focus) switches every feature above except `panel_scale`, `res_1080_15x`,
-`native_res`, `swap_images`, `fast_sprites` and the two debug keys. It works only while at least one of `smooth`,
-`edge_aa` and `upscale` is on. Ctrl+F9 logs the next frame's render passes and draws as `seq` lines.
-
-The test harness reads a `[test]` section instead, where keys take full values (shader lists, strengths, fixed values);
-see [Tests](#tests).
+Ctrl+F11 works only while at least one of `smooth`, `edge_aa` and `upscale` is on, which in the game they always are.
 
 ## Logs
 
@@ -503,7 +506,8 @@ script also checks the layer's log for the expected lines. The setups cover:
 - text redraw candidates and twins (as nearest copies, so the pixels are exact);
 - panel scale at whole and fractional scales, with a depth attachment, panels made and destroyed with no present, a panel read back, and off;
 - the sprite cache (frames read from copies must match the frame drawn with the twin);
-- the filters off, `defaults=0`, no ini, the shipped `reticulayer.ini`, and the game's `[filter]` reading.
+- the filters off, `defaults=0`, no ini, the shipped `reticulayer.ini`, and the game's `[filter]` reading (feature keys
+  ignored, `enabled=0`).
 
 `trtest.exe selftest` then redraws the game's fonts at whole and fractional scales and checks the Simoleon; it needs
 the game's `UIGraphics\UIGraphics.far` one folder up and is skipped without it. `ratest.exe` runs the proxy's

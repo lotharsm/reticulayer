@@ -111,9 +111,10 @@ delay of at most one picture (1/60 of a second) between a click and what you see
 When you zoom in or out, the game prepares all of its pictures for the new zoom level and pauses for a moment.
 Reticulayer does that work faster, with exactly the same result, so the pauses are shorter.
 
-### Easy to compare, easy to tune
+### Easy to compare, easy to remove
 - **Ctrl+F11** switches Reticulayer's improvements on and off while you play, to compare.
-- Every feature can be turned off on its own in `reticulayer.ini`.
+- `reticulayer.ini` can start Reticulayer switched off, and turn off each of its three changes to the game itself (the
+  bigger interface at 1920x1080, your screen's resolution at the first start, the shorter zoom pauses).
 - Nothing in the game folder is changed or replaced; remove the files and the game is exactly as before.
 
 ## Requirements
@@ -134,7 +135,7 @@ unzip it (or build it yourself, see [Building from source](#building-from-source
 into the game folder, next to `Sims.exe`:
 
 - `msvfw32.dll` and `reticulayer.dll`
-- `reticulayer.ini` (optional, only needed to turn features off)
+- `reticulayer.ini` (optional, only needed to change a setting)
 - on Linux with Proton / Wine also `reticulayer-wine.dll`
 
 On Linux, also set the game's launch options in Steam (Properties > General) to

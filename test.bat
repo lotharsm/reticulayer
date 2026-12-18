@@ -395,19 +395,27 @@ set RETICULAYER_GAME_INI=1
 set RETICULAYER_GAME_INI=
 call :defaults
 
-echo === the game's [filter]: keys only switch features (values are not read, 0 turns off), and [test] is not read
+echo === the game's [filter]: every feature as built in (feature keys, values and defaults=0 are not read), and [test] is not read
 call :fresh
-> "%INI%" (echo [filter]& echo smooth=15:0.0& echo edge_aa=1 0.1 0.2 0.0001 0.002& echo upscale_soft=2& echo edge_crease=0& echo world_any_size=1& echo [test]& echo outline=0& echo defaults=0)
+> "%INI%" (echo [filter]& echo defaults=0& echo smooth=15:0.0& echo outline=0& echo edge_aa=1 0.1 0.2 0.0001 0.002& echo upscale_soft=2& echo edge_crease=0& echo world_any_size=1& echo [test]& echo enabled=0)
 set RETICULAYER_GAME_INI=1
 %OVT% nearest >nul
 set RETICULAYER_GAME_INI=
-call :has "smooth #21 set 0 binding 0" "game ini: not the built-in smooth list"
+call :has "filter override: ON, targets: smooth #21 set 0 binding 0" "game ini: not the built-in smooth list, or [test] read"
 call :hasnot "smooth #15" "game ini: smooth= list read"
-call :has "; outline #21 #22 #23 #26 #27 #28 #31" "game ini: [test] read, or outline not built in"
+call :has "; outline #21 #22 #23 #26 #27 #28 #31" "game ini: outline=0 read"
 call :has "edge AA 1 along straight edges (coherence 0.6-0.8" "game ini: edge_aa values read"
 call :has "soft 0.3" "game ini: upscale_soft value read"
-call :hasnot "and creases" "game ini: edge_crease=0 did not turn creases off"
+call :has "and creases" "game ini: edge_crease=0 read"
+call :hasnot "defaults=0" "game ini: defaults=0 read"
 call :hasnot "TEST: any size" "game ini: world_any_size read"
+rem enabled=0: the override starts off
+call :fresh
+> "%INI%" (echo [filter]& echo enabled=0)
+set RETICULAYER_GAME_INI=1
+%OVT% nearest >nul
+set RETICULAYER_GAME_INI=
+call :has "filter override: OFF, targets: smooth #21" "game ini: enabled=0 not read"
 
 echo === text redraw self-test (needs the game's UIGraphics\UIGraphics.far one folder up; skipped without it)
 if exist "..\UIGraphics\UIGraphics.far" (out\trtest.exe "..\UIGraphics\UIGraphics.far" selftest || set FAIL=1) else echo skipped: no UIGraphics.far

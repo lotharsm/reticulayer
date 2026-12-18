@@ -401,7 +401,7 @@ static const char* CodeWrite(int n, BYTE* const at[], const BYTE* const bytes[],
     return r;
 }
 
-// ---- res_1080_15x (res_1080_15x=0 or defaults=0 turns it off): the 1920x1080 setting draws the UI at 1.5x ----
+// ---- res_1080_15x (res_1080_15x=0 turns it off): the 1920x1080 setting draws the UI at 1.5x ----
 // The game's UI scale is a whole number, floor(height / 600), and its layout (canvas) is the chosen mode divided by
 // it: 1920x1080 gives scale 1 and a 1920x1080 layout, everything at 1x. With the key, the game gets 1280x720 as the
 // mode's size whenever the chosen mode is 1920x1080 (the list still shows 1920x1080, and saves it by that name): the
@@ -553,7 +553,7 @@ static void R1080LetModLoaderCheck() {
     if (slot && ret) CallFromGame(reinterpret_cast<FARPROC>((UINT_PTR)*slot), ret);
 }
 
-// ---- fast_sprites (fast_sprites=0 or defaults=0 turns it off) ----
+// ---- fast_sprites (fast_sprites=0 turns it off) ----
 // The game's sprite pixel conversion (in Sims.exe 1.10.7 VA 0x679C30, its one call at 0x67A7F0; found by their bytes,
 // FastPixFind) done by FastPix. Each pixel is a palette index and an alpha byte; the game makes it premultiplied 32-bit
 // colour at 5-6-5 precision, with a virtual call per pixel to a colour-key test. A zoom level change converts every
@@ -729,7 +729,7 @@ static void FastPixApply() {
         ProxyLogLater(L"fast_sprites: applied (conversion at +0x%X, its call at +0x%X): sprite pixels converted by the proxy (the first %ld with and %ld without the colour-key test checked against the game's)", rc, rs, kPixCheck, kPixCheck);
 }
 
-// ---- native_res (native_res=0 or defaults=0 turns it off): with no resolution saved, the screen's own one ----
+// ---- native_res (native_res=0 turns it off): with no resolution saved, the screen's own one ----
 // The game saves its resolution as the mode's name ("3840x2160 (16:9)") in UserData\Options.iff. Without one (first
 // start: the template Options.iff holds none) it takes the text "1024x768 (4:3)" from its .rdata (Sims.exe 1.10.7 VA
 // 0x97EDAC: the options' static init, constructor, load of an old record and reset), and uses that text again as the
@@ -918,14 +918,13 @@ static std::wstring GetEnv(const wchar_t* name);
 // res_1080_15x, fast_sprites and native_res patch the game's code at the same late hook (native_res also at start)
 template <class Say>
 static void Res1080(const std::wstring& ini, Say say) {
-    const int def = GetPrivateProfileIntW(L"filter", L"defaults", 1, ini.c_str()) != 0 ? 1 : 0;  // like the layer
-    g_r1080Want = GetPrivateProfileIntW(L"filter", L"res_1080_15x", def, ini.c_str()) != 0;
-    if (!g_r1080Want) say(L"res_1080_15x: off (res_1080_15x=0, or defaults=0 without the key)");
-    g_fastPix = GetPrivateProfileIntW(L"filter", L"fast_sprites", def, ini.c_str()) ? (GetPrivateProfileIntW(L"filter", L"fast_sprites_check", 0, ini.c_str()) ? 2 : 1) : 0;
+    g_r1080Want = GetPrivateProfileIntW(L"filter", L"res_1080_15x", 1, ini.c_str()) != 0;
+    if (!g_r1080Want) say(L"res_1080_15x: off (res_1080_15x=0)");
+    g_fastPix = GetPrivateProfileIntW(L"filter", L"fast_sprites", 1, ini.c_str()) ? (GetPrivateProfileIntW(L"filter", L"fast_sprites_check", 0, ini.c_str()) ? 2 : 1) : 0;
     if (g_fastPix) say(L"fast_sprites: on (applied at the game's first display call)");
-    else say(L"fast_sprites: off (fast_sprites=0, or defaults=0 without the key)");
-    g_nativeWant = GetPrivateProfileIntW(L"filter", L"native_res", def, ini.c_str()) != 0;
-    if (!g_nativeWant) say(L"native_res: off (native_res=0, or defaults=0 without the key)");
+    else say(L"fast_sprites: off (fast_sprites=0)");
+    g_nativeWant = GetPrivateProfileIntW(L"filter", L"native_res", 1, ini.c_str()) != 0;
+    if (!g_nativeWant) say(L"native_res: off (native_res=0)");
     else if (const char* why = NativeBlank()) {
         say(L"native_res: NOT applied: %hs", why);
         g_nativeWant = false;

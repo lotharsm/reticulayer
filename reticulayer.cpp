@@ -9,8 +9,8 @@
 //      reticulayer\reticulayer.log          events (instance, device, samplers, pipelines, swapchain)
 //      reticulayer\reticulayer_summary.txt  aggregated draw table, rewritten periodically and at exit
 //
-// 2. Filter override (reticulayer.ini next to the DLL: [filter] switches features on and off, their values are the
-//    built-in defaults kDef... (the test harness reads [test], see Ini); Ctrl+F11 toggles in game):
+// 2. Filter override (reticulayer.ini next to the DLL: [filter]: enabled; every feature runs with the built-in
+//    defaults kDef... (the test harness switches them in [test], see Ini); Ctrl+F11 toggles in game):
 //    - sprite twins (smooth=, outline, FSR, alpha, seam and hole marks): the game's fragment shader is patched
 //      (spvpatch.h) and a twin pipeline bound in place of the game's.
 //    - #15 upscale (upscale=) and the world twin: the 1:1 world copy with the edge filters (edge_aa, edge_depth,
@@ -2706,9 +2706,9 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyInstance(VkInstance instance, c
     Log("vkDestroyInstance");
 }
 
-// swap_images (swap_images=0 or defaults=0 turns it off): the surface reports at least 3 as its minImageCount. With the 2
-// images the game asks for (FIFO), its CPU work and the GPU's run one after the other; once both together pass one
-// refresh, every frame waits for a second vblank (30 fps). The game raises its count to minImageCount (capped at
+// swap_images (built in; [test] swap_images=0 turns it off): the surface reports at least 3 as its minImageCount. With
+// the 2 images the game asks for (FIFO), its CPU work and the GPU's run one after the other; once both together pass
+// one refresh, every frame waits for a second vblank (30 fps). The game raises its count to minImageCount (capped at
 // maxImageCount) and makes one colour+depth framebuffer per image it gets, so it asks for 3 itself and draws into all
 // of them; nothing in Sims.exe changes. (Asking the driver for 3 behind the game's back left the third image without a
 // framebuffer, and the game crashed.) A surface whose maxImageCount is 1 or 2 is left alone.
@@ -2734,7 +2734,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkGetPhysicalDeviceSurfaceCapabiliti
     if (want && fits && real < 3) caps->minImageCount = 3;
     if (!logged) {
         logged = true;
-        if (!want) Log("swap_images: off (swap_images=0, or defaults=0 without the key)");
+        if (!want) Log("swap_images: off (test: swap_images=0, or defaults=0 without the key)");
         else if (fits) Log("swap_images: the surface's minImageCount %u given as %u (maxImageCount %u): the game asks for that many swapchain images",
                            real, caps->minImageCount, caps->maxImageCount);
         else Log("swap_images: NOT applied: the surface allows at most %u swapchain images", caps->maxImageCount);
