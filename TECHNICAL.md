@@ -314,20 +314,20 @@ Seasons): the hash matches, every mod loads, the patch is applied. The proxy and
 
 ## Three swapchain images
 
-Built in, applied by the layer (the test key `swap_images` turns it off in `[test]`). The game asks for 2 swapchain
-images (FIFO), so its CPU work and the GPU run one after the other; once both together take longer than one refresh,
-every frame waits for a second vblank, and far and middle zoom on a lot at 4K run at 30 fps. Before it creates its
-swapchain, the game reads the surface's capabilities, raises its count to their `minImageCount` and caps it at
-`maxImageCount` (standard Vulkan practice), and makes one colour+depth framebuffer per image it gets. The layer reports
-a `minImageCount` of at least 3 from `vkGetPhysicalDeviceSurfaceCapabilitiesKHR`, so the game asks for 3 images itself
-and makes a framebuffer for each. Nothing in `Sims.exe` changes, so a game update that keeps this standard step keeps
-the feature. A surface whose `maxImageCount` is 1 or 2 is left alone. (Asking the driver for 3 behind the game's back,
-in `vkCreateSwapchainKHR`, left the third image without a framebuffer, and the game crashed.) `reticulayer.log` says
-once what the surface reported and what the game was given, or, if the game made a swapchain without asking for the
-surface's capabilities this way, that `swap_images` was not applied. Measured at 4K with vsync, paused: on the Mayer lot
-(2026-12-13, the count then set by a code patch) far and middle 30 -> 60 fps, closest 60; through the layer on the
-Charming lot (2026-12-14) far, middle and closest 60 fps, against 30-60, 30 and 30 with `swap_images=0`. It costs up to
-one frame more latency and one more swapchain image.
+Always on, applied by the layer (no key). The game asks for 2 swapchain images (FIFO), so its CPU work and the GPU run
+one after the other; once both together take longer than one refresh, every frame waits for a second vblank, and far and
+middle zoom on a lot at 4K run at 30 fps. Before it creates its swapchain, the game reads the surface's capabilities,
+raises its count to their `minImageCount` and caps it at `maxImageCount` (standard Vulkan practice), and makes one
+colour+depth framebuffer per image it gets. The layer reports a `minImageCount` of at least 3 from
+`vkGetPhysicalDeviceSurfaceCapabilitiesKHR`, so the game asks for 3 images itself and makes a framebuffer for each.
+Nothing in `Sims.exe` changes, so a game update that keeps this standard step keeps the feature. A surface whose
+`maxImageCount` is 1 or 2 is left alone. (Asking the driver for 3 behind the game's back, in `vkCreateSwapchainKHR`,
+left the third image without a framebuffer, and the game crashed.) `reticulayer.log` says once what the surface reported
+and what the game was given, or, if the game made a swapchain without asking for the surface's capabilities this way,
+that `swap_images` was not applied. Measured at 4K with vsync, paused: on the Mayer lot (2026-12-13, the count then set
+by a code patch) far and middle 30 -> 60 fps, closest 60; through the layer on the Charming lot (2026-12-14) far, middle
+and closest 60 fps, against 30-60, 30 and 30 with 2 images. It costs up to one frame more latency and one more swapchain
+image.
 
 ## Faster sprite conversion (`fast_sprites`)
 
@@ -372,8 +372,8 @@ number other than 0 and not in the shipped ini: `gpu_timing` (one frame's GPU ti
 `frame_stats` (frame rate and frame times once a second) and, read by the proxy, `fast_sprites_check` (every sprite
 compared with the game's conversion).
 
-Ctrl+F11 (while a game window has the focus) switches every feature below except `panel_scale`, `swap_images`, the
-proxy features and the debug keys. Ctrl+F9 logs the next frame's render passes and draws as `seq` lines.
+Ctrl+F11 (while a game window has the focus) switches every feature below except `panel_scale`, the three swapchain
+images, the proxy features and the debug keys. Ctrl+F9 logs the next frame's render passes and draws as `seq` lines.
 
 The test harness reads a `[test]` section instead (see [Tests](#tests)). There each feature has its key, which takes
 the feature's full value (shader lists, strengths, fixed values); a missing key falls back to the built-in value, and
@@ -402,7 +402,6 @@ the feature's full value (shader lists, strengths, fixed values); a missing key 
 | `text_redraw` | UI text from the font outline | `upscale` (its twin is what the draws bind) |
 | `text_redraw_simoleon` | the Simoleon from the built-in font | `text_redraw` |
 | `panel_scale` | small UI targets at the UI scale | |
-| `swap_images` | 3 swapchain images instead of 2 | |
 | `edge_aa` | edge smoothing on the world copy | |
 | `edge_aa_energy` | energy-weighted tensor | `edge_aa` |
 | `edge_skip_1x` | world filters off at 1x | `edge_aa` |
