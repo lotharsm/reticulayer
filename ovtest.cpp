@@ -144,7 +144,6 @@ int main(int argc, char** argv) {
     bool endMode = !strcmp(argv[4], "endnear");
     // fsr: plus fsr=<all smooth shaders>
     bool fsrMode = !strcmp(argv[4], "fsr");
-    // upscale: upscale=15 only: pass 21 alone
     bool upscaleMode = !strcmp(argv[4], "upscale");
     bool outlineMode = !strcmp(argv[4], "outline") || softMode || endMode || fsrMode;  // smooth, plus outline= for the same shaders
     bool smoothMode = !strcmp(argv[4], "smooth") || outlineMode;
@@ -182,8 +181,7 @@ int main(int argc, char** argv) {
     int seamR = 0, seamL = 0, seamBad = 0, seamSeen = 0;
     bool keepMarks = false;  // render(): pass 15 checks the marks; every other check reads them as 255 (counted)
 
-    // edgeaa: edge_aa=1 world_any_size=1, no filter targets: pass 19 checks the edge AA (columns 16..47 hold a
-    // horizontal edge with a one-row step instead of the random colours)
+    // edgeaa: edge_aa=1 world_any_size=1, no filter targets: pass 19 checks the edge AA (the image: see pass 19)
     // edgedepth: edgeaa plus edge_depth=1: before the copy, a world pass into the image with a D32F depth attachment
     // (a 24x2 block nearer than the rest) - the copy must add the depth-edge blur to edge_aa (once the layer has a copy)
     // edgecrease: edgedepth plus edge_crease=1: the depth is uploaded before the pass (a plane with a crease right of the
@@ -201,7 +199,7 @@ int main(int argc, char** argv) {
     const bool creaseMode = !strcmp(argv[4], "edgecrease") || seamMode;
     const bool edgedepthMode = !strcmp(argv[4], "edgedepth") || creaseMode;
     bool edgeaaMode = !strcmp(argv[4], "edgeaa") || edgedepthMode;
-    // fsr runs with #15 in fsr_coherence= / fsr_alpha=: the CPU models of passes 12 and 18 follow the ini
+    // iniHas15(key): #15 is listed in [test] key= (the CPU models follow the ini)
     auto iniHas15 = [&](const char* key) {
         char ini[MAX_PATH], b[256];
         snprintf(ini, sizeof ini, "%s\\reticulayer.ini", argv[1]);
@@ -644,7 +642,7 @@ int main(int argc, char** argv) {
                     VK_FORMAT_R8_UNORM));
     CHECK(makeImage(W, H, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, &target, &viewT));
 
-    // Staging: texA = black|white, texB = white|black. Readback buffer for the target.
+    // Staging buffer for the test textures; readback buffer for the target.
     VkBuffer staging, readback, vbuf;
     void *stagingPtr, *readPtr, *vPtr;
     CHECK(makeBuffer(416, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &staging, &stagingPtr));
@@ -877,7 +875,7 @@ int main(int argc, char** argv) {
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cb;
 
-    // Upload both textures.
+    // Upload the test textures from the staging buffer.
     CHECK(vkBeginCommandBuffer(cb, &cbbi));
     VkImageMemoryBarrier bar{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     bar.srcQueueFamilyIndex = bar.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -1461,9 +1459,6 @@ int main(int argc, char** argv) {
             *ea = t.a[n];
         }
     };
-    // Checks the last render against the model; whiteRgb: drawn pixels must be pure white (soft edge
-    // pixels: premultiplied white, r == a). soft: outside the outline, alpha = R.a * clamp((cov - 0.5) /
-    // fwidth(cov) + 1, 0, 1). v is constant in a row, so fwidth is the coverage step within the pixel pair.
     auto seamCode = [&](const T2& t, float u, float v) {  // seam_blend: the mark a drawn pixel at (u, v) stores, or 0
         const float px = u * t.w - 0.5f, py = v * t.h - 0.5f;
         const int x0 = (int)floorf(px), y0 = (int)floorf(py);
@@ -1473,6 +1468,9 @@ int main(int argc, char** argv) {
         const bool isR = px >= t.w - 1 || (k0 && !k1), isL = px < 0 || (!k0 && k1);
         return isL ? 253 : isR ? 254 : 0;
     };
+    // Checks the last render against the model; whiteRgb: drawn pixels must be pure white (soft edge
+    // pixels: premultiplied white, r == a). soft: outside the outline, alpha = R.a * clamp((cov - 0.5) /
+    // fwidth(cov) + 1, 0, 1). v is constant in a row, so fwidth is the coverage step within the pixel pair.
     auto check2D = [&](const char* pass, const T2& t, bool outline, bool whiteRgb, bool soft = false, bool seam = false,
                        bool hole = false) {
         for (uint32_t row = 0; row < H; ++row) {
@@ -1523,7 +1521,7 @@ int main(int argc, char** argv) {
     const T2 tB4{4, 2, {0, 1, 1, 1, 0, 0, 0, 1}, {0, 255, 255, 255, 0, 0, 0, 255}};
     const T2 tCorner{2, 2, {1, 1, 1, 0}, {255, 255, 255, 255}};  // #26 K/KZ and #22 C44/M2: the corner is
                                                                   // discarded by depth / mask, alpha stays 255
-    // upload a w x h RGBA8 image (staging buffer, layout to SHADER_READ_ONLY_OPTIMAL)
+    // upload w x h texels of any format (staging buffer, layout to SHADER_READ_ONLY_OPTIMAL)
     auto upload = [&](VkImage im, const std::vector<uint8_t>& data, uint32_t w, uint32_t h) -> VkResult {
         VkBuffer sb;
         void* sp;
@@ -1552,12 +1550,10 @@ int main(int argc, char** argv) {
         if ((r = vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE))) return r;
         return vkDeviceWaitIdle(dev);
     };
-    // spcache (test.bat with the built-in setup; by hand with sprite_cache=1 or 2 in the ini): the #26 copies through the layer. Sprites are drawn with
-    // the game's #30/#26 (premultiplied blend, depth test and write, a depth range per vertex) into a 3840x720 colour and
-    // D32 depth target, three times with the same draws: frame A on the patched twin (no copies yet: they are asked
-    // for), frames B and C reading the copies where a draw qualifies. B and C must match A: colour within 1 level, the
-    // depth exactly, the marks (alpha 252-254) counted; draws that keep the twin (flipped, 1.5x, off phase) exactly. The
-    // layer's counters must show copies made and read.
+    // spcache: the #26 copies through the layer. Sprites are drawn with the game's #30/#26 (premultiplied blend, depth
+    // test and write, a depth range per vertex) into a 3840x720 colour and D32 depth target, three times with the same
+    // draws: frame A on the patched twin (no copies yet: they are asked for), frames B and C reading the copies where a
+    // draw qualifies. B and C against A: see the checks below. The layer's counters must show copies made and read.
     if (!strcmp(argv[4], "spcache")) {
         if (argc < 9) {
             printf("FAIL spcache needs the #30/#26 shaders\n");
@@ -1739,7 +1735,7 @@ int main(int argc, char** argv) {
             }
             vkUpdateDescriptorSets(dev, 2, wS, 0, nullptr);
         }
-        // the draws: sprite, scale, origin (pixels), flipped, colour, depth range; cls: what the copy path must do
+        // the draws; cls: what the copy path must do
         struct Item {
             int spr;
             double k, x0, y0;
@@ -2011,7 +2007,7 @@ int main(int argc, char** argv) {
                 const int i = y * QW + x;
                 int a = (x == 2 && y == 1) ? 0 : (x == 5 && y == 2) || (x == 1 && y == 3) ? 128 : 255;
                 int c[3] = {(37 * i + 11) % 256, (91 * i + 53) % 256, (151 * i + 7) % 256};
-                // the lone texel pure magenta, the block the Magic Town background's key (252,4,252)
+                // the lone texel pure magenta, the block (252,4,252)
                 if (isKey(x, y)) c[0] = x == 4 ? 255 : 252, c[1] = x == 4 ? 0 : 4, c[2] = c[0], a = 255;
                 // stored premultiplied (rgb <= a); the straight pipeline reads the same bytes as straight colour
                 for (int ch = 0; ch < 3; ++ch) t[ch] = (uint8_t)(isKey(x, y) ? c[ch] : (c[ch] * a + 127) / 255);
@@ -2699,8 +2695,8 @@ int main(int argc, char** argv) {
 
     // Pass 19 (edgeaa modes): a WxH image drawn 1:1 over the WxH target with #15, as the game copies its finished
     // world into the frame. When the image is a render target (COLOR_ATTACHMENT) the layer binds the world twin: every
-    // pixel must match a CPU model of edge_aa (and edge_depth / edge_crease / seam_blend); the same image without that
-    // usage must come out unchanged.
+    // pixel must match a CPU model of edge_aa (and edge_depth / edge_crease / seam_blend / hole_fill); the same image
+    // without that usage must come out unchanged.
     if (edgeaaMode) {
         VkImage texR, texN;
         VkImageView viewR, viewN;
@@ -3093,9 +3089,6 @@ int main(int argc, char** argv) {
             if ((r = vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE))) return r;
             return vkDeviceWaitIdle(dev);
         };
-        // the depth-edge model (spvpatch.h, rule.edgeDepth, strength 1, default shape): step texels in the 7x7 of
-        // clamped depth texels, weight 1 / 0.5, tent-weighted covariance of the step positions in the 5x5, coherence
-        // gate, tent average of 11 bilinear raw texels along the major axis, mixed into the edge AA result
         // the crease model (spvpatch.h, rule.edgeCrease, strength 1, default shape), where no depth step is within 1
         // texel: crease texels (|2nd difference| > 1e-5 along x or y, <= 0.25e-5 at 2 and 3 texels to both sides),
         // weight, covariance and coherence as edge_depth, gates for rough depth, angle and contrast, guarded tent
@@ -3197,6 +3190,9 @@ int main(int argc, char** argv) {
             for (int ch = 0; ch < 3; ++ch) o[ch] += (T(nx, y, ch) - T(x, y, ch)) * w;
             seamMoved += w > 0.01f;
         };
+        // the depth-edge model (spvpatch.h, rule.edgeDepth, strength 1, default shape): step texels in the 7x7 of
+        // clamped depth texels, weight 1 / 0.5, tent-weighted covariance of the step positions in the 5x5, coherence
+        // gate, tent average of 11 bilinear raw texels along the major axis, mixed into the edge AA result
         auto depthPixInner = [&](int x, int y, float* o) {
             edgePix(x, y, o);
             const float thr = 0.002f;
@@ -3742,8 +3738,8 @@ int main(int argc, char** argv) {
                 checkRamp(k == 0 ? "9 #27 ramp" : "10 #28 ramp", smoothMode);
             }
 
-            // The game's #30/#23 (speech bubbles and their icons: one texture, discard if alpha <= 0, the keep rule
-            // of #21, whose pixels pass 2 checks). Compile only: test.bat checks that it is patched and twinned.
+            // The game's #30/#23 (speech bubbles and their icons: one texture, discard if alpha <= 0, #21's keep
+            // rule). Compile only: test.bat checks that it is patched and twinned.
             if (argc > 14) {
                 std::vector<uint32_t> f23 = ReadSpv(argv[14]);
                 if (f23.empty()) {

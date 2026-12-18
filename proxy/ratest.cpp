@@ -1,6 +1,6 @@
 // ratest.cpp: the proxy's code patches (reticulayer_proxy.cpp): fast_sprites' check against the game's conversion, with
-// a stand-in for it; the search for the patched code, on made-up code; the res_1080_15x stub. Built by build.bat, run by
-// test.bat.
+// a stand-in for it; the search for the patched code, on made-up code; the res_1080_15x stub; native_res (its names,
+// and both steps on this program itself). Built by build.bat, run by test.bat.
 #include "reticulayer_proxy.cpp"
 
 // the game's conversion, stood in for: FastPix's result, with pixel g_refFlip changed
@@ -45,7 +45,7 @@ static bool PixTest() {
     };
     for (int i = 0; i < 100; ++i) run(false), wrong += out != want[0];
     for (int i = 0; i < 100; ++i) run(true), wrong += out != want[1];
-    const int checked = g_refCalls;  // 64 + 64
+    const int checked = g_refCalls;  // kPixCheck of each kind
     g_refFlip = 5;
     g_refCalls = 0;
     g_pixChecks[0] = g_pixChecks[1] = 0;
@@ -256,8 +256,54 @@ static bool StubTest() {
     return ok;
 }
 
+// native_res on this program itself: a copy of the game's DefaultModeName (same bytes; it pushes this program's
+// "1024x768 (4:3)", the only one in its .rdata) and the helper it calls (ecx: where the text goes)
+static const char kTestDefault[] = "1024x768 (4:3)";
+static const char* g_taken = nullptr;
+static void __fastcall TakeName(const char** out, int, const char* s) { *out = s; }
+extern "C" __declspec(naked) const char** __cdecl TestDefaultModeName(const char** out) {
+    __asm {
+        push ebp
+        mov ebp, esp
+        push ecx
+        mov ecx, [ebp + 8]
+        push offset kTestDefault
+        call TakeName
+        mov eax, [ebp + 8]
+        mov esp, ebp
+        pop ebp
+        ret
+    }
+}
+
+// The name by the game's rule for a few screens; then both steps on this program: the default text blanked, the
+// copy of DefaultModeName giving the primary monitor's name
+static bool NativeTest() {
+    const struct {
+        int w, h;
+        const char* name;
+    } cases[] = {{3840, 2160, "3840x2160 (16:9)"}, {1920, 1080, "1920x1080 (16:9)"}, {2560, 1600, "2560x1600 (14:9)"},
+                 {3440, 1440, "3440x1440 (22:9)"}, {1280, 1024, "1280x960 (4:3)"}, {800, 600, "800x600 (4:3)"},
+                 {1024, 576, ""}, {720, 1280, ""}};
+    bool namesOk = true;
+    for (const auto& c : cases) {
+        char b[32];
+        NativeModeName(c.w, c.h, b, sizeof b);
+        namesOk &= !strcmp(b, c.name);
+    }
+    bool notRestored = false;
+    const char* why = NativeBlank();
+    if (!why) why = NativeApply(&notRestored);
+    TestDefaultModeName(&g_taken);
+    const bool blanked = !*static_cast<volatile const char*>(kTestDefault);  // volatile: the compiler knows the old text
+    const bool ok = !why && !notRestored && blanked && g_taken == g_nativeName && g_nativeName[0];
+    printf("native_res: names by the game's rule %s; on this program: default blanked %s, the fallback gives \"%s\" (%s)%s\n",
+           namesOk ? "OK" : "FAILED", blanked ? "yes" : "no", g_nativeName, why ? why : "applied", ok ? "" : " FAILED");
+    return namesOk && ok;
+}
+
 int main() {
     const bool pixOk = PixTest();
-    const bool codeOk = CodeTest() & FinderTest() & StubTest();
+    const bool codeOk = CodeTest() & FinderTest() & StubTest() & NativeTest();
     return !(pixOk && codeOk);
 }

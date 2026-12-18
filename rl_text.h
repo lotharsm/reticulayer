@@ -17,7 +17,7 @@ static void StaleTwinShadows() {
             if (sh.first & kTwinShadowKey) sh.second.stale = true;
 }
 
-// image `img`'s twin goes; recorded or running work may still read it, so it is destroyed 120 frames later
+// image `img`'s twins, kept texels and pending wants go (to the grave, kGraveFrames)
 static void BuryTwin(uint64_t img) {
     g_atlasSrc.erase(img);
     for (size_t i = 0; i < g_twinWant.size();)
@@ -102,11 +102,10 @@ static VkDescriptorSet GetTwinShadow(DeviceData* dd, uint64_t setHandle, SetInfo
     return FillShadow(dd, setHandle, si, kTwinShadowKey | k, lit->second, writes, infos);
 }
 
-// text_redraw=: font atlases get a twin at the UI scale, made when the game uploads the whole atlas
-// in one vkCmdCopyBufferToImage region: its texels are read from the mapped staging memory, and the twin's own upload
-// is recorded right after the game's copy, in the same command buffer. Magnified text draws into a full-size target
-// (those that take #15's text twin) then read the twin through a copy of their descriptor set, with the game's
-// pipeline and sampler. text_redraw=copy (debug) makes the twin a nearest copy: the text must look as with no filter.
+// text_redraw=: font atlases get a twin at the UI scale, made when the game uploads the whole atlas in one
+// vkCmdCopyBufferToImage region (MakeTwin). Magnified text then reads the twin through a copy of its descriptor set,
+// with the game's pipeline and sampler. text_redraw=copy (debug): the text must look as with no filter.
+
 // the nearest copy at scale q (tr::Scaled(w) x tr::Scaled(h) texels) of src (w x h texels, rows not padded);
 // returns its width
 static uint32_t MakeTwinPixels(const uint8_t* src, uint32_t w, uint32_t h, uint32_t q, std::vector<uint8_t>& px) {

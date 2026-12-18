@@ -29,7 +29,7 @@ static void InitPaths() {
     g_outDir = g_dllDir + L"\\reticulayer";
     g_t0 = GetTickCount();
 
-    // Active only inside the Sims.exe next to this DLL.
+    // Active only inside the Sims.exe next to this DLL (or with RETICULAYER_FORCE=1).
     std::wstring game = g_dllDir + L"\\Sims.exe";
     wchar_t full[MAX_PATH * 2] = {}, exe[MAX_PATH * 2] = {};
     GetFullPathNameW(game.c_str(), MAX_PATH * 2, full, nullptr);
@@ -81,7 +81,7 @@ struct PipeInfo {
     int id;
     int vert, frag;  // shader numbers; -1 = module not seen, -2 = no such stage
     uint32_t setCount;  // descriptor sets in the pipeline layout (8 if unknown)
-    // vertex input of binding 0 and the static viewport (for the text scale measured per draw)
+    // vertex input of binding 0 and the static viewport (for the scales measured per draw: MeasureScale, SpDrawScale)
     uint32_t vStride = 0, vaN = 0;
     uint32_t vaLoc[6] = {}, vaFmt[6] = {}, vaOff[6] = {};
     bool dynViewport = false, hasViewport = false;
@@ -109,8 +109,7 @@ struct SetEntry {
     uint64_t view = 0;
     VkImageLayout il = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 };
-// A private copy of a game descriptor set in which some image slots read a twin instead (text twins:
-// kTwinShadowKey | scale; panel twins: kRtShadowKey).
+// A private copy of a game descriptor set in which some image slots read a twin instead.
 struct Shadow {
     VkDescriptorSet ds = VK_NULL_HANDLE;
     VkDescriptorPool pool = VK_NULL_HANDLE;
@@ -157,7 +156,7 @@ struct CbState {
     bool altBound = false;    // the bound pipeline is the "smooth" twin of the game's pipeline
     bool copy1to1 = false;    // #15 reads a render target of exactly the framebuffer's size (a 1:1 copy)
     std::vector<Stat*> cur;
-    // Ctrl+F9 sequence log: the target's image id, the set 0 texture, and the pending run of equal draws
+    // the target's image id (Ctrl+F9 log) and the first bound texture
     int fbImg = -1, texImg = -1;
     uint64_t texHandle = 0;  // the image behind texImg
     uint64_t vb = 0, vbOff = 0;  // vertex buffer 0 and its offset
@@ -183,7 +182,7 @@ struct CbState {
     bool texRT = false;
     int gtSlot = -1, gtPool = 0;  // gpu_timing=: this command buffer's range in a timed frame (-1: not timed)
     uint32_t gtLabel = 0;         // gpu_timing=: what the last draw was
-    std::string seqKey;
+    std::string seqKey;  // Ctrl+F9 log: the pending run of equal draws
     uint32_t seqCount = 0;
 };
 
@@ -295,7 +294,6 @@ static uint64_t Fnv1a(const void* p, size_t n) {
 
 static int g_vdumps = 0;  // vertex dumps in this Ctrl+F9 frame
 
-// the aspects of an image of this format
 static VkImageAspectFlags AspectOf(VkFormat f) {
     switch (f) {
         case VK_FORMAT_D16_UNORM:
@@ -400,7 +398,7 @@ static void FreeMem(DeviceData* dd, VkDeviceMemory m) {
     dd->FreeMemory(dd->device, m, nullptr);
 }
 
-// MakeImage's failure reasons by default (image, memory, bind, view)
+// MakeImage's default failure reasons
 static const char* const kMakeImageWhy[4] = {"image creation failed", "no memory", "memory bind failed", "view creation failed"};
 // An image of the layer's own: made from `ici`, its memory (device-local, else any type) allocated and bound and, if
 // `view` is given, a 2D view of it (format ici.format, `aspect`). Each handle is stored as soon as it is made, so the

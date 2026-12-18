@@ -533,10 +533,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateShaderModule(VkDevice device
                 n <= 0 ? "NOT patched (no plain read of set 0 binding 0)" : bv == VK_SUCCESS ? "patched, module created" : "patched, module FAILED",
                 what, (unsigned long long)Fnv1a(bc.data(), bc.size() * 4));
         }
-        // upscale=: two twins, premultiplied (the default) and straight alpha; takes the place of smooth= there.
-        // upscale_portraits=: two more with their own sharpen and soft (v 2, 3)
+        // upscale=: twins v0 premultiplied, v1 straight alpha (in place of smooth=); upscale_portraits=: v2, v3
+        // likewise, with their own sharpen and soft
         if (idx >= 0 && idx < 100 && g_upscale[idx]) {
-            // v 0-1 plain, 2-3 portraits (each pair: premultiplied, straight)
             VkShaderModule made[4] = {};
             char state[4][128] = {};
             for (int v = 0; v < 4; ++v) {
@@ -602,7 +601,6 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateShaderModule(VkDevice device
                 rule.maskValue = 0.05f;
                 rule.colourInMaskArea = true;
             } else if ((idx == 26 || idx == 27 || idx == 28) && t.set == 0 && t.binding == 0) {
-                // objects: kill if alpha < 0.25 or depth (set 1) >= 1.0
                 rule.alphaMin = 0.25f;
                 rule.alphaInclusive = true;
                 rule.maskSet = 1;
@@ -610,7 +608,6 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateShaderModule(VkDevice device
                 rule.maskGreater = false;
                 rule.maskValue = 1.0f;
             } else if (idx == 31 && t.set == 0 && t.binding == 0) {
-                // terrain: kill if alpha <= 0 or its R8_UINT texture (set 1) % 256 == 255
                 rule.maskSet = 1;
                 rule.maskBinding = 0;
                 rule.maskUint = true;
@@ -1053,7 +1050,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateImageView(VkDevice device, c
     return r;
 }
 
-// render passes: the initial and final layout of each attachment (edge_depth=, panel_scale=), and a log line
+// render passes: each attachment's initial and final layout and load op (edge_depth=, panel_scale=), and a log line
 static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateRenderPass(VkDevice device, const VkRenderPassCreateInfo* ci,
                                                               const VkAllocationCallbacks* a, VkRenderPass* p) {
     VkResult r = Dev(device)->CreateRenderPass(device, ci, a, p);
@@ -1648,7 +1645,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkQueuePresentKHR(VkQueue queue, con
     if (g_panelScale) {
         DeviceData* dd = Dev(queue);
         std::lock_guard<std::mutex> l(g_st);
-        // panel twins at another scale than the one measured now (10 frames in a row): made again (RescalePanels)
+        // the panel twins' scale against the one measured now (RescalePanels)
         const uint32_t pq = g_panelScale == 1 && g_rtRescales < 50 ? PanelQ() : 0;
         if (pq && (pq != g_rtCurQ || g_rtStale) && !g_rtFbCi.empty()) {
             if (++g_rtRescaleWait >= 10) g_rtRescaleWant = pq;
@@ -1695,7 +1692,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkQueuePresentKHR(VkQueue queue, con
         if (ended) Log("seq: end of frame %llu (%s)", (unsigned long long)frame, g_ovOn ? "override ON" : "override OFF");
         if (start) Log("seq: logging frame %llu's render passes and draws (Ctrl+F9)", (unsigned long long)frame + 1);
     }
-    // Ctrl+F11 toggles the filter override, only while one of this process's windows has the focus.
+    // Ctrl+F11 toggles the filter override (CtrlKeyPressed)
     static bool wasDown = false;
     if (CtrlKeyPressed(VK_F11, wasDown) && g_ovAny) {
         g_ovOn = !g_ovOn;
@@ -1808,8 +1805,9 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdBeginRenderPass(VkCommandBuffer cb,
         }
         s.fb = (uint64_t)rp->framebuffer, s.rp = (uint64_t)rp->renderPass;
         s.edDepth = 0;
-        if (g_edgeDepth > 0 && it != g_fbs.end() && !EdgeSkipNow()) {  // edge_depth=: a pass into a world image (copied with Ctrl+F11 off too:
-            // the copy then matches the colour at once when it is turned on again)
+        if (g_edgeDepth > 0 && it != g_fbs.end() && !EdgeSkipNow()) {  // edge_depth=: a pass into a world image
+            // (with Ctrl+F11 off copied only without edge_off_skip: the copy then matches the colour at once when it is
+            // turned on again)
             for (uint64_t im : it->second.imgs) {
                 auto wi = g_edImgs.find(im);
                 if (wi != g_edImgs.end() && wi->second && FbDepth(s.fb) == wi->second) s.edDepth = wi->second;
@@ -2346,8 +2344,7 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdCopyBufferToImage2KHR(VkCommandBuff
 
 // Commands seen for edge_defer_copy= (a waiting depth copy is recorded before them: the end of the command buffer,
 // secondary command buffers, transfers into the world images, passes begun another way) and for sprite_cache= (a
-// transfer into a texture drops its copies, via EdTouch); vkCmdClearDepthStencilImage also repeats the clear on
-// panel twins (panel_scale=).
+// transfer into a texture drops its copies, via EdTouch).
 static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkEndCommandBuffer(VkCommandBuffer cb) {
     EdFlush(cb, 3, "the end of the command buffer");
     return Dev(cb)->EndCommandBuffer(cb);
@@ -2441,10 +2438,11 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyDevice(VkDevice device, const V
     DeviceData* dd = Dev(device);
     void* key = Key(device);
     {
-        // Destroying the pools frees every shadow set.
+        // Destroying the pools frees every set of ours (shadows, edge and sprite-cache sets: none is freed one by one
+        // below)
         std::lock_guard<std::mutex> l(g_st);
         for (auto& kv : g_sets) kv.second.shadows.clear();
-        g_shadowGrave.clear();  // (their sets go with the pools)
+        g_shadowGrave.clear();
         for (VkDescriptorPool p : dd->ownPools) dd->DestroyDescriptorPool(device, p, nullptr);
         for (VkQueryPool& p : g_gt.pool)
             if (p && dd->DestroyQueryPool) dd->DestroyQueryPool(device, p, nullptr), p = VK_NULL_HANDLE;
@@ -2472,13 +2470,12 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyDevice(VkDevice device, const V
         g_rtFbs.clear();
         for (auto& g : g_rtFbGrave) dd->DestroyFramebuffer(device, g.second, nullptr);
         g_rtFbGrave.clear();
-        // the pools are gone already: their sets are not freed one by one
         for (auto& g : g_edGrave) g.second.ds = g.second.fds = g.second.pds = g.second.mds = VK_NULL_HANDLE, EdFree(dd, g.second);
         g_edGrave.clear();
         for (auto& kv : g_edCopies) kv.second.ds = kv.second.fds = kv.second.pds = kv.second.mds = VK_NULL_HANDLE, EdFree(dd, kv.second);
         g_edCopies.clear();
         g_viewFmt.clear();
-        // the flag pass's and the products pass's pipelines and layouts (made again for another device)
+        // the flag, products and mask passes' pipelines and layouts (made again for another device)
         if (g_fgPipe) dd->DestroyPipeline(device, g_fgPipe, nullptr);
         if (g_fgLayout) dd->DestroyPipelineLayout(device, g_fgLayout, nullptr);
         if (g_fgDsl) dd->DestroyDescriptorSetLayout(device, g_fgDsl, nullptr);
@@ -2512,7 +2509,7 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyDevice(VkDevice device, const V
         for (auto& kv : g_worldModule) dd->DestroyShaderModule(device, kv.second, nullptr);
         g_worldPipe.clear(), g_worldModule.clear(), g_worldSrc.clear(), g_seamModules.clear();
         g_images.clear(), g_views.clear(), g_rpInit.clear(), g_rpFinal.clear(), g_rpLoad.clear(), g_swapchains.clear();
-        // sprite_cache=: the copies (their sets went with the pools) and the bake's objects
+        // sprite_cache=: the copies and the bake's objects
         auto spDrop = [&](SpCopy& c) {
             for (int k = 0; k < 2; ++k) c.bakeDs[k] = c.rdDs[k] = VK_NULL_HANDLE;
             SpFree(dd, c);

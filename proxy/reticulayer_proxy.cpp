@@ -43,8 +43,7 @@
 #define LAYER_JSON L"VkLayer_reticulayer.json"
 #define LAYER_DLL L"reticulayer.dll"
 
-// The layer manifest, written to <game>\VkLayer_reticulayer.json (next to reticulayer.dll). library_path is relative to
-// the manifest's folder.
+// The layer manifest; library_path is relative to the manifest's folder.
 static const char kManifest[] =
     "{\n"
     "    \"file_format_version\": \"1.1.2\",\n"
@@ -75,7 +74,6 @@ static bool WriteIfDifferent(const std::wstring& path, const void* data, size_t 
 }
 
 // ---- Forwarding to the system version.dll and msvfw32.dll ----
-// This file exports both DLLs' functions, so it works installed as either name; each export goes to its own system DLL.
 static const char* const kNames[] = {
     "GetFileVersionInfoA",      "GetFileVersionInfoByHandle", "GetFileVersionInfoExA",   "GetFileVersionInfoExW",
     "GetFileVersionInfoSizeA",  "GetFileVersionInfoSizeExA",  "GetFileVersionInfoSizeExW", "GetFileVersionInfoSizeW",
@@ -310,15 +308,15 @@ static void WineSetup(const std::wstring& dir, const std::wstring& outDir, const
 // where the loader or the linker writes an address (absolute addresses, rel32 targets). Everything else is exact,
 // instructions and struct and stack offsets alike, so a changed function is not found and its patch is left out.
 
-// the .text section of the module at base, or false
-static bool CodeSection(const BYTE* base, const BYTE** text, DWORD* size) {
+// the section of the module at base by its name (.text: the code), or false
+static bool CodeSection(const BYTE* base, const BYTE** text, DWORD* size, const char* name = ".text") {
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
     if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + dos->e_lfanew);
     if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
     const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
     for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i)
-        if (!strncmp(reinterpret_cast<const char*>(sec[i].Name), ".text", 8)) {
+        if (!strncmp(reinterpret_cast<const char*>(sec[i].Name), name, 8)) {
             *text = base + sec[i].VirtualAddress;
             *size = sec[i].Misc.VirtualSize;
             return true;
@@ -411,8 +409,8 @@ static const char* CodeWrite(int n, BYTE* const at[], const BYTE* const bytes[],
 // screen 1920x1080 then looks like 3840x2160. The mode's size is read in two places (in Sims.exe 1.10.7 VA 0x6F2A3B,
 // the mode found by its saved name, and 0x6F2B1C, the fallback); both are found by their bytes (R1080Find), and each
 // site's 20 bytes become a call of the stub below (then NOPs; site A's jmp after them stays). The stub does what the
-// replaced code did, with 1920x1080 swapped for 1280x720, and leaves the registers and flags as it did (eax the
-// height), so nothing after the sites needs checking.
+// replaced code did, with 1920x1080 swapped for 1280x720, registers and flags included, so nothing after the sites
+// needs checking.
 // Patched at the game's first EnumDisplayDevicesA or EnumDisplaySettingsA (see R1080Late).
 static volatile LONG g_r1080Hits = 0;
 
@@ -511,13 +509,12 @@ static const char* R1080Apply(bool* notRestored) {
 static const wchar_t kR1080Applied[] = L"res_1080_15x: the 1920x1080 setting uses the 1280x720 layout (UI at 1.5x on a 1080-line screen)";
 static const wchar_t kR1080NotRestored[] = L"res_1080_15x: the code page's protection could not be restored (it stays writable)";
 
-// A Sims.exe wrapped by Steam's DRM (Steam's own copy; the wrapper's section is .bind) holds its code encrypted until
-// the wrapper decrypts it, just before the game's entry point: at our DllMain the sites do not match yet. Then the patch
-// waits for the game's first call of EnumDisplayDevicesA or EnumDisplaySettingsA (through Sims.exe's import table): the
-// game's own code runs by then. The function that reads the chosen mode's size (VA 0x6F21A0, both sites) calls
-// EnumDisplayDevicesA before either site on every path; EnumDisplaySettingsA (an older display check, which can be
-// skipped) is hooked too, so whichever comes first applies it. The search for the code decides there.
-// A Sims.exe without the wrapper takes the same path: there SimsModLoader's check must come first too (below).
+// Steam's DRM wrapper (section .bind) keeps Sims.exe's code encrypted until just before the game's entry point: at our
+// DllMain no site matches yet. So the code patches (res_1080_15x, fast_sprites, native_res step 2) wait for the game's
+// first call of EnumDisplayDevicesA or EnumDisplaySettingsA (through Sims.exe's import table); their byte searches
+// decide there. The function that reads the chosen mode's size (VA 0x6F21A0, both sites) calls EnumDisplayDevicesA
+// before either site on every path; EnumDisplaySettingsA (an older display check, which can be skipped) is hooked too,
+// so whichever comes first applies them. SimsModLoader's check must come first (below).
 typedef BOOL(WINAPI* EnumDisplayDevicesAFn)(LPCSTR, DWORD, DISPLAY_DEVICEA*, DWORD);
 typedef BOOL(WINAPI* EnumDisplaySettingsAFn)(LPCSTR, DWORD, DEVMODEA*);
 static EnumDisplayDevicesAFn g_r1080DevNext = nullptr;
@@ -607,7 +604,7 @@ static void __cdecl FastPix(BYTE** s, const WORD* wh, DWORD** outp, BYTE* opt) {
     const DWORD* pal = reinterpret_cast<const DWORD*>(s[0] + 0xC);
     const WORD* src = *reinterpret_cast<WORD**>(s[0] + 0x40C) + *reinterpret_cast<DWORD*>(s[1] + 8);
     DWORD* out = *outp;
-    // alpha above 0xF8 is full (the colour only rounded to 5-6-5), below 2 is none: those two from a table
+    // alpha above 0xF8 is full (the colour only rounded to 5-6-5): from a table; below 2 is none: 0
     DWORD full[256];
     for (int i = 0; i < 256; ++i) full[i] = PixOne(pal[i], 0xFF00, key);
     for (DWORD i = 0; i < n; ++i) {
@@ -732,22 +729,106 @@ static void FastPixApply() {
         ProxyLogLater(L"fast_sprites: applied (conversion at +0x%X, its call at +0x%X): sprite pixels converted by the proxy (the first %ld with and %ld without the colour-key test checked against the game's)", rc, rs, kPixCheck, kPixCheck);
 }
 
+// ---- native_res (native_res=0 or defaults=0 turns it off): with no resolution saved, the screen's own one ----
+// The game saves its resolution as the mode's name ("3840x2160 (16:9)") in UserData\Options.iff. Without one (first
+// start: the template Options.iff holds none) it takes the text "1024x768 (4:3)" from its .rdata (Sims.exe 1.10.7 VA
+// 0x97EDAC: the options' static init, constructor, load of an old record and reset), and uses that text again as the
+// fallback when the saved name is not in the monitor's mode list (DefaultModeName, VA 0x4325E0, called by the window
+// setup and the graphics page, which then store it). native_res:
+// 1. at start (DllMain, before the game's static init; .rdata is not encrypted by Steam's DRM wrapper, and
+//    SimsModLoader hashes only .text) blanks that text: no saved name is now the empty name, which no mode matches;
+//    a saved "1024x768 (4:3)" still matches and is used;
+// 2. at the late hook, DefaultModeName's push of the text gets the native mode's name instead, by the game's own rule
+//    (NativeModeName), so the window setup finds it in the list, uses it and stores it as the setting.
+// Step 1 alone (step 2 not found) gives the monitor's full size: the game's path when no name matches.
+static bool g_nativeWant = false;
+static const BYTE* g_nativeText = nullptr;  // the game's default name, blanked at start
+static char g_nativeName[32] = "";          // what DefaultModeName gives the game
+static const char kNativeDefault[] = "31 30 32 34 78 37 36 38 20 28 34 3A 33 29 00";  // "1024x768 (4:3)" and its 0
+
+// The game's name for the largest mode it lists for a w x h monitor (Sims.exe 1.10.7 VA 0x6EFB20): the full width, the
+// height at most 3/4 of it, "%dx%d (%d:%d)" with the aspect in ninths rounded (12 ninths: 4:3). Empty below 600 lines:
+// the game lists nothing then.
+static void NativeModeName(int w, int h, char* out, size_t n) {
+    if (h > w * 3 / 4) h = w * 3 / 4;
+    *out = 0;
+    if (h < 600) return;
+    const int a = (h / 2 + w * 9) / h;
+    snprintf(out, n, "%dx%d (%d:%d)", w, h, a == 12 ? 4 : a, a == 12 ? 3 : 9);
+}
+
+// step 1, at start. Returns nullptr, or why not.
+static const char* NativeBlank() {
+    const BYTE* rd = nullptr;
+    DWORD n = 0;
+    const BYTE* at[2];
+    if (!CodeSection(reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr)), &rd, &n, ".rdata")) return "Sims.exe has no .rdata section";
+    if (CodeFind(rd, n, kNativeDefault, at) != 1) return "the default mode name was not found exactly once (another game version?)";
+    DWORD old = 0;
+    if (!VirtualProtect(const_cast<BYTE*>(at[0]), 1, PAGE_READWRITE, &old)) return "VirtualProtect FAILED";
+    *const_cast<BYTE*>(at[0]) = 0;
+    VirtualProtect(const_cast<BYTE*>(at[0]), 1, old, &old);
+    g_nativeText = at[0];
+    return nullptr;
+}
+
+// step 2, at the late hook, only after step 1 succeeded (g_nativeText set). The game's process is DPI aware by then;
+// the primary monitor is read system aware all the same, as the game reads it. Returns nullptr, or why not.
+// shortcut: the primary monitor only; a game on another monitor (its `monitor` option) gets that monitor's full size
+// unstored. Read the game's chosen monitor if that is ever reported.
+static const char* NativeApply(bool* notRestored) {
+    *notRestored = false;
+    // DefaultModeName: push ebp; mov ebp,esp; push ecx; mov ecx,[ebp+8]; push <the text>; call <string from text>;
+    // mov eax,[ebp+8]; mov esp,ebp; pop ebp; ret
+    char pat[96];
+    const DWORD v = (DWORD)(UINT_PTR)g_nativeText;
+    snprintf(pat, sizeof pat, "55 8B EC 51 8B 4D 08 68 %02X %02X %02X %02X E8 ?? ?? ?? ?? 8B 45 08 8B E5 5D C3", v & 0xFF,
+             v >> 8 & 0xFF, v >> 16 & 0xFF, v >> 24);
+    const BYTE* text = nullptr;
+    DWORD tn = 0;
+    const BYTE* at[2];
+    if (!CodeSection(reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr)), &text, &tn)) return "Sims.exe has no .text section";
+    if (CodeFind(text, tn, pat, at) != 1) return "the fallback that gives the default mode name was not found as expected (another game version?)";
+    typedef DPI_AWARENESS_CONTEXT(WINAPI * SetCtx)(DPI_AWARENESS_CONTEXT);
+    const auto set = reinterpret_cast<SetCtx>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetThreadDpiAwarenessContext"));
+    const DPI_AWARENESS_CONTEXT was = set ? set(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE) : nullptr;
+    MONITORINFO mi = {sizeof mi};
+    const BOOL got = GetMonitorInfoW(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), &mi);
+    if (was) set(was);
+    if (!got) return "the primary monitor's size could not be read";
+    NativeModeName(mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top, g_nativeName, sizeof g_nativeName);
+    if (!g_nativeName[0]) return "the primary monitor has fewer than 600 lines (the game lists no mode)";
+    BYTE* site[1] = {const_cast<BYTE*>(at[0]) + 8};
+    const DWORD name = (DWORD)(UINT_PTR)g_nativeName;
+    const BYTE* bytes[1] = {reinterpret_cast<const BYTE*>(&name)};
+    const DWORD lens[1] = {4};
+    return CodeWrite(1, site, bytes, lens, notRestored);
+}
+
 static bool g_r1080Want = false;
 
 // the keys that patch the game at the late hook, for the log
 static std::wstring LateNames() {
-    const std::wstring s = std::wstring(g_r1080Want ? L", res_1080_15x" : L"") + (g_fastPix ? L", fast_sprites" : L"");
+    const std::wstring s = std::wstring(g_r1080Want ? L", res_1080_15x" : L"") + (g_fastPix ? L", fast_sprites" : L"") +
+                           (g_nativeWant ? L", native_res" : L"");
     return s.empty() ? s : s.substr(2);
 }
 
 // the code patches, once, at the game's first hooked call
 static void R1080Late(const char* via) {
-    if (!InterlockedExchange(&g_r1080Waiting, 0)) return;  // once, at the first hooked call
+    if (!InterlockedExchange(&g_r1080Waiting, 0)) return;
     R1080LetModLoaderCheck();
     FastPixApply();
-    if (!g_r1080Want) return;
     bool notRestored = false;
-    const char* why = R1080Apply(&notRestored);
+    const char* why = nullptr;
+    if (g_nativeWant) {
+        why = NativeApply(&notRestored);
+        if (notRestored) ProxyLogLater(L"native_res: the code page's protection could not be restored (it stays writable)");
+        if (why) ProxyLogLater(L"native_res: fallback NOT applied: %hs (with no resolution saved, the game takes the monitor's full size without storing it)", why);
+        else ProxyLogLater(L"native_res: with no resolution saved, the game takes \"%hs\" (the primary monitor's own mode)", g_nativeName);
+    }
+    if (!g_r1080Want) return;
+    why = R1080Apply(&notRestored);
     if (notRestored) ProxyLogLater(kR1080NotRestored);
     if (why) ProxyLogLater(L"res_1080_15x: NOT applied at the game's first %hs: %hs", via, why);
     else ProxyLogLater(L"%ls (sites at +0x%X and +0x%X; applied at the game's first %hs)", kR1080Applied, g_r1080RvaA, g_r1080RvaB, via);
@@ -809,7 +890,7 @@ static bool R1080HookLate() {
     return any;
 }
 
-// Sims.exe carries the section of Steam's DRM wrapper (.bind): its code is encrypted until the game's entry point
+// Sims.exe carries Steam's DRM wrapper section (.bind)
 static bool SimsWrapped() {
     BYTE* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
@@ -834,7 +915,7 @@ static std::wstring SimsVersion(const wchar_t* exe) {
 
 static std::wstring GetEnv(const wchar_t* name);
 
-// res_1080_15x and fast_sprites patch the game's code at the same late hook
+// res_1080_15x, fast_sprites and native_res patch the game's code at the same late hook (native_res also at start)
 template <class Say>
 static void Res1080(const std::wstring& ini, Say say) {
     const int def = GetPrivateProfileIntW(L"filter", L"defaults", 1, ini.c_str()) != 0 ? 1 : 0;  // like the layer
@@ -843,10 +924,16 @@ static void Res1080(const std::wstring& ini, Say say) {
     g_fastPix = GetPrivateProfileIntW(L"filter", L"fast_sprites", def, ini.c_str()) ? (GetPrivateProfileIntW(L"filter", L"fast_sprites_check", 0, ini.c_str()) ? 2 : 1) : 0;
     if (g_fastPix) say(L"fast_sprites: on (applied at the game's first display call)");
     else say(L"fast_sprites: off (fast_sprites=0, or defaults=0 without the key)");
+    g_nativeWant = GetPrivateProfileIntW(L"filter", L"native_res", def, ini.c_str()) != 0;
+    if (!g_nativeWant) say(L"native_res: off (native_res=0, or defaults=0 without the key)");
+    else if (const char* why = NativeBlank()) {
+        say(L"native_res: NOT applied: %hs", why);
+        g_nativeWant = false;
+    } else
+        say(L"native_res: the game's default resolution name blanked (no resolution saved: the screen's own mode)");
     const std::wstring namesS = LateNames();
     if (namesS.empty()) return;
     const wchar_t* names = namesS.c_str();
-    // wrapped by Steam's DRM or not: the byte checks at the game's first display call decide
     if (!R1080HookLate())
         say(L"%ls: NOT applied: Sims.exe's import table has no EnumDisplayDevicesA / EnumDisplaySettingsA entry to wait for", names);
     else
@@ -895,8 +982,7 @@ static void Activate(HMODULE self) {
     GetModuleFileNameW(nullptr, exe, MAX_PATH * 2);
     if (_wcsicmp(exe, (dir + L"\\Sims.exe").c_str()) != 0) return;  // another program in this folder
 
-    // once per process: the same file may be installed as version.dll and as msvfw32.dll at once; the first one loaded
-    // marks the process (by its id, as child processes inherit the variable) and the other only forwards
+    // once per process: the first copy loaded marks it by its id (child processes inherit the variable)
     wchar_t pid[16];
     swprintf_s(pid, L"%lu", GetCurrentProcessId());
     if (GetEnv(L"RETICULAYER_PROXY") == pid) return;

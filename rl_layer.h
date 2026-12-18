@@ -90,7 +90,7 @@ struct InstanceData {
     F(CreateImageView) \
     F(CreateFramebuffer) \
     F(CreateRenderPass) \
-    F(DestroyRenderPass) /* sprite_cache= */ \
+    F(DestroyRenderPass) \
     F(CmdClearAttachments) \
     F(CmdClearColorImage) \
     F(CmdCopyImageToBuffer) \
@@ -178,7 +178,7 @@ struct DeviceData {
 #undef F
     float tsPeriod = 1.0f;  // ns per timestamp tick
     bool tsOk = false;      // timestamps on graphics and compute queues
-    VkPhysicalDeviceMemoryProperties memProps;  // text_redraw: memory types for the twins
+    VkPhysicalDeviceMemoryProperties memProps;  // memory types for the layer's own images and buffers (MemType)
     std::vector<VkDescriptorPool> ownPools;  // pools for shadow sets (guarded by g_st)
     bool dualSrc = false;   // created with dualSrcBlend (seam_blend / hole_fill; see g_dualSrc)
 };

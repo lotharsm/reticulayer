@@ -2,10 +2,10 @@
 // Part of reticulayer.cpp's one translation unit, included there only.
 #pragma once
 
-// ---- gpu_timing=N (debug): every N seconds one frame's GPU time per draw kind and per layer pass ----
 // The frame between two presents is timed: every primary command buffer begun in it gets its own range of a timestamp
 // query pool (reset at its start), and a timestamp (bottom of pipe) is written after every draw, render pass begin and
-// end, the layer's depth copy and flag pass, and the game's copies and uploads. The time between two timestamps is
+// end, the layer's depth copy, compute passes (flags, products, mask) and twin uploads, and the game's copies and
+// uploads. The time between two timestamps is
 // credited to what was recorded between them (barriers and state changes go to the next stamp), so the parts add up
 // to the command buffers' GPU time. Read at a later present without waiting (given up after 30 presents); one log line
 // per timed frame. Secondary command buffers are not timed. The override's state (Ctrl+F11) is in the line, so the same

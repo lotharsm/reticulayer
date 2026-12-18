@@ -139,9 +139,9 @@ int wmain(int argc, wchar_t** argv) {
         std::vector<tr::Font> fonts;
         std::string err;
         if (!tr::LoadFonts(argv[1], fonts, err)) return printf("fonts: %s\n", err.c_str()), 1;
-        // the small label font and the big ones (message boxes, headings: atlases only 5-10x as wide as high)
         bool all = true;
-        // and the 48 pt "Pause" font (16 letters, a 248 px wide sheet, the advance in the first metric field)
+        // the small label font and the big ones (message boxes, headings: atlases only 5-10x as wide as high) and the
+        // 48 pt "Pause" font (16 letters, a 248 px wide sheet, the advance in the first metric field)
         for (const char* name : {"Fonts\\variablesans_08.ffn", "Fonts\\variablesans_16.ffn", "Fonts\\variablesans_18.ffn",
                                  "Fonts\\variablesans_20.ffn", "Fonts\\variablesans_48.ffn"}) {
         const tr::Font* f = nullptr;
@@ -204,7 +204,6 @@ int wmain(int argc, wchar_t** argv) {
         all = SimoleonCheck(fonts, "Fonts\\Russian\\variablesans_20.ffn", 3.0f, false, dir) && all;
         return all ? 0 : 1;
     }
-    // the Simoleon with the Comic Sans MS installed in Windows (no U+E000 there): 0x24 must be left alone
     if (argc == 3 && !wcscmp(argv[2], L"simoleon-installed")) {
         tr::SetFontFile(L"");
         std::vector<tr::Font> fonts;

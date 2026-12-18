@@ -93,7 +93,7 @@ static const char* MakeComputePass(DeviceData* dd, const std::vector<uint32_t>& 
 }
 // edge_depth=: first the compute passes' layouts and pipelines (crease_flags=: flag pass, edge_aa_prepass=: products
 // pass, crease_mask=: mask pass; a pass that cannot be made turns its key off for good), then the depth set's layout
-// (0 depth copy, 1 flags, 2 products, 3 mask, each only when used) (under g_st)
+// (under g_st)
 static void EdInit(DeviceData* dd) {
     if (g_edDsl) return;
     if (g_creaseFlags && !g_fgPipe) {
@@ -103,13 +103,13 @@ static void EdInit(DeviceData* dd) {
         if (why) g_creaseFlags = false;
         g_deferLog.push_back(std::string("crease flags: flag pass ") + (why ? std::string("NOT made (") + why + "), the world copy works the flags out itself" : g_passTiles ? "made (group tiles)" : "made"));
     }
-    if (g_eaPrepass && !g_ppPipe) {  // edge_aa_prepass=: the products pass's layouts and pipeline; if not made, the key is off
+    if (g_eaPrepass && !g_ppPipe) {
         const char* why = MakeComputePass(dd, spvpatch::EdgeProductsModule(), &g_ppDsl, &g_ppLayout, &g_ppPipe);
         if (why) g_eaPrepass = false;
         g_deferLog.push_back(std::string("edge AA pre-pass: products pass ") + (why ? std::string("NOT made (") + why + "), the world copy works the products out itself" : "made"));
     }
     if (g_creaseMask && !g_creaseFlags) g_creaseMask = false;  // the mask pass reads the flag image
-    if (g_creaseMask && !g_mkPipe) {  // crease_mask=: the mask pass's layouts and pipeline; if not made, the key is off
+    if (g_creaseMask && !g_mkPipe) {
         const char* why = MakeComputePass(dd, spvpatch::CreaseMaskModule(EdRule(spvpatch::Rule{}), g_passTiles),
                                           &g_mkDsl, &g_mkLayout, &g_mkPipe);
         if (why) g_creaseMask = false;
@@ -145,7 +145,7 @@ static EdCopy* EdCopyFor(DeviceData* dd, uint64_t depth) {
         const ImageInfo& info = ii->second;
         VkImageCreateInfo ici = Image2D(VK_FORMAT_D32_SFLOAT, info.w, info.h, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
         why = MakeImage(dd, kMemWorld, ici, &c.img, &c.mem, &c.view, VK_IMAGE_ASPECT_DEPTH_BIT);
-        if (!why && g_creaseFlags) {  // crease_flags=: the flag image, 2 texels larger on every side, rounded up to 8
+        if (!why && g_creaseFlags) {  // crease_flags=: the flag image
             c.fw = (info.w + 4 + 7) / 8 * 8, c.fh = (info.h + 4 + 7) / 8 * 8;
             VkImageCreateInfo fci = ici;
             fci.format = VK_FORMAT_R8G8B8A8_UNORM;
@@ -155,7 +155,7 @@ static EdCopy* EdCopyFor(DeviceData* dd, uint64_t depth) {
                                                 "flag memory bind failed", "flag view creation failed"};
             why = MakeImage(dd, kMemWorld, fci, &c.fimg, &c.fmem, &c.fview, VK_IMAGE_ASPECT_COLOR_BIT, nullptr, kWhy);
         }
-        if (!why && g_eaPrepass) {  // edge_aa_prepass=: the products image, 2 texels larger on every side, rounded up to 8
+        if (!why && g_eaPrepass) {  // edge_aa_prepass=: the products image
             c.pw = (info.w + 4 + 7) / 8 * 8, c.ph = (info.h + 4 + 7) / 8 * 8;
             VkImageCreateInfo pci = ici;
             pci.format = VK_FORMAT_R16G16B16A16_SFLOAT;
@@ -165,7 +165,7 @@ static EdCopy* EdCopyFor(DeviceData* dd, uint64_t depth) {
                                                 "products memory bind failed", "products view creation failed"};
             why = MakeImage(dd, kMemWorld, pci, &c.pimg, &c.pmem, &c.pview, VK_IMAGE_ASPECT_COLOR_BIT, nullptr, kWhy);
         }
-        if (!why && g_creaseMask) {  // crease_mask=: the mask image, the depth's size rounded up to 8
+        if (!why && g_creaseMask) {  // crease_mask=: the mask image
             c.mw = (info.w + 7) / 8 * 8, c.mh = (info.h + 7) / 8 * 8;
             VkImageCreateInfo mci = ici;
             mci.format = VK_FORMAT_R32G32B32A32_SFLOAT;
@@ -347,7 +347,7 @@ static void EdRecordCopy(DeviceData* dd, VkCommandBuffer cb, uint64_t rp, uint64
         ib[0].image = (VkImage)depth;
         ib[0].oldLayout = fin, ib[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
         ib[0].srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, ib[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-        ib[1].image = dst;  // its last contents are not needed (the earlier world copies' reads are waited for)
+        ib[1].image = dst;
         ib[1].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, ib[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         ib[1].srcAccessMask = 0, ib[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         // (a layout a barrier of the game's moved it to: its stages are not known, so all)
@@ -372,8 +372,7 @@ static void EdRecordCopy(DeviceData* dd, VkCommandBuffer cb, uint64_t rp, uint64
     }
     if (pimg) {
         // edge_aa_prepass=: the products pass. The world image goes from the pass's final layout to SHADER_READ_ONLY and
-        // back (its contents kept); the products' last contents are not needed (the earlier world copies' reads are
-        // waited for): written in GENERAL, then read by the world copy
+        // back (its contents kept); the products image as in EdComputePass
         VkImageMemoryBarrier pb[2] = {{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER}, {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER}};
         for (auto& b : pb) {
             b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -463,7 +462,7 @@ static void EdTouch(VkCommandBuffer cb, uint64_t img, const char* why) {
         auto it = g_cbs.find(cb);
         if (it == g_cbs.end()) return;
         p = EdPartsFor(it->second, img);
-        p &= 1;  // a transfer into the world colour image does not need the products pass first
+        p &= 1;
     }
     if (p) EdFlush(cb, p, why);
 }

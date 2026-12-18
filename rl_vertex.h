@@ -12,7 +12,7 @@ struct MemMap { uint8_t* ptr = nullptr; uint64_t off = 0, size = 0; };
 static std::unordered_map<uint64_t, BufBind> g_bufMem;
 static std::unordered_map<uint64_t, MemMap> g_memMap;
 
-// one of the 4-byte RGBA / BGRA colour formats the font-atlas capture copies (4 bytes per texel)
+// a 32-bit colour format the font-atlas capture copies
 static bool Is32BitColour(VkFormat f) {
     switch (f) {
         case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_SRGB: case VK_FORMAT_B8G8R8A8_UNORM:

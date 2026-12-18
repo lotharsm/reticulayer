@@ -252,8 +252,7 @@ static std::string MakeRtFb(DeviceData* dd, const VkFramebufferCreateInfo* ci, u
     if (!colour) return "";
     if (why) {
         // twins already made for these images (by other framebuffers) must not be read: this one draws into the originals
-        // (not a shared depth twin: the game clears a panel's depth before each pass, so no twin pass needs what this
-        // framebuffer draws into the 1x depth)
+        // (not a shared depth twin: each pass clears it, see RtDepthShareable)
         int dropped = 0;
         for (auto& img : imgs) {
             auto t = g_rtImgs.find(img);
@@ -284,8 +283,8 @@ static std::string MakeRtFb(DeviceData* dd, const VkFramebufferCreateInfo* ci, u
 
 // The UI scale measured differs from the one the panel twins were made at (for 10 frames): every panel twin is made
 // again at the new scale, also for the framebuffers that stayed at 1x for want of a scale. The old twins go to the
-// grave; a new twin is read only once a pass has drawn into it (the game image until then). Called under g_st, at the
-// start of a primary command buffer (outside any render pass).
+// grave; a new twin is read only once a pass has drawn into it (until then the old twin if it was drawn, g_rtPrev, else
+// the game image). Called under g_st, at the start of a primary command buffer (outside any render pass).
 static void RescalePanels(DeviceData* dd, uint32_t q, std::vector<std::string>& lines) {
     for (auto& kv : g_rtFbs) g_rtFbGrave.emplace_back(g_frames + kGraveFrames, kv.second.fb);
     g_rtFbs.clear();

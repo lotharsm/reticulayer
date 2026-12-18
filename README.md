@@ -97,6 +97,11 @@ the clock, the needs and tooltips are drawn at full resolution too.
 At 1920x1080 the game normally shows its interface at its smallest size. Reticulayer gives the 1920x1080 setting the
 layout the game uses for larger screens, so everything is drawn 1.5 times as large.
 
+### Your screen's resolution from the first start
+Without a saved resolution (on the first start, or after the saved games were cleared) the game starts at 1024x768.
+With Reticulayer it starts at your screen's current resolution instead. A resolution you choose in the game's options,
+1024x768 included, is kept as before.
+
 ### 60 frames per second on a lot
 The game normally keeps only two frames in flight, so on a lot at 4K with vsync it often drops to 30 frames per second.
 Reticulayer lets it keep three, so the game's own work and the graphics card's overlap and it holds 60, for up to one
@@ -112,7 +117,8 @@ Reticulayer converts the sprites with faster code (to the same pixels), which sh
 - Nothing in the game folder is changed or replaced; remove the files and the game is exactly as before.
 
 ## Requirements
-- **The Sims Legacy Collection** (Steam release).
+- **The Sims Legacy Collection** (Steam release; tested with game version 1.10.7, see
+  [Tested game versions](TECHNICAL.md#tested-game-versions)).
 - **Windows 10 or later**, or **Linux with Proton / Wine**.
 - A graphics card with Vulkan support. Seam blending and pinhole filling also need dual-source blending, which most
   desktop graphics cards support; without it everything else still works.

@@ -117,10 +117,11 @@ struct RtImg {
     uint32_t q = 0, w = 0, h = 0;  // scale (fixed point); the game image's size
     VkImageAspectFlags aspect = 0;
     bool inited = false;  // its layout has been set (by a mirrored barrier or before its first pass)
-    bool drawn = false, bad = false;
+    bool drawn = false;  // a pass has drawn into the twin
+    bool bad = false;    // a pass drew into the game image itself (not redirected): its twin is not read from then on
     int id = -1;
-    // a depth twin shared by every panel of its size (g_rtDepth): the game's depth clear is kept here and done inside
-    // the twin pass (clearPending), as the content of the shared image belongs to whichever panel drew last
+        // a depth twin shared by every panel of its size (g_rtDepth, see RtDepthShareable); clearPending, clearV: the
+    // game's last depth clear, done in the twin pass
     bool shared = false, clearPending = false;
     VkClearDepthStencilValue clearV{};
     uint64_t owner = 0;  // (the g_rtDepth record) the game image whose pass drew into it last
@@ -135,8 +136,6 @@ struct RtFb {
     std::vector<uint64_t> imgs;            // the game images, per attachment
     std::vector<VkImageLayout> initLayouts;  // the render pass's initial layout, per attachment
 };
-// RtImg also: bad = a pass drew into the game image itself (not redirected): its twin is not read from then on;
-// drawn = a pass has drawn into the twin
 static std::unordered_map<uint64_t, RtImg> g_rtImgs;  // game image -> its twin
 static std::unordered_map<uint64_t, RtFb> g_rtFbs;    // game framebuffer -> its twin
 // every small colour framebuffer of the game (twinned or not), so that all panel twins can be made again when the UI
@@ -166,14 +165,12 @@ static std::unordered_map<uint64_t, std::vector<VkAttachmentLoadOp>> g_rpLoad;  
 static bool g_frameStats = false;
 static int g_gpuTiming = 0;  // gpu_timing=N (debug): every N seconds one frame's GPU time per draw kind and layer pass
 // sprite_cache=1: the #26 objects' patched shader (outline, FSR, marks) worked out once per texture pair instead of per
-// pixel. A draw whose every quad shows its texture at a whole scale k (2-8, both axes), unflipped and axis-aligned, with
-// its pixel centres on the centres of a k-times copy (phase 0) and inside the texture, reads a copy of the patched
-// shader's result: the game's own #26 with nearest samplers (set 0 the colour copy, set 1 the aux copy) plus the mark
-// tail (spvpatch::PatchSpriteRead). The copy is made by the bake variant (Rule::spBake) on a quad of the copy's size,
-// at the start of the next primary command buffer once the draw's command buffer has been submitted: colour before the
-// vertex colour (RGBA16 unorm), aux RG8 (the depth texel at R, the alpha an opaque pixel stores).
-// Every other draw keeps the patched twin. Copies go with any upload into either texture or its destruction, and when
-// not drawn for 600 frames.
+// pixel. A draw that passes SpDrawScale (whole scale 2-8, phase 0) reads a copy of the patched shader's result: the
+// game's own #26 with nearest samplers (set 0 the colour copy, set 1 the aux copy) plus the mark tail
+// (spvpatch::PatchSpriteRead). The copy is made by the bake variant (Rule::spBake) on a quad of the copy's size, at the
+// start of the next primary command buffer once the draw's command buffer has been submitted: colour before the vertex
+// colour (RGBA16 unorm), aux RG8 (the depth texel at R, the alpha an opaque pixel stores).
+// Every other draw keeps the patched twin. When copies go: SpTouch, SpPresent.
 static bool g_spCache = false;
 struct SpCopy {
     uint64_t col = 0, dep = 0;   // the colour and depth textures
@@ -291,7 +288,7 @@ static std::unordered_map<uint64_t, VkPipeline> g_worldPipe;        // game #15 
 // edge_depth=<strength 0..1> (with edge_aa; the shape: step, coherence c0-c1, along in px): object outlines from the world's depth, smoothed along
 // the outline (spvpatch::Rule::edgeDepth). At the end of each pass into a world image (an image the world copy reads),
 // its depth attachment is copied into our own image; the depth twin of the world copy reads that copy through an extra
-// descriptor set after the game's (its own pipeline layout: the game's set layouts, that set, the same push constants).
+// descriptor set after the game's (MakeDepthTwin).
 // Without a copy (the first frame, an unexpected size) the world copy takes the plain world twin (edge_aa only).
 static float g_edgeDepth = 0;
 static const float kEdShape[4] = {0.002f, 0.4f, 0.7f, 5};
@@ -319,8 +316,7 @@ static VkDescriptorSetLayout g_edDsl = VK_NULL_HANDLE;
 static VkSampler g_edSampler = VK_NULL_HANDLE;
 // crease_flags=1 (with edge_depth): the depth flags (steps, kinks, crease texels) come from a flag image that a compute
 // pass fills once per depth copy, right after it (spvpatch::DepthFlagsModule), instead of being worked out per pixel
-// from the depth by the world copy (spvpatch::Rule::edFlags). Same image, less work; built in
-// (an on/off key).
+// from the depth by the world copy (spvpatch::Rule::edFlags). Same image, less work.
 static bool g_creaseFlags = false;
 static VkDescriptorSetLayout g_fgDsl = VK_NULL_HANDLE;  // the flag pass: the depth copy (binding 0), the flags (binding 1)
 static VkPipelineLayout g_fgLayout = VK_NULL_HANDLE;
@@ -328,8 +324,8 @@ static VkPipeline g_fgPipe = VK_NULL_HANDLE;
 static uint64_t g_fgPasses = 0, g_fgSkipped = 0;
 // edge_aa_prepass=1 (16-bit products), with edge_depth: edge_aa's Sobel products come from a products image
 // that a compute pass fills from the world image once per depth copy (spvpatch::EdgeProductsModule), instead of 25 Sobels
-// over 49 colour texels per pixel in the world copy (spvpatch::Rule::eaPre). Built in (1); the pixels
-// stay within 1 level; 0 turns it off.
+// over 49 colour texels per pixel in the world copy (spvpatch::Rule::eaPre). The pixels stay
+// within 1 level.
 static bool g_eaPrepass = false;
 static VkDescriptorSetLayout g_ppDsl = VK_NULL_HANDLE;  // the products pass: the world image (binding 0), the products (binding 1)
 static VkPipelineLayout g_ppLayout = VK_NULL_HANDLE;
@@ -338,8 +334,7 @@ static uint64_t g_ppPasses = 0, g_ppSkipped = 0;
 // crease_mask=1 (32-bit), with crease_flags: each pixel's branch (depth-edge blur or crease blur), weight
 // (the crease blur's without its colour contrast) and direction come from a mask image that a compute pass fills from
 // the flag image right after the flag pass (spvpatch::CreaseMaskModule), so the world copy runs a blur only where its
-// weight is above 0 (spvpatch::Rule::ecMask). Built in (the same image); 0
-// turns it off.
+// weight is above 0 (spvpatch::Rule::ecMask). Same image.
 static bool g_creaseMask = false;
 static VkDescriptorSetLayout g_mkDsl = VK_NULL_HANDLE;  // the mask pass: the flags (binding 0), the mask (binding 1)
 static VkPipelineLayout g_mkLayout = VK_NULL_HANDLE;
@@ -396,7 +391,7 @@ struct EdCopy {
 };
 static std::map<uint64_t, uint64_t> g_edImgs;  // world image -> the depth image of the framebuffer that draws it
 static std::map<uint64_t, EdCopy> g_edCopies;  // world depth image -> our copy
-static std::vector<std::pair<uint64_t, EdCopy>> g_edGrave;  // copies of destroyed depth images, destroyed a few frames later
+static std::vector<std::pair<uint64_t, EdCopy>> g_edGrave;  // copies of destroyed depth images (Reap, kGraveFrames)
 static uint64_t g_edCopyCount = 0, g_edDraws = 0, g_edFallback = 0;
 // edge_defer_copy=1 (built in; with edge_depth): the depth copy and its flag, mask and
 // products passes after a world pass are recorded late, at the end of the command buffer or just before something
@@ -430,20 +425,19 @@ static float g_textAspect = 10.0f;
 static bool g_fsrCoherence[100] = {};
 // fsr_alpha=<shader> ...: with outline and fsr, alpha from EASU over all taps instead of the nearest kept texel's
 static bool g_fsrAlpha[100] = {};
-// corner_alpha=<shader> ...: with outline, alpha from the kept 2x2 corners (bilinear) instead of the nearest kept texel's;
-// built-in default 26 27 28
+// corner_alpha=<shader> ...: with outline, alpha from the kept 2x2 corners (bilinear) instead of the nearest kept
+// texel's
 static bool g_cornerAlpha[100] = {};
 // seam_blend=<shader> ...: those sprites mark the alpha of pixels at their piece's ends (spvpatch.h, Rule::seamMark; by
 // dual-source blending), and the world copy blends where two marks meet (Rule::seamBlend); needs edge_depth (its depth
-// copy). Built-in default 21 22 26 27 28.
+// copy).
 static bool g_seamMark[100] = {};
 static bool g_seamAny = false;
 static bool g_dualSrc = false;  // seam_blend / hole_fill: every live device was created with dualSrcBlend (DualSrcUpdate)
 static std::unordered_map<uint64_t, bool> g_seamModules;  // sprite twin modules that write marks (dual-source output)
 // hole_fill=<shader> ...: those sprites mark the alpha of their opaque pixels where drawn magnified 2.62x or more
 // (spvpatch.h, Rule::holeMark; by dual-source blending), and the world copy fills 1- and 2-pixel holes that all their
-// neighbours' marks and depth enclose (Rule::holeFill); needs edge_depth. Built in (kDefHoleFill: 26 27 28);
-// `hole_fill=` with nothing after it turns it off.
+// neighbours' marks and depth enclose (Rule::holeFill); needs edge_depth.
 static bool g_holeMark[100] = {};
 static bool g_holeAny = false;
 // upscale=<shader> ...: 2D shaders (#15: pictures, UI, text) whose magnified draws get FSR 1 EASU for colour and
@@ -458,7 +452,7 @@ static float g_upscaleSoft = 0;     // upscale_soft=: how far the upscale twins 
 static uint64_t g_smoothDraws = 0, g_shadowAllocs = 0, g_shadowRefills = 0, g_shadowFails = 0;
 
 // Built-in defaults: the setup confirmed in game. Each feature runs with the value here; reticulayer.ini only switches
-// it on or off (see Ini below), and defaults=0 makes missing keys off (the tests use that).
+// it on or off (see Ini below).
 static const wchar_t kDefSmooth[] = L"21:0.0 22:0.0 23:0.0 26:0.0 27:0.0 28:0.0 31:0.0";
 static const wchar_t kDefOutline[] = L"21 22 23 26 27 28 31";
 static const wchar_t kDefSoften[] = L"22";
@@ -489,8 +483,8 @@ static const wchar_t kDefCornerAlpha[] = L"26 27 28";    // objects: alpha from 
 static const wchar_t kDefHoleFill[] = L"26 27 28";       // objects: enclosed 1-2 pixel holes filled at 2.62x and more
 static const wchar_t kDefUpscaleSoft[] = L"0.3";         // softer UI and icon edges
 static const wchar_t kDefPortraits[] = L"0 0.4 180x135"; // family portraits: no sharpen, soft 0.4
-// end_bias 0 0.00002, upscale_text_atlas 512 10: fixed values (the harness's [test]
-// section can change them). world_any_size, panel_scale_skip: test only.
+// Fixed values (Ini::Fix: end_bias, upscale_text_atlas, text_redraw_gate, text_redraw_atlas, panel_scale_skip) and
+// world_any_size are read only from [test].
 
 // reticulayer.ini. The game's [filter] section only switches features on and off: a key set to 0 turns its feature
 // off, any other number (or a missing key) leaves it on with the built-in value above; defaults=0 makes missing keys
@@ -501,7 +495,7 @@ static const wchar_t kDefPortraits[] = L"0 0.4 180x135"; // family portraits: no
 struct Ini {
     std::wstring path = g_dllDir + L"\\reticulayer.ini";
     const wchar_t* sec = g_testIni ? L"test" : L"filter";
-    bool defs = Int(L"defaults", 1) != 0;  // defaults=0: missing keys off
+    bool defs = Int(L"defaults", 1) != 0;
     int Int(const wchar_t* key, int def) const { return (int)GetPrivateProfileIntW(sec, key, def, path.c_str()); }
     bool On(const wchar_t* key) const { return Int(key, defs ? 1 : 0) != 0; }
     template <size_t N> void Str(const wchar_t* key, const wchar_t* def, wchar_t (&buf)[N]) const {
@@ -542,7 +536,7 @@ static void LoadConfig() {
             }
         }
     }
-    // outline= and soften= (soft edges, implies outline): lists of shader numbers (def: the built-in list)
+    // a shader-list key (outline=, soften=, fsr=, ...): shader numbers; def: the built-in list
     auto readList = [&](const wchar_t* key, bool* flags, const char* label, const wchar_t* def) {
         memset(flags, 0, 100 * sizeof(bool));
         wchar_t buf[512] = {};
@@ -628,7 +622,6 @@ static void LoadConfig() {
         ini.Val(L"upscale_soft", kDefUpscaleSoft, L"0", buf);
         float so = 0;
         g_upscaleSoft = swscanf_s(buf, L"%f", &so) == 1 && so > 0 && so <= 1 ? so : 0;
-        // upscale_branch (built in): the magnification test before the filter, branching around it
         g_upscaleBranch = ini.On(L"upscale_branch");
         // upscale_text_atlas=<min width> <min width:height> ([test] only): the images that count as font atlases (512 10:
         // the game's fonts are 1005-1018 wide strips, 43-82 tall; the 804x100 needs panel and the icon sheets are not)
@@ -737,7 +730,6 @@ static void LoadConfig() {
         ini.Fix(L"text_redraw_atlas", L"", ab);
         const float asp = ab[0] ? (float)_wtof(ab) : 0;
         if (asp >= 1 && asp <= 64) g_redrawAspect = asp;
-        // built in; text_redraw_simoleon=0 turns it off
         g_redrawSimoleon = ini.On(L"text_redraw_simoleon");
         if (g_redraw)
         {

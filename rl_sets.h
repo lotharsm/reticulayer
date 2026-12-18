@@ -66,7 +66,7 @@ static void CopySetBindings(DeviceData* dd, const LayoutInfo& li, VkDescriptorSe
 static VkDescriptorSet FillShadow(DeviceData* dd, uint64_t setHandle, SetInfo& si, uint32_t key, const LayoutInfo& li,
                                   std::vector<VkWriteDescriptorSet>& writes, std::vector<VkDescriptorImageInfo>& infos) {
     Shadow& sh = si.shadows[key];
-    if (sh.ds) {  // stale: a recorded or running draw may still read it, so a fresh set; the old one goes 120 frames later
+    if (sh.ds) {  // stale: a recorded or running draw may still read it, so a fresh set; the old one to the grave
         g_shadowGrave.emplace_back(g_frames + kGraveFrames, sh);
         sh.ds = VK_NULL_HANDLE;
         ++g_shadowRefills;

@@ -2,8 +2,6 @@
 // Part of reticulayer.cpp's one translation unit, included there only.
 #pragma once
 
-// ---- sprite_cache= (see g_spCache) ----
-
 // the bake's sampler, set layout, pipeline layout, render pass, quad and pipeline (the game's vertex stage, the bake module)
 static std::string SpMakeBake(DeviceData* dd, const VkGraphicsPipelineCreateInfo& ci, VkShaderModule bake) {
     const VkPipelineShaderStageCreateInfo* vs = nullptr;
@@ -147,7 +145,7 @@ static void SpFree(DeviceData* dd, SpCopy& c) {
     c = SpCopy{};
 }
 
-// a copy goes; recorded or running work may still read it, so it is destroyed 120 frames later (under g_st)
+// a copy goes to the grave (kGraveFrames) (under g_st)
 static void SpBury(std::map<SpKey, SpCopy>::iterator it) {
     g_spBytes -= std::min(g_spBytes, it->second.bytes);
     g_spGrave.emplace_back(g_frames + kGraveFrames, it->second);
@@ -463,9 +461,9 @@ static bool SpStreamCopy(uint8_t* dst, const uint8_t* src, size_t n) {
 }
 
 // sprite_cache=: the whole scale k at which every quad of this draw (6 vertices each, at most 16) shows its texture,
-// unflipped and axis-aligned, with its pixel centres on the centres of a k-times copy (phase 0, within 1/500 of a copy
-// texel) and its corners inside the texture; 0 = none of that (*why: the first rule broken). Each quad's map from its
-// first three vertices, checked against all six.
+// unflipped and axis-aligned, with its pixel centres on the centres of a k-times copy (phase 0, within kSpGate of a
+// copy texel) and its corners inside the texture; 0 = none of that (*why: the first rule broken). Each quad's map from
+// its first three vertices, checked against all six.
 static uint32_t SpDrawScale(const CbState& s, const PipeInfo& pi, uint32_t first, uint32_t count, int* why) {
     *why = kSpShape;
     if (count < 6 || count % 6 || count > 96) return 0;

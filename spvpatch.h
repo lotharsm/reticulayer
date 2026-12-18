@@ -39,7 +39,7 @@
 
 namespace spvpatch {
 
-// Which neighbour texels count for the colour average: the ones the shader itself would keep.
+// What to patch. The first fields say which neighbour texels count: the ones the shader itself would keep.
 struct Rule {
     float alphaMin = 0.0f;  // keep if alpha > alphaMin (alphaInclusive: alpha >= alphaMin)
     bool alphaInclusive = false;
@@ -297,7 +297,7 @@ enum ExtraDone : unsigned {
 // Patches the reads of (set, binding) in `code`. Returns the number of rewritten reads (0 = unchanged).
 // With rule.outline, *outlineDone says whether the outline variant could be applied (it needs exactly one
 // read of each texture, the first of them in the entry block of the only function); otherwise the shader
-// gets the plain smooth patch.
+// gets the plain smooth patch (with rule.picture: none, it returns 0).
 //
 // Outline variant: the four texels around the pixel, their keep flags and bilinear weights are computed once,
 // at the first of the two reads (colour or mask), with integer corner positions taken from that read's
@@ -317,7 +317,6 @@ enum ExtraDone : unsigned {
 static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_t binding, const Rule& rule = Rule(),
                               bool* outlineDone = nullptr, bool* depthBiasDone = nullptr,
                               bool* endBiasDoneOut = nullptr, bool* fsrDoneOut = nullptr, unsigned* extraDone = nullptr) {
-    // extraDone: the ExtraDone bits of the parts asked for and applied (see enum ExtraDone)
     if (extraDone) *extraDone = 0;
     unsigned extra = 0;
     if (outlineDone) *outlineDone = false;
@@ -764,9 +763,9 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
         }
         if (depthBiasDone) *depthBiasDone = depthBias;
     }
-    // seam_blend=: the colour output (an Output variable at Location 0, not built in, a vec4 of float, no Index
-    // decoration in the module) and its single store after the reads. The mark goes into the stored alpha, the true
-    // alpha into a second output at Location 0, Index 1 (dual-source blending; see Rule).
+    // seam_blend / hole_fill / sprite_cache bake: the colour output (an Output variable at Location 0, not built in, a
+    // vec4 of float, no Index decoration in the module) and its stores, all in one block after the reads; the second
+    // output: see Rule::seamMark / Rule::spBake.
     const bool wantSeam = outline && (rule.seamMark || rule.holeMark || rule.spBake);
     bool seamOk = false;
     size_t cStore = 0;
@@ -910,7 +909,6 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                 emit(o, OpFOrdGreaterThan, {tBool, isL, ex, oneM});
                 emit(o, OpSelect, {tFloat, fF, isF, cF1, cF0});
                 emit(o, OpSelect, {tFloat, fL, isL, cF1, cF0});
-                // near end: first column if z grows with u, else the last
                 emit(o, OpFMul, {tFloat, n1, fF, fUp});
                 emit(o, OpFMul, {tFloat, n2, fL, oUp});
                 emit(o, OpFAdd, {tFloat, sel, n1, n2});
@@ -978,7 +976,6 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                 emit(o, OpLogicalAnd, {tBool, keyed, k1, kb});
                 return keyed;
             };
-            // keep = keep && !keyed
             auto unkey = [&](uint32_t keep, uint32_t keyed) {
                 uint32_t nk = id(), both = id();
                 emit(o, OpLogicalNot, {tBool, nk, keyed});
@@ -1860,13 +1857,13 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                 emit(out, OpLabel, {lP});
                 emit(out, OpLoad, {edSampled, dsi, edVar});
                 emit(out, OpImage, {s.imageType, dimg, dsi});
-                // values made in a block serve only the blocks it dominates: the memo is reset per branch
                 uint32_t fimg = 0;
                 if (fgVar) {
                     uint32_t fsi = id();
                     emit(out, OpLoad, {edSampled, fsi, fgVar});
                     emit(out, OpImage, {s.imageType, fimg = id(), fsi});
                 }
+                // values made in a block serve only the blocks it dominates: the memo is reset per branch
                 struct Memo {
                     std::map<int, uint32_t> d, h, v, st, s2, kin, cr, fg;
                 } mm;
@@ -2317,8 +2314,8 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                     extra |= kExSeamBlend;
                 }
                 if (rule.holeFill && cHfLo) {
-                    // hole_fill (see Rule): a hole has a depth step to every neighbour, so only stepNear pixels branch
-                    // off (H); those with 3 or 4 qualifying neighbours go on (H2: the pair test and the fill)
+                    // hole_fill (see Rule): a hole has a depth step to every neighbour, so only stepAny pixels branch
+                    // off (H); those with 3 or 4 neighbours in front go on (H2: the pair test and the fill)
                     mm = mP;
                     const uint32_t lH = id(), lH2 = id(), lHm = id(), lHm2 = id();
                     std::map<int, uint32_t> hCol, hMk;
@@ -2662,11 +2659,11 @@ static inline void AddToEntryPoint(std::vector<uint32_t>& m, uint32_t var) {
 // sprite_cache= : the read variant of a sprite shader whose patched twin marks its pixels (seam_blend / hole_fill). The
 // game's own shader reads a copy that the spBake variant made, through nearest samplers: the colour copy in place of
 // the colour texture, the aux copy in place of the mask / depth texture at (maskSet, maskBinding) (.r = the texel at R,
-// .g = the alpha an opaque pixel stores). This adds the twin's mark tail at the colour store: an opaque pixel (alpha >= 1)
-// whose aux .g is below 1 stores that as its alpha; every other pixel stores a + 3/255 (1 - a) (hole: as the twin does
-// with hole marks) or a. The true alpha goes to a second output at Location 0, Index 1 (dual-source blending, as the
-// twin). Needs exactly one read of the mask texture (a vec4), a single function, and the colour output's stores in one
-// block after that read. Opaque from 254.5 / 255 (it stores 255; as the twin with Rule::opaqueTol).
+// .g = the alpha an opaque pixel stores). This adds the twin's mark tail at the colour store: an opaque pixel (alpha >=
+// kOpaqueTol, as the twin with Rule::opaqueTol) whose aux .g is above 0 and below 1 stores .g as its alpha; every other
+// pixel stores a + 3/255 (1 - a) (hole: as the twin does with hole marks) or a. The true alpha goes to a second output
+// at Location 0, Index 1 (dual-source blending, as the twin). Needs exactly one read of the mask texture (a vec4), a
+// single function, and the colour output's stores in one block after that read.
 // Returns false (code unchanged) otherwise.
 static inline bool PatchSpriteRead(std::vector<uint32_t>& code, uint32_t maskSet, uint32_t maskBinding, bool hole) {
     if (code.size() < 5 || code[0] != 0x07230203) return false;
@@ -2866,7 +2863,7 @@ static inline std::vector<uint32_t> DepthFlagsModule(float edT, float ecT, float
         emit(OpConstant, {tInt, r, (uint32_t)v});
         return ic[v] = r;
     };
-    std::map<int, uint32_t> vc;  // key (dy + 8) * 32 + dx + 8
+    std::map<int, uint32_t> vc;
     auto cv = [&](int dx, int dy) {
         const int k = (dy + 8) * 32 + dx + 8;
         auto it = vc.find(k);
@@ -3029,7 +3026,7 @@ static inline std::vector<uint32_t> EdgeProductsModule() {
         emit(OpConstant, {tInt, r, (uint32_t)v});
         return ic[v] = r;
     };
-    std::map<int, uint32_t> vc;  // key (dy + 8) * 32 + dx + 8
+    std::map<int, uint32_t> vc;
     auto cv = [&](int dx, int dy) {
         const int k = (dy + 8) * 32 + dx + 8;
         auto it = vc.find(k);
@@ -3083,7 +3080,6 @@ static inline std::vector<uint32_t> EdgeProductsModule() {
     uint32_t sxx = 0, sxy = 0, syy = 0;
     auto acc = [&](uint32_t& sum, uint32_t v) { sum = sum ? F2(OpFAdd, sum, v) : v; };
     for (int ch = 0; ch < 3; ++ch) {
-        // as the world copy: gx = right column - left column, gy = bottom row - top row, [1 2 1] across
         const uint32_t r = F2(OpFAdd, F2(OpFAdd, V(1, -1, ch), V(1, 1, ch)), F2(OpFMul, V(1, 0, ch), f2));
         const uint32_t l = F2(OpFAdd, F2(OpFAdd, V(-1, -1, ch), V(-1, 1, ch)), F2(OpFMul, V(-1, 0, ch), f2));
         const uint32_t b = F2(OpFAdd, F2(OpFAdd, V(-1, 1, ch), V(1, 1, ch)), F2(OpFMul, V(0, 1, ch), f2));
@@ -3172,7 +3168,7 @@ static inline std::vector<uint32_t> CreaseMaskModule(const Rule& rule, bool tile
         emit(OpConstant, {tInt, r, (uint32_t)v});
         return ic[v] = r;
     };
-    std::map<int, uint32_t> vc;  // key (dy + 8) * 32 + dx + 8
+    std::map<int, uint32_t> vc;
     auto cv = [&](int dx, int dy) {
         const int k = (dy + 8) * 32 + dx + 8;
         auto it = vc.find(k);

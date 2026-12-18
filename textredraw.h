@@ -521,10 +521,10 @@ struct CellFit {
 };
 
 struct Report {    std::string font;
-    std::string outline;  // where the outline font came from (vendored comic.ttf / installed Comic Sans MS)
+    std::string outline;  // where the outline font came from (see OutlineFamily)
     int glyphs = 0, matched = 0, redrawn = 0;
     int squeezed = 0;      // redrawn glyphs whose ink passed the cell's edge and was mapped back inside
-    std::string fitted;    // the printable ones among them (for the font check)
+    std::string fitted;    // the printable ones among them (trtest's Simoleon check)
     std::string clipped;   // glyphs whose ink passes the cell by more than the limit (left cut off)
     float overMax = 0;     // the largest overshoot seen, px at 1x
     std::string kept;  // characters left as the prerendered bitmap (gate)
