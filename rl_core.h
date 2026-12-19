@@ -10,7 +10,7 @@
 // Logging
 // ---------------------------------------------------------------------------------------------
 static std::wstring g_dllDir;  // the folder of this DLL: the game folder (reticulayer.ini)
-static std::wstring g_outDir;  // <game>\reticulayer (logs, shader dumps)
+static std::wstring g_outDir;  // <game>\reticulayer or the per-user folder (logs, shader dumps; rl_outdir.h)
 static std::mutex g_logMtx;
 static FILE* g_log = nullptr;
 static DWORD g_t0 = 0;
@@ -38,6 +38,7 @@ static void InitPaths() {
     const bool inGame = _wcsicmp(full, exe) == 0;
     const bool forced = GetEnvironmentVariableW(L"RETICULAYER_FORCE", force, 8) && force[0] == L'1';
     g_active = inGame || forced;
+    if (g_active) g_outDir = OutDir(g_dllDir);
     // the harness (forced, outside Sims.exe) reads [test], unless RETICULAYER_GAME_INI=1 asks for the game's reading
     wchar_t gameIni[8] = {};
     g_testIni = forced && !inGame && !(GetEnvironmentVariableW(L"RETICULAYER_GAME_INI", gameIni, 8) && gameIni[0] == L'1');

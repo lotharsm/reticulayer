@@ -55,6 +55,7 @@
 #include "textredraw.h"
 
 #include "rl_layer.h"
+#include "rl_outdir.h"
 #include "rl_core.h"
 #include "rl_config.h"
 #include "rl_summary.h"

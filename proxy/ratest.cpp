@@ -1,6 +1,7 @@
 // ratest.cpp: the proxy's code patches (reticulayer_proxy.cpp): fast_sprites' check against the game's conversion, with
 // a stand-in for it; the search for the patched code, on made-up code; the res_1080_15x stub; native_res (its names,
-// and both steps on this program itself). Built by build.bat, run by test.bat.
+// and both steps on this program itself); the output folder and manifest for a read-only game folder. Built by
+// build.bat, run by test.bat.
 #include "reticulayer_proxy.cpp"
 
 // the game's conversion, stood in for: FastPix's result, with pixel g_refFlip changed
@@ -302,8 +303,27 @@ static bool NativeTest() {
     return namesOk && ok;
 }
 
+// A read-only game folder (here: this program's path, where no folder can be made) sends the logs to
+// %LOCALAPPDATA%\Reticulayer (here: a folder next to this program); that manifest has the layer's full path, escaped
+static bool OutDirTest() {
+    wchar_t self[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    std::wstring dir(self);
+    dir.resize(dir.find_last_of(L'\\'));
+    SetEnvironmentVariableW(L"LOCALAPPDATA", (dir + L"\\outdir-test").c_str());
+    CreateDirectoryW((dir + L"\\outdir-test").c_str(), nullptr);
+    const bool own = OutDir(dir) == dir + L"\\reticulayer";
+    const bool alt = OutDir(self) == dir + L"\\outdir-test\\Reticulayer";
+    const std::string m = ManifestFor(L"C:\\Program Files\\EA Games\\The Sims \u00c4\\reticulayer.dll");
+    const bool man = m.find("\"library_path\": \"C:\\\\Program Files\\\\EA Games\\\\The Sims \xc3\x84\\\\reticulayer.dll\",") !=
+                     std::string::npos && m.find("reticulayer.dll") == m.rfind("reticulayer.dll");
+    printf("output folder: writable game folder %s, read-only game folder %s, full-path manifest %s\n", own ? "OK" : "FAILED",
+           alt ? "OK" : "FAILED", man ? "OK" : "FAILED");
+    return own && alt && man;
+}
+
 int main() {
     const bool pixOk = PixTest();
-    const bool codeOk = CodeTest() & FinderTest() & StubTest() & NativeTest();
+    const bool codeOk = CodeTest() & FinderTest() & StubTest() & NativeTest() & OutDirTest();
     return !(pixOk && codeOk);
 }

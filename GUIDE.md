@@ -61,7 +61,8 @@ leaves every other program alone.
 - **Look:** the game should look smooth and sharp, with crisp text. Press **Ctrl+F11** in the game to switch
   Reticulayer's picture improvements off, and again to switch them back on. The difference is easiest to see when you
   zoom in fully.
-- **Read the log:** after the first start, the game folder has a new folder `reticulayer`. Open `reticulayer.log` in
+- **Read the log:** after the first start, the game folder has a new folder `reticulayer` (if the game is installed
+  under `C:\Program Files`, look in `%LOCALAPPDATA%\Reticulayer` instead). Open `reticulayer.log` in
   it with a text editor and look near the end for a line that starts with `Reticulayer` and ends with
   `filter override ON (Ctrl+F11 toggles)`. If it says `all 33 game shaders recognised`, everything works.
 

@@ -15,12 +15,16 @@ system's copy, and when it is loaded:
 
 1. In any process other than the `Sims.exe` in its own folder, it does nothing more. If another copy of the proxy has
    already done the steps below in this process, neither does this one (see the fallback name below).
-2. It creates `reticulayer\` next to `Sims.exe` and writes what it does to `reticulayer\reticulayer_proxy.log`.
+2. It creates `reticulayer\` next to `Sims.exe` and writes what it does to `reticulayer\reticulayer_proxy.log`. If the
+   game cannot write there (installed under `C:\Program Files`, as the EA app does: the game runs as a normal user, who
+   may only read there), it uses `%LOCALAPPDATA%\Reticulayer` instead (`rl_outdir.h`; the layer picks its folder the
+   same way).
 3. With `DISABLE_RETICULAYER=1` set, it stops here.
 4. If `reticulayer.dll` is there, it writes the layer manifest `VkLayer_reticulayer.json` next to `Sims.exe` (only
    when its content differs; the manifest points at `.\reticulayer.dll` and names `DISABLE_RETICULAYER=1` as its
-   disable variable), then adds the game folder to `VK_ADD_LAYER_PATH` and the layer to `VK_INSTANCE_LAYERS`, for this
-   process only. Under Wine it also does the steps in [Wine / Proton](#wine--proton).
+   disable variable; if the game folder is read-only, it writes it to the folder of step 2 instead, pointing at the
+   full path of `reticulayer.dll`), then adds the manifest's folder to `VK_ADD_LAYER_PATH` and the layer to
+   `VK_INSTANCE_LAYERS`, for this process only. Under Wine it also does the steps in [Wine / Proton](#wine--proton).
 5. It applies `res_1080_15x` (see [1920x1080 at 1.5x](#1920x1080-at-15x)), `native_res` (see
    [The screen's resolution at first start](#the-screens-resolution-at-first-start)) and `fast_sprites`
    (see [Faster sprite conversion](#faster-sprite-conversion-fast_sprites)), with or without the layer.
@@ -418,7 +422,8 @@ Ctrl+F11 works only while at least one of `smooth`, `edge_aa` and `upscale` is o
 
 ## Logs
 
-The layer writes into `reticulayer\` next to `Sims.exe`:
+The layer writes into `reticulayer\` next to `Sims.exe`, or into `%LOCALAPPDATA%\Reticulayer` where the game cannot
+write in its own folder:
 
 | File | Content |
 |---|---|
@@ -477,6 +482,7 @@ The layer is one translation unit: `reticulayer.cpp` holds the Vulkan hooks and 
 | File | Part |
 |---|---|
 | `rl_layer.h` | the loader interface and dispatch tables |
+| `rl_outdir.h` | the folder for logs (also included by the proxy) |
 | `rl_core.h` | logging, the recorded state, names and shared helpers |
 | `rl_config.h` | `reticulayer.ini`, the built-in defaults, each feature's state |
 | `rl_summary.h` | `reticulayer_summary.txt` |
