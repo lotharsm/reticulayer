@@ -530,7 +530,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateShaderModule(VkDevice device
                     if (g_edgeDepth > 0) g_worldSrc[(uint64_t)*p] = WorldSrc{std::vector<uint32_t>(ci->pCode, ci->pCode + ci->codeSize / 4), br};
                 }
             }
-            Log("world: %s %s (%s; fnv %016llX)", ShaderName(idx).c_str(),
+            LogC("world: %s %s (%s; fnv %016llX)", ShaderName(idx).c_str(),
                 n <= 0 ? "NOT patched (no plain read of set 0 binding 0)" : bv == VK_SUCCESS ? "patched, module created" : "patched, module FAILED",
                 what, (unsigned long long)Fnv1a(bc.data(), bc.size() * 4));
         }
@@ -573,9 +573,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateShaderModule(VkDevice device
                 if (made[2]) g_portModule[(uint64_t)*p] = made[2];
                 if (made[3]) g_portStraightModule[(uint64_t)*p] = made[3];
             }
-            Log("upscale: %s from %gx: %s, %s", ShaderName(idx).c_str(), kUpscaleMin, state[0], state[1]);
+            LogC("upscale: %s from %gx: %s, %s", ShaderName(idx).c_str(), kUpscaleMin, state[0], state[1]);
             if (g_portN)
-                Log("upscale portraits: %s: %s, %s", ShaderName(idx).c_str(), state[2], state[3]);
+                LogC("upscale portraits: %s: %s, %s", ShaderName(idx).c_str(), state[2], state[3]);
             return r;
         }
         std::vector<uint32_t> code;
@@ -717,7 +717,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateShaderModule(VkDevice device
                 (unsigned)ci->codeSize, (unsigned)pci.codeSize, (unsigned long long)Fnv1a(pci.pCode, pci.codeSize),
                 pr == VK_SUCCESS ? "created" : "FAILED", outlineState, endState, fsrState, extraState.c_str());
         } else if (!code.empty()) {
-            Log("smooth: %s has no plain texture read of the configured slot; left alone", ShaderName(idx).c_str());
+            LogC("smooth: %s has no plain texture read of the configured slot; left alone", ShaderName(idx).c_str());
         }
     }
     return r;
@@ -1507,7 +1507,7 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkUpdateDescriptorSets(VkDevice device, 
 // writes it again) and its shadows go stale
 static void TemplateUpdated(VkDescriptorSet set) {
     static volatile LONG seen = 0;  // logged once: whether the game ever updates sets this way
-    if (!InterlockedExchange(&seen, 1)) Log("vkUpdateDescriptorSetWithTemplate: used by the game (sets updated so read no twins)");
+    if (!InterlockedExchange(&seen, 1)) LogC("vkUpdateDescriptorSetWithTemplate: used by the game (sets updated so read no twins)");
     std::lock_guard<std::mutex> l(g_st);
     auto sit = g_sets.find((uint64_t)set);
     if (sit == g_sets.end()) return;
@@ -1534,7 +1534,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateSwapchainKHR(VkDevice device
     const VkResult r = Dev(device)->CreateSwapchainKHR(device, ci, a, p);
     static volatile LONG unasked = 0;  // logged once
     if (r == VK_SUCCESS && !g_swapAsked && !InterlockedExchange(&unasked, 1))
-        Log("swapchain images: NOT applied: the game made a swapchain without asking for the surface's capabilities through "
+        LogC("swapchain images: NOT applied: the game made a swapchain without asking for the surface's capabilities through "
             "vkGetPhysicalDeviceSurfaceCapabilitiesKHR (another game version?)");
     if (r == VK_SUCCESS) {
         {
@@ -1546,7 +1546,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateSwapchainKHR(VkDevice device
             g_uiScale = 0;  // a new screen size: the UI scale is measured again
             g_lastScale = 0;
         }
-        Log("vkCreateSwapchainKHR: %ux%u %s presentMode=%d minImages=%u usage=0x%x", ci->imageExtent.width,
+        LogC("vkCreateSwapchainKHR: %ux%u %s presentMode=%d minImages=%u usage=0x%x", ci->imageExtent.width,
             ci->imageExtent.height, Fmt(ci->imageFormat).c_str(), (int)ci->presentMode, ci->minImageCount,
             (unsigned)ci->imageUsage);
     }
@@ -1609,12 +1609,12 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkQueuePresentKHR(VkQueue queue, con
     }
     if (frame == 1) {
         // the status line: the game makes all its shaders before its first frame; one missing = the game changed
-        Log("first vkQueuePresentKHR");
+        LogC("first vkQueuePresentKHR");
         if (missing.empty())
-            Log("Reticulayer %s: all %d game shaders recognised, filter override %s (Ctrl+F11 toggles)", RL_VERSION,
+            LogC("Reticulayer %s: all %d game shaders recognised, filter override %s (Ctrl+F11 toggles)", RL_VERSION,
                 kShaders, g_ovOn ? "ON" : "OFF");
         else
-            Log("WARNING Reticulayer %s: game shaders%s not seen before the first frame (game updated?): filters for "
+            LogC("WARNING Reticulayer %s: game shaders%s not seen before the first frame (game updated?): filters for "
                 "them are off, filter override %s", RL_VERSION, missing.c_str(), g_ovOn ? "ON" : "OFF");
     }
     GtPresent(Dev(queue));
@@ -1629,7 +1629,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkQueuePresentKHR(VkQueue queue, con
             tStart = t, fStart = frame, dStart = drawsNow, worst = 0;
         } else if (t - tStart >= 1.0) {
             const double n = (double)(frame - fStart);
-            Log("frame stats: %.1f fps (mean %.1f ms, worst %.1f ms), %.0f draws/frame, override %s", n / (t - tStart),
+            LogC("frame stats: %.1f fps (mean %.1f ms, worst %.1f ms), %.0f draws/frame, override %s", n / (t - tStart),
                 1000.0 * (t - tStart) / n, 1000.0 * worst, (drawsNow - dStart) / n, g_ovOn ? "ON" : "OFF");
             tStart = t, fStart = frame, dStart = drawsNow, worst = 0;
         }
@@ -1685,15 +1685,15 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkQueuePresentKHR(VkQueue queue, con
                 g_vdumps = 0;
             }
         }
-        for (auto& ln : lines) Log("%s", ln.c_str());
-        if (ended) Log("seq: end of frame %llu (%s)", (unsigned long long)frame, g_ovOn ? "override ON" : "override OFF");
-        if (start) Log("seq: logging frame %llu's render passes and draws (Ctrl+F9)", (unsigned long long)frame + 1);
+        for (auto& ln : lines) LogC("%s", ln.c_str());
+        if (ended) LogC("seq: end of frame %llu (%s)", (unsigned long long)frame, g_ovOn ? "override ON" : "override OFF");
+        if (start) LogC("seq: logging frame %llu's render passes and draws (Ctrl+F9)", (unsigned long long)frame + 1);
     }
     // Ctrl+F11 toggles the filter override (CtrlKeyPressed)
     static bool wasDown = false;
     if (CtrlKeyPressed(VK_F11, wasDown) && g_ovAny) {
         g_ovOn = !g_ovOn;
-        Log("filter override %s (Ctrl+F11) at frame %llu", g_ovOn ? "ON" : "OFF", (unsigned long long)frame);
+        LogC("filter override %s (Ctrl+F11) at frame %llu", g_ovOn ? "ON" : "OFF", (unsigned long long)frame);
     }
     if (frame % 600 == 0) WriteSummary("periodic, every 600 frames");
     return Dev(queue)->QueuePresentKHR(queue, pi);
@@ -2537,7 +2537,7 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyDevice(VkDevice device, const V
         DualSrcUpdate();
     }
     delete dd;
-    Log("vkDestroyDevice");
+    LogC("vkDestroyDevice");
 }
 
 // pass-through (outside the game): only the layer's DeviceData goes with the device
@@ -2655,7 +2655,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateInstance(const VkInstanceCre
     auto create = (PFN_vkCreateInstance)gipa(VK_NULL_HANDLE, "vkCreateInstance");
     VkResult r = create(ci, a, p);
     if (r != VK_SUCCESS) {
-        if (g_active) Log("vkCreateInstance failed: %d", (int)r);
+        if (g_active) LogC("vkCreateInstance failed: %d", (int)r);
         return r;
     }
     {
@@ -2680,7 +2680,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateInstance(const VkInstanceCre
     std::string ext;
     for (uint32_t i = 0; i < ci->enabledExtensionCount; ++i) ext += std::string(" ") + ci->ppEnabledExtensionNames[i];
     const VkApplicationInfo* ai = ci->pApplicationInfo;
-    Log("vkCreateInstance: app='%s' engine='%s' apiVersion=%u.%u.%u extensions:%s",
+    LogC("vkCreateInstance: app='%s' engine='%s' apiVersion=%u.%u.%u extensions:%s",
         ai && ai->pApplicationName ? ai->pApplicationName : "", ai && ai->pEngineName ? ai->pEngineName : "",
         ai ? VK_API_VERSION_MAJOR(ai->apiVersion) : 0, ai ? VK_API_VERSION_MINOR(ai->apiVersion) : 0,
         ai ? VK_API_VERSION_PATCH(ai->apiVersion) : 0, ext.c_str());
@@ -2700,7 +2700,7 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyInstance(VkInstance instance, c
         if (g_lastInstance == instance) g_lastInstance = VK_NULL_HANDLE;
     }
     delete id;
-    Log("vkDestroyInstance");
+    LogC("vkDestroyInstance");
 }
 
 // three swapchain images (always on): the surface reports at least 3 as its minImageCount. With the 2 images the game
@@ -2730,9 +2730,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkGetPhysicalDeviceSurfaceCapabiliti
     if (fits && real < 3) caps->minImageCount = 3;
     if (!logged) {
         logged = true;
-        if (fits) Log("swapchain images: the surface's minImageCount %u given as %u (maxImageCount %u): the game asks for that many swapchain images",
+        if (fits) LogC("swapchain images: the surface's minImageCount %u given as %u (maxImageCount %u): the game asks for that many swapchain images",
                       real, caps->minImageCount, caps->maxImageCount);
-        else Log("swapchain images: NOT applied: the surface allows at most %u swapchain images", caps->maxImageCount);
+        else LogC("swapchain images: NOT applied: the surface allows at most %u swapchain images", caps->maxImageCount);
     }
     return r;
 }
@@ -2755,7 +2755,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateDevice(VkPhysicalDevice pd, 
         instKnown = it != g_instByKey.end();
         inst = instKnown ? it->second : g_lastInstance;
     }
-    if (!instKnown && g_active) Log("vkCreateDevice: the physical device's instance is unknown (its dispatch key); using the last instance");
+    if (!instKnown && g_active) LogC("vkCreateDevice: the physical device's instance is unknown (its dispatch key); using the last instance");
     auto create = (PFN_vkCreateDevice)gipa(inst, "vkCreateDevice");
     // seam_blend= (read here: the config is loaded after the device): the sprites' marks need dual-source blending
     VkDeviceCreateInfo dci = *ci;
@@ -2790,7 +2790,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateDevice(VkPhysicalDevice pd, 
     }
     VkResult r = create(pd, &dci, a, p);
     if (r != VK_SUCCESS) {
-        if (g_active) Log("vkCreateDevice failed: %d", (int)r);
+        if (g_active) LogC("vkCreateDevice failed: %d", (int)r);
         return r;
     }
     auto* dd = new DeviceData{};
@@ -2811,7 +2811,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateDevice(VkPhysicalDevice pd, 
     if (!g_active) return r;  // pass-through: Layer_vkGetDeviceProcAddr forwards every name but vkDestroyDevice
     // shortcut: the layer's state is global, for one device (one per session in every log); a second live device would
     // share it, so it is only logged; make the state per device if this line ever shows
-    if (others) Log("vkCreateDevice: %u other device(s) alive: the layer's state is shared (not supported)", (unsigned)others);
+    if (others) LogC("vkCreateDevice: %u other device(s) alive: the layer's state is shared (not supported)", (unsigned)others);
     InstanceData* id = inst ? Inst(inst) : nullptr;
     if (id && id->GetPhysicalDeviceMemoryProperties) id->GetPhysicalDeviceMemoryProperties(pd, &dd->memProps);
     if (id && id->GetPhysicalDeviceProperties) {
@@ -2840,9 +2840,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateDevice(VkPhysicalDevice pd, 
     }
     std::string ext;
     for (uint32_t i = 0; i < ci->enabledExtensionCount; ++i) ext += std::string(" ") + ci->ppEnabledExtensionNames[i];
-    Log("vkCreateDevice: %s extensions:%s", g_deviceName.c_str(), ext.c_str());
+    LogC("vkCreateDevice: %s extensions:%s", g_deviceName.c_str(), ext.c_str());
     LoadConfig();
-    Log("filter override: %s, targets: %s (reticulayer.ini, Ctrl+F11 toggles)", g_ovOn ? "ON" : "OFF",
+    LogC("filter override: %s, targets: %s (reticulayer.ini, Ctrl+F11 toggles)", g_ovOn ? "ON" : "OFF",
         g_targetText.c_str());
     return r;
 }

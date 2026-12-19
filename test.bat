@@ -416,6 +416,22 @@ set RETICULAYER_GAME_INI=1
 %OVT% nearest >nul
 set RETICULAYER_GAME_INI=
 call :has "filter override: OFF, targets: smooth #21" "game ini: enabled=0 not read"
+rem the log in the game: short by default (setup and problems), every line with verbose_log=1
+call :fresh
+> "%INI%" (echo [filter])
+set RETICULAYER_GAME_INI=1
+%OVT% nearest >nul
+set RETICULAYER_GAME_INI=
+call :has "short log (verbose_log=1" "game ini: the short log not announced"
+call :has "filter override: ON, targets:" "short log: the settings line missing"
+call :hasnot "vkCreateShaderModule:" "short log: an object line written"
+call :fresh
+> "%INI%" (echo [filter]& echo verbose_log=1)
+set RETICULAYER_GAME_INI=1
+%OVT% nearest >nul
+set RETICULAYER_GAME_INI=
+call :has ", verbose log" "game ini: verbose_log=1 not read"
+call :has "vkCreateShaderModule:" "verbose log: no object lines"
 
 echo === text redraw self-test (needs the game's UIGraphics\UIGraphics.far one folder up; skipped without it)
 if exist "..\UIGraphics\UIGraphics.far" (out\trtest.exe "..\UIGraphics\UIGraphics.far" selftest || set FAIL=1) else echo skipped: no UIGraphics.far

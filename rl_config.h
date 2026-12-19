@@ -487,7 +487,7 @@ static const wchar_t kDefPortraits[] = L"0 0.4 180x135"; // family portraits: no
 // world_any_size are read only from [test].
 
 // reticulayer.ini. In the game's [filter] section the layer reads only enabled (0: the override starts off and
-// panel_scale is off) and the debug keys; every feature runs as built in above (the proxy reads its own keys,
+// panel_scale is off), verbose_log (InitPaths, rl_core.h) and the debug keys; every feature runs as built in above (the proxy reads its own keys,
 // res_1080_15x, native_res and fast_sprites). The test harness (RETICULAYER_FORCE=1 outside Sims.exe) reads a [test]
 // section instead, where each feature has its key with its full value (shader lists, strengths, debug values),
 // defaults=0 makes missing keys off, and a missing key otherwise falls back to the built-in value; with
@@ -680,7 +680,7 @@ static void LoadConfig() {
         g_creaseFlags = g_edgeDepth > 0 && ini.On(L"crease_flags");
         g_worldAnySize = g_testIni && ini.Int(L"world_any_size", 0) != 0;  // test only
         g_edgeSkip1x = g_edgeAA > 0 && ini.On(L"edge_skip_1x");
-        if (g_edgeSkip1x) Log("edge_skip_1x: the world edge filters are skipped where the game draws at 1x");
+        if (g_edgeSkip1x) LogC("edge_skip_1x: the world edge filters are skipped where the game draws at 1x");
         g_eaEnergy = g_edgeAA > 0 && ini.On(L"edge_aa_energy");
         g_eaPrepass = g_edgeDepth > 0 && ini.On(L"edge_aa_prepass");
         g_creaseMask = g_creaseFlags && ini.On(L"crease_mask");
@@ -761,10 +761,10 @@ static void LoadConfig() {
         g_frameStats = ini.Dbg(L"frame_stats", 1) != 0;
         g_gpuTiming = ini.Dbg(L"gpu_timing", 3);  // every 3 s; [test]: the seconds given
         if (g_gpuTiming < 0 || g_gpuTiming > 600) g_gpuTiming = 0;
-        if (g_gpuTiming) Log("gpu timing: one frame every %d s (debug)", g_gpuTiming);
+        if (g_gpuTiming) LogC("gpu timing: one frame every %d s (debug)", g_gpuTiming);
         g_spCache = ini.On(L"sprite_cache");
-        if (g_spCache) Log("sprite cache: #26 copies per texture (16-bit colour)");
-        if (g_spCache) Log("sprite cache: tie bias %g %g texels", spvpatch::Rule{}.tieBiasX, spvpatch::Rule{}.tieBiasY);
+        if (g_spCache) LogC("sprite cache: #26 copies per texture (16-bit colour)");
+        if (g_spCache) LogC("sprite cache: tie bias %g %g texels", spvpatch::Rule{}.tieBiasX, spvpatch::Rule{}.tieBiasY);
         if (g_frameStats) text += "; DEBUG frame stats (once a second)";
         wchar_t sb[256] = {};
         ini.Fix(L"panel_scale_skip", L"", sb);  // test only: <W>x<H> ... left alone

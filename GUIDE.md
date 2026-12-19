@@ -144,6 +144,9 @@ Open an issue on the [GitHub page](https://github.com/lotharsm/reticulayer/issue
 - `reticulayer\reticulayer_proxy.log`, and the last section of `reticulayer\reticulayer.log` (each game start adds a
   section beginning with `==== reticulayer`); on Linux also `reticulayer\vulkan_loader.log`.
 
+The log keeps only the important lines. If you are asked for a full log, remove the `;` in front of `verbose_log` in
+`reticulayer.ini`, set it to 1, and play until the problem shows. Set it back afterwards: the full log grows quickly.
+
 The logs contain the path of your game folder, which may include your user name. Edit it out if you like.
 
 ## Questions and answers

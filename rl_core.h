@@ -16,6 +16,7 @@ static FILE* g_log = nullptr;
 static DWORD g_t0 = 0;
 static bool g_active = false;          // inside this game's Sims.exe (or RETICULAYER_FORCE=1 for tests)
 static bool g_testIni = false;         // the test harness: reticulayer.ini's [test] section (see Ini, rl_config.h)
+static bool g_verboseLog = false;      // verbose_log=1 (and the test harness): every line, else only LogC lines and problems
 
 static void InitPaths() {
     HMODULE self = nullptr;
@@ -42,9 +43,23 @@ static void InitPaths() {
     // the harness (forced, outside Sims.exe) reads [test], unless RETICULAYER_GAME_INI=1 asks for the game's reading
     wchar_t gameIni[8] = {};
     g_testIni = forced && !inGame && !(GetEnvironmentVariableW(L"RETICULAYER_GAME_INI", gameIni, 8) && gameIni[0] == L'1');
+    // read here, not in LoadConfig (vkCreateDevice): lines come before that
+    g_verboseLog = g_testIni || GetPrivateProfileIntW(L"filter", L"verbose_log", 0, (g_dllDir + L"\\reticulayer.ini").c_str());
 }
 
-static void Log(const char* fmt, ...) {
+// reticulayer.log. By default (verbose_log off) only what a report needs: LogC lines (the session's setup, its state,
+// what the player toggles, debug output asked for) and Log lines that report a problem (FAILED, WARNING, NOT ...);
+// the rest (every object the game makes, twins, periodic statistics) only with verbose_log=1.
+static void LogAp(bool always, const char* fmt, va_list ap) {
+    va_list ap2;
+    va_copy(ap2, ap);
+    const int n = vsnprintf(nullptr, 0, fmt, ap2);
+    va_end(ap2);
+    std::string line(n > 0 ? n : 0, '\0');
+    if (n > 0) vsnprintf(&line[0], n + 1, fmt, ap);
+    if (!always && !g_verboseLog && line.find("FAILED") == std::string::npos && line.find("WARNING") == std::string::npos &&
+        line.find("NOT ") == std::string::npos)
+        return;
     std::lock_guard<std::mutex> l(g_logMtx);
     if (!g_log) {
         CreateDirectoryW(g_outDir.c_str(), nullptr);
@@ -52,16 +67,26 @@ static void Log(const char* fmt, ...) {
         if (!g_log) return;
         SYSTEMTIME st;
         GetLocalTime(&st);
-        fprintf(g_log, "\n==== reticulayer " RL_VERSION " session %04u-%02u-%02u %02u:%02u:%02u pid %lu\n", st.wYear, st.wMonth, st.wDay,
-                st.wHour, st.wMinute, st.wSecond, GetCurrentProcessId());
+        fprintf(g_log, "\n==== reticulayer " RL_VERSION " session %04u-%02u-%02u %02u:%02u:%02u pid %lu, %s\n", st.wYear, st.wMonth,
+                st.wDay, st.wHour, st.wMinute, st.wSecond, GetCurrentProcessId(),
+                g_verboseLog ? "verbose log" : "short log (verbose_log=1 in reticulayer.ini: every line)");
     }
-    fprintf(g_log, "[%9.3f] ", (GetTickCount() - g_t0) / 1000.0);
+    fprintf(g_log, "[%9.3f] %s\n", (GetTickCount() - g_t0) / 1000.0, line.c_str());
+    fflush(g_log);
+}
+
+static void Log(const char* fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    vfprintf(g_log, fmt, ap);
+    LogAp(false, fmt, ap);
     va_end(ap);
-    fputc('\n', g_log);
-    fflush(g_log);
+}
+
+static void LogC(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    LogAp(true, fmt, ap);
+    va_end(ap);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -382,7 +407,7 @@ static void MemAdd(VkDeviceMemory m, VkDeviceSize size, MemKind k) {
         }
         if (g_memAll.peak >= g_memLogged + kMemStep) g_memLogged = g_memAll.peak, log = true;
     }
-    if (log) Log("%s", MemLine("new peak").c_str());
+    if (log) LogC("%s", MemLine("new peak").c_str());
 }
 
 static void MemSub(VkDeviceMemory m) {

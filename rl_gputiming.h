@@ -184,5 +184,5 @@ static void GtPresent(DeviceData* dd) {
             g_gt.ovAtArm = g_ovOn;
         }
     }
-    if (!line.empty()) Log("%s", line.c_str());
+    if (!line.empty()) LogC("%s", line.c_str());
 }

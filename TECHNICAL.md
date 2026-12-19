@@ -373,7 +373,8 @@ game's bytes. Measured 2026-12-13 at 4K on the Mayer lot (zooming across all lev
 
 `reticulayer.ini` sits next to `Sims.exe`. Every value a feature uses is built in (the `kDef...` constants in
 `rl_config.h`), and in the game every feature runs as built in. The game's `[filter]` section has four keys, each `0` or
-`1` (a missing key is `1`):
+`1` (a missing key is `1`), and `verbose_log` (a missing key is `0`; `1`: every line in `reticulayer.log`, see
+[Logs](#logs)):
 
 | Key | Read by | Effect of `0` |
 |---|---|---|
@@ -438,7 +439,7 @@ write in its own folder:
 
 | File | Content |
 |---|---|
-| `reticulayer.log` | events: instance, device, the settings read, shaders recognised and patched, twins made, the toggles, problems. Appended; each session starts with a `==== reticulayer <version> session` line (the version is `git describe` at build time, from `build.bat`), and at the first present a status line says whether all 33 known game shaders were created (or which were not: `WARNING`). |
+| `reticulayer.log` | events: instance, device, the settings read, shaders recognised and patched, twins made, the toggles, problems. By default only the setup, its state, the toggles, debug output asked for and every line reporting a problem (`FAILED`, `WARNING`, `NOT `); everything else (each object the game makes, twins, periodic statistics) only with `verbose_log=1` in `[filter]` (the test harness always logs everything). Appended; each session starts with a `==== reticulayer <version> session` line (the version is `git describe` at build time, from `build.bat`), and at the first present a status line says whether all 33 known game shaders were created (or which were not: `WARNING`). |
 | `reticulayer_summary.txt` | a table of the draws by shader, sampler and texture size, with counts per feature. Rewritten every 600 frames and at exit. |
 | `reticulayer_proxy.log` | what the proxy did. Rewritten at each start. |
 | `vulkan_loader.log` | Wine / Proton only: the Vulkan loader's messages. Rewritten at each start, at most 1 MiB. |
