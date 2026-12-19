@@ -523,8 +523,8 @@ static const char* R1080Apply(bool* notRestored) {
 static const wchar_t kR1080Applied[] = L"res_1080_15x: the 1920x1080 setting uses the 1280x720 layout (UI at 1.5x on a 1080-line screen)";
 static const wchar_t kR1080NotRestored[] = L"res_1080_15x: the code page's protection could not be restored (it stays writable)";
 
-// Steam's DRM wrapper (section .bind) keeps Sims.exe's code encrypted until just before the game's entry point: at our
-// DllMain no site matches yet. So the code patches (res_1080_15x, fast_sprites, native_res step 2) wait for the game's
+// Steam's DRM wrapper (section .bind) and EA's copy protection (.ooa) keep Sims.exe's code encrypted until just before
+// the game's entry point: at our DllMain no site matches yet. So the code patches (res_1080_15x, fast_sprites, native_res step 2) wait for the game's
 // first call of EnumDisplayDevicesA or EnumDisplaySettingsA (through Sims.exe's import table); their byte searches
 // decide there. The function that reads the chosen mode's size (VA 0x6F21A0, both sites) calls EnumDisplayDevicesA
 // before either site on every path; EnumDisplaySettingsA (an older display check, which can be skipped) is hooked too,
@@ -860,14 +860,40 @@ static BOOL WINAPI R1080EnumDisplaySettingsA(LPCSTR device, DWORD mode, DEVMODEA
 
 // Sims.exe's import table slot of dll!"name" (by name where the table has names, else by the address the loader
 // put there), or null
+// The slot of dll!name in the game's original import table, found in .rdata by its descriptor (the DLL's name) and the
+// function's name, for a Sims.exe whose header lists another import directory: EA's copy protection lists only its own
+// DLL there and fills the game's table itself while the game starts. Only a slot it has already filled counts (holds
+// real): a hook set before that would be overwritten.
+static DWORD* OriginalImportSlot(BYTE* base, const char* dll, const char* name, FARPROC real) {
+    const BYTE* rd = nullptr;
+    DWORD n = 0;
+    if (!real || !CodeSection(base, &rd, &n, ".rdata")) return nullptr;
+    const DWORD lo = (DWORD)(rd - base), hi = lo + n;  // names are read only inside .rdata
+    const size_t len = strlen(dll);
+    auto inRd = [&](DWORD rva, DWORD size) { return rva >= lo && rva < hi && size <= hi - rva; };
+    for (DWORD o = 0; o + sizeof(IMAGE_IMPORT_DESCRIPTOR) <= n; o += 4) {
+        const auto* d = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(rd + o);
+        if (!inRd(d->Name, (DWORD)len + 1) || !inRd(d->OriginalFirstThunk, 4) || !d->FirstThunk ||
+            _strnicmp(reinterpret_cast<const char*>(base + d->Name), dll, len + 1))
+            continue;
+        const auto* names = reinterpret_cast<const DWORD*>(base + d->OriginalFirstThunk);
+        for (DWORD i = 0; inRd(d->OriginalFirstThunk + 4 * i, 4) && names[i]; ++i)
+            if (!(names[i] & IMAGE_ORDINAL_FLAG32) && inRd(names[i] + 2, 1) &&
+                !strncmp(reinterpret_cast<const char*>(base + names[i] + 2), name, hi - names[i] - 2)) {
+                DWORD* slot = reinterpret_cast<DWORD*>(base + d->FirstThunk) + i;
+                return *slot == (DWORD)(UINT_PTR)real ? slot : nullptr;
+            }
+    }
+    return nullptr;
+}
+
 static DWORD* ImportSlot(const char* dll, const char* name) {
     BYTE* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
     const IMAGE_DATA_DIRECTORY& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-    if (!dir.VirtualAddress) return nullptr;
     HMODULE mod = GetModuleHandleA(dll);
     const FARPROC real = mod ? GetProcAddress(mod, name) : nullptr;
-    for (auto* d = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress); d->Name; ++d) {
+    for (auto* d = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress); dir.VirtualAddress && d->Name; ++d) {
         if (_stricmp(reinterpret_cast<const char*>(base + d->Name), dll) != 0) continue;
         auto* slot = reinterpret_cast<DWORD*>(base + d->FirstThunk);
         const auto* names = d->OriginalFirstThunk ? reinterpret_cast<const DWORD*>(base + d->OriginalFirstThunk) : nullptr;
@@ -877,7 +903,7 @@ static DWORD* ImportSlot(const char* dll, const char* name) {
             if (byName || (real && slot[i] == (DWORD)(UINT_PTR)real)) return &slot[i];
         }
     }
-    return nullptr;
+    return OriginalImportSlot(base, dll, name, real);
 }
 
 // the import table slot (read-only memory) pointed at "hook"
@@ -904,13 +930,13 @@ static bool R1080HookLate() {
     return any;
 }
 
-// Sims.exe carries Steam's DRM wrapper section (.bind)
-static bool SimsWrapped() {
+// Sims.exe has the section: .bind (Steam's DRM wrapper) or .ooa (EA's copy protection)
+static bool SimsHasSection(const char* name) {
     BYTE* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
     const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
     for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i)
-        if (!strncmp(reinterpret_cast<const char*>(sec[i].Name), ".bind", 8)) return true;
+        if (!strncmp(reinterpret_cast<const char*>(sec[i].Name), name, 8)) return true;
     return false;
 }
 
@@ -922,8 +948,9 @@ static std::wstring SimsVersion(const wchar_t* exe) {
     const unsigned long long size =
         GetFileAttributesExW(exe, GetFileExInfoStandard, &fa) ? (unsigned long long)fa.nFileSizeHigh << 32 | fa.nFileSizeLow : 0;
     wchar_t b[200];
-    swprintf(b, 200, L"Sims.exe: PE time stamp 0x%08lX, image size 0x%lX, file size %llu bytes, Steam DRM wrapper: %ls",
-             nt->FileHeader.TimeDateStamp, nt->OptionalHeader.SizeOfImage, size, SimsWrapped() ? L"yes" : L"no");
+    swprintf(b, 200, L"Sims.exe: PE time stamp 0x%08lX, image size 0x%lX, file size %llu bytes, Steam DRM wrapper: %ls%ls",
+             nt->FileHeader.TimeDateStamp, nt->OptionalHeader.SizeOfImage, size, SimsHasSection(".bind") ? L"yes" : L"no",
+             SimsHasSection(".ooa") ? L", EA copy protection: yes" : L"");
     return b;
 }
 
@@ -948,7 +975,8 @@ static void Res1080(const std::wstring& ini, Say say) {
     if (namesS.empty()) return;
     const wchar_t* names = namesS.c_str();
     if (!R1080HookLate())
-        say(L"%ls: NOT applied: Sims.exe's import table has no EnumDisplayDevicesA / EnumDisplaySettingsA entry to wait for", names);
+        say(L"%ls: NOT applied: Sims.exe's import table has no EnumDisplayDevicesA / EnumDisplaySettingsA entry to wait for"
+            L" (or, with EA's copy protection, not filled in yet)", names);
     else
         say(L"%ls: checked and applied at the game's first EnumDisplayDevicesA or EnumDisplaySettingsA", names);
 }

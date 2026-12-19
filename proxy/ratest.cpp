@@ -1,7 +1,8 @@
 // ratest.cpp: the proxy's code patches (reticulayer_proxy.cpp): fast_sprites' check against the game's conversion, with
 // a stand-in for it; the search for the patched code, on made-up code; the res_1080_15x stub; native_res (its names,
-// and both steps on this program itself); the output folder and manifest for a read-only game folder. Built by
-// build.bat, run by test.bat.
+// and both steps on this program itself); the output folder and manifest for a read-only game folder; the import slot in
+// the original import table (EA's copy protection).
+// Built by build.bat, run by test.bat.
 #include "reticulayer_proxy.cpp"
 
 // the game's conversion, stood in for: FastPix's result, with pixel g_refFlip changed
@@ -322,8 +323,22 @@ static bool OutDirTest() {
     return own && alt && man;
 }
 
+// EA's copy protection: the import slot found in the original table (this program's own, in .rdata) is the one the
+// header's directory gives; a slot not yet filled (holding another address) and a name not imported give none
+static bool OrigImportTest() {
+    BYTE* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
+    const FARPROC real = GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetMonitorInfoW");
+    DWORD* want = ImportSlot("user32.dll", "GetMonitorInfoW");
+    const bool same = want && OriginalImportSlot(base, "USER32.DLL", "GetMonitorInfoW", real) == want;
+    const bool unfilled = !OriginalImportSlot(base, "user32.dll", "GetMonitorInfoW", (FARPROC)&OrigImportTest);
+    const bool absent = !OriginalImportSlot(base, "user32.dll", "GetMonitorInfo", real);
+    printf("original import table: slot found %s, unfilled slot refused %s, other name refused %s\n", same ? "OK" : "FAILED",
+           unfilled ? "OK" : "FAILED", absent ? "OK" : "FAILED");
+    return same && unfilled && absent;
+}
+
 int main() {
     const bool pixOk = PixTest();
-    const bool codeOk = CodeTest() & FinderTest() & StubTest() & NativeTest() & OutDirTest();
+    const bool codeOk = CodeTest() & FinderTest() & StubTest() & NativeTest() & OutDirTest() & OrigImportTest();
     return !(pixOk && codeOk);
 }

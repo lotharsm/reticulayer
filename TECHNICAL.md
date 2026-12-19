@@ -230,9 +230,15 @@ The Steam release's `Sims.exe` is wrapped by Steam's DRM (a `.bind` section) and
 before the game starts, so the proxy hooks `EnumDisplayDevicesA` and `EnumDisplaySettingsA` in its import table and
 patches at the first call of either. It redirects the two places that read a mode's size to a call of its own stub
 (see [Finding the game's code](#finding-the-games-code)).
+
+The EA app's `Sims.exe` has EA's copy protection instead (an `.ooa` section), which also decrypts the code at start.
+Its header lists only the protection's own DLL as imports: the protection loads the game's DLLs and fills the game's
+import table itself. That table is still in `.rdata`, so where the header's import list has no entry, the proxy looks
+the function up there (by the DLL's and the function's name) and hooks the slot only if the protection has already
+filled it in (else the protection would overwrite the hook). The protection loads `USER32.dll` before `MSVFW32.dll`.
 `reticulayer_proxy.log` says whether the patch was applied and where the two places were found, and at exit how
 often the game read the swapped size. Its second line identifies the `Sims.exe` (link time stamp, image size, file
-size, DRM wrapper), for reports after a game update.
+size, DRM wrapper, and `EA copy protection: yes` for the EA app's build), for reports after a game update.
 
 ### The screen's resolution at first start
 
@@ -289,14 +295,19 @@ the values the proxy writes as the second line of `reticulayer_proxy.log`, plus 
 | Build | File version | PE time stamp | Image size | File size (bytes) | Steam DRM wrapper | SHA-256 of `Sims.exe` |
 |---|---|---|---|---|---|---|
 | A | 1.10.7 (Steam) | 0x67E72E1B | 0x702000 | 7 125 288 | yes | `B7C8765ED2383CBDA8C047694D54A21D97895C8DAE57DCC87716CA6E78B342E3` |
+| B | 1.10.7 (EA app, EA copy protection) | 0x67E72D66 | 0xAA3000 | 10 902 352 | no | `A2182AC86E1718A79BB01F08206C7F0913C8E678CF69008DDDA6BB7DC831A7A9` |
 
-| Part | Relies on | Build A |
-|---|---|---|
-| `res_1080_15x` (proxy) | the two code places that read a mode's size (`.text`) | in game: the 1.5x UI at 1920x1080 (2026-12-10); the code search finds and patches both places (log, 2026-12-17) |
-| `fast_sprites` (proxy) | the sprite conversion, the colour-key test and its thunk (`.text`) | in game: 0 pixels differ from the game's conversion (2026-12-13, again 2026-12-17) |
-| `native_res` (proxy) | the default mode name (`.rdata`) and the fallback that gives it (`.text`) | in game under Proton: the first start at the screen's resolution (2026-12-18); both found once, at VA 0x97EDAC and 0x4325E0 (2026-12-18) |
-| SimsModLoader call (proxy) | a `ret` byte in `.text`, the `winmm` import `timeGetTime` | in game with SimsModLoader 1.4.7: every mod loads (2026-12-12) |
-| shader recognition (layer) | the 33 SPIR-V modules in `Sims.exe` (`known_shaders.h`) | in game: all 33 recognised |
+| Part | Relies on | Build A | Build B |
+|---|---|---|---|
+| `res_1080_15x` (proxy) | the two code places that read a mode's size (`.text`) | in game: the 1.5x UI at 1920x1080 (2026-12-10); the code search finds and patches both places (log, 2026-12-17) | both places found and patched at the game's first display call, the game ran with them (log, 2026-12-19) |
+| `fast_sprites` (proxy) | the sprite conversion, the colour-key test and its thunk (`.text`) | in game: 0 pixels differ from the game's conversion (2026-12-13, again 2026-12-17) | in game: 0 pixels differ (2026-12-19) |
+| `native_res` (proxy) | the default mode name (`.rdata`) and the fallback that gives it (`.text`) | in game under Proton: the first start at the screen's resolution (2026-12-18); both found once, at VA 0x97EDAC and 0x4325E0 (2026-12-18) | in game: the first start at the screen's 1920x1080 (2026-12-19) |
+| SimsModLoader call (proxy) | a `ret` byte in `.text`, the `winmm` import `timeGetTime` | in game with SimsModLoader 1.4.7: every mod loads (2026-12-12) | not tested |
+| shader recognition (layer) | the 33 SPIR-V modules in `Sims.exe` (`known_shaders.h`) | in game: all 33 recognised | in game: all 33 recognised (2026-12-19) |
+
+On build B the patches' import hooks are found through the game's original import table (EA's copy protection fills
+the table late), and the logs and the layer manifest go to `%LOCALAPPDATA%\Reticulayer` (the game folder under
+`C:\Program Files` is read-only for the game).
 
 Under Wine / Proton the same `Sims.exe` runs; the table holds for it as far as the proxy's log shows the same lines.
 A newly tested build gets its own row in the first table and its own column in the second; a part that is not found

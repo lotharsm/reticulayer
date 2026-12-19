@@ -421,7 +421,7 @@ echo === text redraw self-test (needs the game's UIGraphics\UIGraphics.far one f
 if exist "..\UIGraphics\UIGraphics.far" (out\trtest.exe "..\UIGraphics\UIGraphics.far" selftest || set FAIL=1) else echo skipped: no UIGraphics.far
 echo === the Simoleon with the installed Comic Sans MS (no U+E000 there: the game's sign must be left alone)
 if exist "..\UIGraphics\UIGraphics.far" (out\trtest.exe "..\UIGraphics\UIGraphics.far" simoleon-installed || set FAIL=1) else echo skipped: no UIGraphics.far
-echo === proxy code patches: the fast_sprites check against the game's sprite conversion; the search for the patched code; the res_1080_15x stub; native_res; the output folder for a read-only game folder
+echo === proxy code patches: the fast_sprites check against the game's sprite conversion; the search for the patched code; the res_1080_15x stub; native_res; the output folder for a read-only game folder; the original import table
 out\ratest.exe || set FAIL=1
 
 if %FAIL%==1 (echo TESTS FAILED& exit /b 1)
