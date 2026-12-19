@@ -81,14 +81,16 @@ Taken at 4K (3840x2160). Click a picture to see it at full size.
 
 ## Install
 
-You need **The Sims Legacy Collection** from Steam (tested with game version 1.10.7) on **Windows 10 or later**, or on
-**Linux with Proton**, and a graphics card that supports Vulkan (most graphics cards of the last ten years do).
+You need **The Sims Legacy Collection** from **Steam** or the **EA app** (both tested with game version 1.10.7) on
+**Windows 10 or later**, or from Steam on **Linux with Proton**, and a graphics card that supports Vulkan (most
+graphics cards of the last ten years do).
 
 1. **Back up your saved games** ([how](GUIDE.md#1-back-up-your-saved-games)).
 2. Download the zip of the latest release from the [Releases](https://github.com/lotharsm/reticulayer/releases) page
    and unzip it.
-3. In Steam, right-click The Sims Legacy Collection and choose **Manage > Browse local files**. Copy `msvfw32.dll`,
-   `reticulayer.dll` and `reticulayer.ini` into that folder, next to `Sims.exe`.
+3. Open the game folder: in Steam, right-click The Sims Legacy Collection and choose **Manage > Browse local files**;
+   for the EA app it is `C:\Program Files\EA Games\The Sims Legacy` unless you chose another folder. Copy
+   `msvfw32.dll`, `reticulayer.dll` and `reticulayer.ini` into that folder, next to `Sims.exe`.
 4. **Linux only:** also copy `reticulayer-wine.dll`, and set the game's launch options (Steam: right-click the game >
    **Properties > General**) to:
 

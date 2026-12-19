@@ -35,8 +35,11 @@ Go to the [Releases](https://github.com/lotharsm/reticulayer/releases) page, dow
 
 ### 3. Find the game folder
 
-In Steam, right-click **The Sims Legacy Collection** in your library and choose **Manage > Browse local files**. The
+**Steam:** right-click **The Sims Legacy Collection** in your library and choose **Manage > Browse local files**. The
 folder that opens holds `Sims.exe`: this is the game folder.
+
+**EA app:** the game folder is `C:\Program Files\EA Games\The Sims Legacy`, unless you chose another folder when
+installing the game. Windows asks for permission when you copy files there; that is expected.
 
 ### 4. Copy the files
 
@@ -53,8 +56,8 @@ right-click the game, choose **Properties > General**, and type this into **Laun
 
 ### 5. Play
 
-Start the game from Steam as usual. There is nothing else to start: Reticulayer switches itself on for The Sims and
-leaves every other program alone.
+Start the game from Steam or the EA app as usual. There is nothing else to start: Reticulayer switches itself on
+for The Sims and leaves every other program alone.
 
 ## Checking that it works
 
@@ -106,6 +109,9 @@ Close the game and delete these from the game folder:
 - `VkLayer_reticulayer.json` (Reticulayer makes this file itself at each start)
 - the `reticulayer` folder (the logs)
 
+**EA app (or any game under `C:\Program Files`):** Reticulayer keeps its logs and `VkLayer_reticulayer.json` in
+`%LOCALAPPDATA%\Reticulayer` instead (paste it into File Explorer's address bar); delete that folder too.
+
 **Linux:** also clear the launch options. Reticulayer leaves one registry entry inside the game's Proton folder; it
 does nothing once the files are gone.
 
@@ -118,8 +124,8 @@ The game is then exactly as it was before. If anything looks wrong in your saved
 
 - Check that `msvfw32.dll` and `reticulayer.dll` are in the game folder, next to `Sims.exe`.
 - Press **Ctrl+F11**: the picture improvements may be switched off (also check `enabled` in `reticulayer.ini`).
-- Is there a `reticulayer` folder in the game folder? If not, Reticulayer did not start at all. On Linux, check the
-  launch options (see [step 4](#4-copy-the-files)).
+- Is there a `reticulayer` folder in the game folder (EA app: `%LOCALAPPDATA%\Reticulayer`)? If not, Reticulayer
+  did not start at all. On Linux, check the launch options (see [step 4](#4-copy-the-files)).
 - **Linux:** if `reticulayer\reticulayer_proxy.log` says that Proton used its own graphics files instead of
   Reticulayer's, make sure the launch options contain `vulkan-1=n,b`.
 
@@ -142,7 +148,8 @@ Open an issue on the [GitHub page](https://github.com/lotharsm/reticulayer/issue
 - the Reticulayer version (in the zip's name, and at the top of each session in `reticulayer.log`);
 - what you saw and what you were doing, with a screenshot if it helps;
 - `reticulayer\reticulayer_proxy.log`, and the last section of `reticulayer\reticulayer.log` (each game start adds a
-  section beginning with `==== reticulayer`); on Linux also `reticulayer\vulkan_loader.log`.
+  section beginning with `==== reticulayer`); on Linux also `reticulayer\vulkan_loader.log`. With the EA app, these
+  files are in `%LOCALAPPDATA%\Reticulayer`.
 
 The log keeps only the important lines. If you are asked for a full log, remove the `;` in front of `verbose_log` in
 `reticulayer.ini`, set it to 1, and play until the problem shows. Set it back afterwards: the full log grows quickly.
@@ -152,7 +159,8 @@ The logs contain the path of your game folder, which may include your user name.
 ## Questions and answers
 
 **Does Reticulayer change my game files?**
-No. It only adds its own files next to the game. Delete them and the game is exactly as before.
+No. It only adds its own files next to the game (and, for a game under `C:\Program Files`, a folder for its logs in
+`%LOCALAPPDATA%`). Delete them and the game is exactly as before.
 
 **Is it safe for my saved games?**
 Reticulayer never writes to your saved games folder. But the game saves lot pictures and Sim portraits the way they
