@@ -316,7 +316,7 @@ static void WineSetup(const std::wstring& dir, const std::wstring& outDir, const
     }
 }
 
-// ---- Finding the game's code (res_1080_15x, fast_sprites) ----
+// ---- Finding the game's code (fast_sprites, native_res) ----
 // Every place a code patch changes or relies on is found by its bytes in Sims.exe's .text, not at a fixed address, so
 // the patches survive an update that only moves the code. A pattern is two hex digits per byte, "??" for any byte: only
 // where the loader or the linker writes an address (absolute addresses, rel32 targets). Everything else is exact,
@@ -420,38 +420,12 @@ static const char* CodeWrite(int n, BYTE* const at[], const BYTE* const bytes[],
 // it: 1920x1080 gives scale 1 and a 1920x1080 layout, everything at 1x. With the key, the game gets 1280x720 as the
 // mode's size whenever the chosen mode is 1920x1080 (the list still shows 1920x1080, and saves it by that name): the
 // 1280x720 layout the game uses at 4K, drawn at 2x (2560x1440) and shrunk to the screen, i.e. the UI at 1.5x. On a 4K
-// screen 1920x1080 then looks like 3840x2160. The mode's size is read in two places (in Sims.exe 1.10.7 VA 0x6F2A3B,
-// the mode found by its saved name, and 0x6F2B1C, the fallback); both are found by their bytes (R1080Find), and each
-// site's 20 bytes become a call of the stub below (then NOPs; site A's jmp after them stays). The stub does what the
-// replaced code did, with 1920x1080 swapped for 1280x720, registers and flags included, so nothing after the sites
-// needs checking.
-// Patched at the game's first EnumDisplayDevicesA or EnumDisplaySettingsA (see R1080Late).
-static volatile LONG g_r1080Hits = 0;
-
-extern "C" __declspec(naked) void R1080Stub() {
-    __asm {
-        pushfd
-        push ecx
-        movsx eax, word ptr [esi + 18h]
-        movsx ecx, word ptr [esi + 1Ah]
-        cmp eax, 1920
-        jne keep
-        cmp ecx, 1080
-        jne keep
-        mov eax, 1280
-        mov ecx, 720
-        lock inc dword ptr [g_r1080Hits]
-    keep:
-        mov dword ptr [ebp - 260h], eax
-        mov dword ptr [ebp - 26Ch], ecx
-        mov eax, ecx  // as the replaced code leaves it: eax the height, ecx and the flags unchanged
-        pop ecx
-        popfd
-        ret
-    }
-}
-
-static bool g_r1080On = false;
+// screen 1920x1080 then looks like 3840x2160.
+// No code is changed: the game's window setup (Sims.exe 1.10.7 VA 0x6F21A0) builds its mode list anew with
+// EnumDisplayMonitors (the callback's parameter is the object that holds the list), then reads the chosen mode's size
+// from it, the only place that does; everything else goes by the names. So the call is hooked in Sims.exe's import
+// table, and once it returns, the list's 1920x1080 entries get the numbers 1280x720. The list is found by what it holds
+// (R1080List), not at a fixed offset.
 static wchar_t g_proxyLog[MAX_PATH * 2] = L"";
 
 // one more line in reticulayer_proxy.log after the start (the file is closed then)
@@ -466,75 +440,101 @@ static void ProxyLogLater(const wchar_t* fmt, ...) {
     fclose(f);
 }
 
-static const char* const kR1080NotAsExpected = "the code that reads the mode's size was not found as expected (another game version?)";
-
-// at both sites: movsx eax,word ptr [esi+18h]; mov [ebp-260h],eax; movsx eax,word ptr [esi+1Ah]; mov [ebp-26Ch],eax
-// (the struct and stack offsets the stub uses); site A goes on with a jmp
-#define R1080_LOADS "0F BF 46 18 89 85 A0 FD FF FF 0F BF 46 1A 89 85 94 FD FF FF"
-static const char kR1080Loads[] = R1080_LOADS;
-static const char kR1080SiteA[] = R1080_LOADS " E9 ?? ?? ?? ??";
-
-struct R1080Sites {
-    const BYTE *a, *b, *retA;  // the two sites; A's jmp target (checked only)
+// the game's std::string (MSVC, 32-bit) and one mode: its name and its size
+struct GameMode {
+    union {
+        char text[16];     // up to 15 characters
+        const char* heap;  // more
+    };
+    DWORD len, cap;
+    short w, h;
 };
+static_assert(sizeof(GameMode) == 0x1C, "the game's modes are 1Ch bytes apart");
 
-// Both sites in the n bytes of code at t: the 20 bytes twice, once followed by the jmp (A); B after A, and A's jmp
-// target after B's 20 bytes, inside the code. Returns nullptr, or why not.
-static const char* R1080Find(const BYTE* t, DWORD n, R1080Sites* s) {
-    const BYTE* a[2];
-    const BYTE* l[2];
-    if (CodeFind(t, n, kR1080SiteA, a) != 1 || CodeFind(t, n, kR1080Loads, l) != 2) return kR1080NotAsExpected;
-    s->a = a[0];
-    s->b = l[0] == a[0] ? l[1] : l[0];
-    s->retA = s->a + 25 + *reinterpret_cast<const int32_t*>(s->a + 21);
-    if (s->b < s->a || s->retA < s->b + 20 || s->retA >= t + n) return kR1080NotAsExpected;
-    return nullptr;
-}
-
-static DWORD g_r1080RvaA = 0, g_r1080RvaB = 0;  // where the sites were found, for the log
-
-// The patch itself: both sites found, then redirected to the stub. Returns nullptr, or why not.
-// *notRestored: the code page's protection could not be put back.
-static const char* R1080Apply(bool* notRestored) {
-    *notRestored = false;
-    BYTE* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
-    const BYTE* text = nullptr;
-    DWORD tn = 0;
-    R1080Sites s{};
-    const char* why = !CodeSection(base, &text, &tn) ? "Sims.exe has no .text section" : R1080Find(text, tn, &s);
-    if (!why) {
-        g_r1080RvaA = (DWORD)(s.a - base), g_r1080RvaB = (DWORD)(s.b - base);
-        BYTE* sites[2] = {const_cast<BYTE*>(s.a), const_cast<BYTE*>(s.b)};
-        const DWORD lens[2] = {20, 20};
-        BYTE patch[2][20];  // call stub, then NOPs
-        const BYTE* bytes[2] = {patch[0], patch[1]};
-        for (int i = 0; i < 2; ++i) {
-            memset(patch[i], 0x90, sizeof patch[i]);
-            patch[i][0] = 0xE8;
-            const DWORD rel = (DWORD)((UINT_PTR)&R1080Stub - ((UINT_PTR)sites[i] + 5));
-            memcpy(patch[i] + 1, &rel, 4);
-        }
-        why = CodeWrite(2, sites, bytes, lens, notRestored);
+// n bytes at p are ordinary writable memory (heap or data)
+static bool Writable(DWORD p, DWORD n) {
+    if (!p || p + n < p) return false;
+    for (DWORD q = p; q < p + n;) {
+        MEMORY_BASIC_INFORMATION m;
+        if (!VirtualQuery(reinterpret_cast<void*>((UINT_PTR)q), &m, sizeof m) || m.State != MEM_COMMIT ||
+            (m.Protect != PAGE_READWRITE && m.Protect != PAGE_WRITECOPY && m.Protect != PAGE_EXECUTE_READWRITE))
+            return false;
+        const DWORD end = (DWORD)(UINT_PTR)m.BaseAddress + (DWORD)m.RegionSize;
+        if (end <= q) return false;
+        q = end;
     }
-    if (!why) g_r1080On = true;
-    return why;
+    return true;
 }
 
-static const wchar_t kR1080Applied[] = L"res_1080_15x: the 1920x1080 setting uses the 1280x720 layout (UI at 1.5x on a 1080-line screen)";
-static const wchar_t kR1080NotRestored[] = L"res_1080_15x: the code page's protection could not be restored (it stays writable)";
+// The modes from b to e: how many are named 1920x1080 (they get the size 1280x720), or -1 if this is no mode list: every
+// entry's name must begin with its own size ("1024x768 (4:3)"), or be a 1920x1080 changed before.
+static int R1080Modes(DWORD b, DWORD e) {
+    if (e <= b || b % 4 || (e - b) % sizeof(GameMode) || e - b > 0x4000 || !Writable(b, e - b)) return -1;
+    auto* const first = reinterpret_cast<GameMode*>((UINT_PTR)b);
+    auto* const last = reinterpret_cast<GameMode*>((UINT_PTR)e);
+    static const char k1080[] = "1920x1080 (";
+    auto is1080 = [](const GameMode* m) { return !strncmp(m->cap > 15 ? m->heap : m->text, k1080, sizeof k1080 - 1); };
+    for (const GameMode* m = first; m < last; ++m) {
+        char size[32];
+        const int n = snprintf(size, sizeof size, "%dx%d (", m->w, m->h);
+        if (m->len <= (DWORD)n || m->len > m->cap || m->cap > 255 ||
+            (m->cap > 15 && !Writable((DWORD)(UINT_PTR)m->heap, m->len + 1)))
+            return -1;
+        if (strncmp(m->cap > 15 ? m->heap : m->text, size, n) && !(is1080(m) && m->w == 1280 && m->h == 720)) return -1;
+    }
+    int count = 0;
+    for (GameMode* m = first; m < last; ++m)
+        if (is1080(m)) m->w = 1280, m->h = 720, ++count;
+    return count;
+}
 
+// The mode lists of the game's window object: it holds begin and end of its monitors (in 1.10.7 at +184h, 60h bytes
+// each), and every monitor begin and end of its modes (at +54h). Both are looked for at every offset. After a match the
+// next pair (end and the end of the reserved memory) is skipped: old entries may lie there. Returns the number of
+// 1920x1080 entries, or -1: no mode list found.
+static int R1080List(DWORD object) {
+    for (DWORD o = object; o < object + 0x400 && Writable(o, 8); o += 4) {
+        const DWORD* mon = reinterpret_cast<const DWORD*>((UINT_PTR)o);
+        if (mon[1] <= mon[0] || mon[0] % 4 || mon[1] - mon[0] > 0x4000 || !Writable(mon[0], mon[1] - mon[0])) continue;
+        int count = -1;
+        for (DWORD i = mon[0]; i + 8 <= mon[1]; i += 4) {
+            const DWORD* modes = reinterpret_cast<const DWORD*>((UINT_PTR)i);
+            const int c = R1080Modes(modes[0], modes[1]);
+            if (c >= 0) count = (count < 0 ? 0 : count) + c, i += 4;
+        }
+        if (count >= 0) return count;
+    }
+    return -1;
+}
+
+typedef BOOL(WINAPI* EnumDisplayMonitorsFn)(HDC, LPCRECT, MONITORENUMPROC, LPARAM);
+static EnumDisplayMonitorsFn g_r1080Next = nullptr;
+static int g_r1080State = 0;  // the last result: 0 not called yet, 1 no list, 2 no 1920x1080 in it, 3 applied
+
+static BOOL WINAPI R1080EnumDisplayMonitors(HDC dc, LPCRECT clip, MONITORENUMPROC fn, LPARAM object) {
+    const BOOL r = g_r1080Next(dc, clip, fn, object);
+    const int n = R1080List((DWORD)object);
+    const int state = n < 0 ? 1 : n ? 3 : 2;
+    if (state != g_r1080State)
+        ProxyLogLater(state == 1   ? L"res_1080_15x: NOT applied: the game's list of resolutions was not found as expected (another game version?)"
+                      : state == 2 ? L"res_1080_15x: the game's list of resolutions has no 1920x1080: nothing to change"
+                                   : L"res_1080_15x: the 1920x1080 setting uses the 1280x720 layout (UI at 1.5x on a 1080-line screen)");
+    g_r1080State = state;
+    return r;
+}
+
+// ---- The code patches (fast_sprites, native_res step 2) wait for the game's first display call ----
 // Steam's DRM wrapper (section .bind) and EA's copy protection (.ooa) keep Sims.exe's code encrypted until just before
-// the game's entry point: at our DllMain no site matches yet. So the code patches (res_1080_15x, fast_sprites,
-// native_res step 2) wait for the game's first call of EnumDisplayDevicesA or EnumDisplaySettingsA (through Sims.exe's
-// import table); their byte searches decide there. The function that reads the chosen mode's size (VA 0x6F21A0, both
-// sites) calls EnumDisplayDevicesA before either site on every path; EnumDisplaySettingsA (an older display check,
-// which can be skipped) is hooked too, so whichever comes first applies them. SimsModLoader's check must come first
-// (below).
+// the game's entry point: at our DllMain no site matches yet. So the code patches wait for the game's first call of
+// EnumDisplayDevicesA or EnumDisplaySettingsA (through Sims.exe's import table); their byte searches decide there. The
+// window setup (VA 0x6F21A0) calls EnumDisplayDevicesA before it uses the default mode name; EnumDisplaySettingsA (an
+// older display check, which can be skipped) is hooked too, so whichever comes first applies them. SimsModLoader's
+// check must come first (below).
 typedef BOOL(WINAPI* EnumDisplayDevicesAFn)(LPCSTR, DWORD, DISPLAY_DEVICEA*, DWORD);
 typedef BOOL(WINAPI* EnumDisplaySettingsAFn)(LPCSTR, DWORD, DEVMODEA*);
-static EnumDisplayDevicesAFn g_r1080DevNext = nullptr;
-static EnumDisplaySettingsAFn g_r1080SetNext = nullptr;
-static volatile LONG g_r1080Waiting = 0;  // 1: the patch waits for the first hooked call
+static EnumDisplayDevicesAFn g_lateDevNext = nullptr;
+static EnumDisplaySettingsAFn g_lateSetNext = nullptr;
+static volatile LONG g_lateWaiting = 0;  // 1: the patch waits for the first hooked call
 
 static DWORD* ImportSlot(const char* dll, const char* name);
 
@@ -558,7 +558,7 @@ extern "C" __declspec(naked) DWORD __stdcall CallFromGame(FARPROC fn, const BYTE
 // it never checks again. So before patching, the game "calls" winmm's timeGetTime once, through its own import table
 // and returning through its own code: the loader checks the code unpatched. Harmless without the loader, or when it has
 // checked.
-static void R1080LetModLoaderCheck() {
+static void LetModLoaderCheck() {
     DWORD* slot = ImportSlot("winmm.dll", "timeGetTime");
     const BYTE* text = nullptr;
     DWORD tn = 0;
@@ -820,19 +820,17 @@ static const char* NativeApply(bool* notRestored) {
     return CodeWrite(1, site, bytes, lens, notRestored);
 }
 
-static bool g_r1080Want = false;
-
 // the keys that patch the game at the late hook, for the log
 static std::wstring LateNames() {
-    const std::wstring s = std::wstring(g_r1080Want ? L", res_1080_15x" : L"") + (g_fastPix ? L", fast_sprites" : L"") +
+    const std::wstring s = std::wstring(g_fastPix ? L", fast_sprites" : L"") +
                            (g_nativeWant ? L", native_res's fallback" : L"");  // (its first step is done at start)
     return s.empty() ? s : s.substr(2);
 }
 
 // the code patches, once, at the game's first hooked call
-static void R1080Late(const char* via) {
-    if (!InterlockedExchange(&g_r1080Waiting, 0)) return;
-    R1080LetModLoaderCheck();
+static void LatePatches() {
+    if (!InterlockedExchange(&g_lateWaiting, 0)) return;
+    LetModLoaderCheck();
     FastPixApply();
     bool notRestored = false;
     const char* why = nullptr;
@@ -842,21 +840,16 @@ static void R1080Late(const char* via) {
         if (why) ProxyLogLater(L"native_res: fallback NOT applied: %hs (with no resolution saved, the game takes the monitor's full size without storing it)", why);
         else ProxyLogLater(L"native_res: with no resolution saved, the game takes \"%hs\" (the primary monitor's own mode)", g_nativeName);
     }
-    if (!g_r1080Want) return;
-    why = R1080Apply(&notRestored);
-    if (notRestored) ProxyLogLater(kR1080NotRestored);
-    if (why) ProxyLogLater(L"res_1080_15x: NOT applied at the game's first %hs: %hs", via, why);
-    else ProxyLogLater(L"%ls (sites at +0x%X and +0x%X; applied at the game's first %hs)", kR1080Applied, g_r1080RvaA, g_r1080RvaB, via);
 }
 
-static BOOL WINAPI R1080EnumDisplayDevicesA(LPCSTR device, DWORD i, DISPLAY_DEVICEA* dd, DWORD flags) {
-    R1080Late("EnumDisplayDevicesA");
-    return g_r1080DevNext(device, i, dd, flags);
+static BOOL WINAPI LateEnumDisplayDevicesA(LPCSTR device, DWORD i, DISPLAY_DEVICEA* dd, DWORD flags) {
+    LatePatches();
+    return g_lateDevNext(device, i, dd, flags);
 }
 
-static BOOL WINAPI R1080EnumDisplaySettingsA(LPCSTR device, DWORD mode, DEVMODEA* dm) {
-    R1080Late("EnumDisplaySettingsA");
-    return g_r1080SetNext(device, mode, dm);
+static BOOL WINAPI LateEnumDisplaySettingsA(LPCSTR device, DWORD mode, DEVMODEA* dm) {
+    LatePatches();
+    return g_lateSetNext(device, mode, dm);
 }
 
 // The slot of dll!name in the game's original import table, found in .rdata by its descriptor (the DLL's name) and the
@@ -917,17 +910,17 @@ static bool SetImportSlot(DWORD* slot, void* hook) {
 }
 
 // both hooks: the forward pointers and the waiting flag first, then the slots. False if neither could be set.
-static bool R1080HookLate() {
+static bool HookLate() {
     DWORD* dev = ImportSlot("user32.dll", "EnumDisplayDevicesA");
     DWORD* set = ImportSlot("user32.dll", "EnumDisplaySettingsA");
-    if (dev) g_r1080DevNext = reinterpret_cast<EnumDisplayDevicesAFn>((UINT_PTR)*dev);
-    if (set) g_r1080SetNext = reinterpret_cast<EnumDisplaySettingsAFn>((UINT_PTR)*set);
+    if (dev) g_lateDevNext = reinterpret_cast<EnumDisplayDevicesAFn>((UINT_PTR)*dev);
+    if (set) g_lateSetNext = reinterpret_cast<EnumDisplaySettingsAFn>((UINT_PTR)*set);
     if (!dev && !set) return false;
-    g_r1080Waiting = 1;
+    g_lateWaiting = 1;
     bool any = false;
-    if (dev) any |= SetImportSlot(dev, (void*)&R1080EnumDisplayDevicesA);
-    if (set) any |= SetImportSlot(set, (void*)&R1080EnumDisplaySettingsA);
-    if (!any) g_r1080Waiting = 0;
+    if (dev) any |= SetImportSlot(dev, (void*)&LateEnumDisplayDevicesA);
+    if (set) any |= SetImportSlot(set, (void*)&LateEnumDisplaySettingsA);
+    if (!any) g_lateWaiting = 0;
     return any;
 }
 
@@ -957,11 +950,20 @@ static std::wstring SimsVersion(const wchar_t* exe) {
 
 static std::wstring GetEnv(const wchar_t* name);
 
-// res_1080_15x, fast_sprites and native_res patch the game's code at the same late hook (native_res also at start)
+// the keys that change the game itself: res_1080_15x, fast_sprites and native_res
 template <class Say>
-static void Res1080(const std::wstring& ini, Say say) {
-    g_r1080Want = GetPrivateProfileIntW(L"filter", L"res_1080_15x", 1, ini.c_str()) != 0;
-    if (!g_r1080Want) say(L"res_1080_15x: off (res_1080_15x=0)");
+static void GamePatches(const std::wstring& ini, Say say) {
+    if (!GetPrivateProfileIntW(L"filter", L"res_1080_15x", 1, ini.c_str())) say(L"res_1080_15x: off (res_1080_15x=0)");
+    else {
+        DWORD* slot = ImportSlot("user32.dll", "EnumDisplayMonitors");
+        if (slot) g_r1080Next = reinterpret_cast<EnumDisplayMonitorsFn>((UINT_PTR)*slot);
+        if (!slot || !SetImportSlot(slot, (void*)&R1080EnumDisplayMonitors)) {
+            g_r1080Next = nullptr;
+            say(L"res_1080_15x: NOT applied: Sims.exe's import table has no EnumDisplayMonitors entry to hook (or, with EA's"
+                L" copy protection, not filled in yet)");
+        } else
+            say(L"res_1080_15x: on (applied when the game lists its resolutions)");
+    }
     g_fastPix = GetPrivateProfileIntW(L"filter", L"fast_sprites", 1, ini.c_str()) ? (GetPrivateProfileIntW(L"filter", L"fast_sprites_check", 0, ini.c_str()) ? 2 : 1) : 0;
     if (g_fastPix) say(L"fast_sprites: on (applied at the game's first display call)");
     else say(L"fast_sprites: off (fast_sprites=0)");
@@ -975,7 +977,7 @@ static void Res1080(const std::wstring& ini, Say say) {
     const std::wstring namesS = LateNames();
     if (namesS.empty()) return;
     const wchar_t* names = namesS.c_str();
-    if (!R1080HookLate())
+    if (!HookLate())
         say(L"%ls: NOT applied: Sims.exe's import table has no EnumDisplayDevicesA / EnumDisplaySettingsA entry to wait for"
             L" (or, with EA's copy protection, not filled in yet)", names);
     else
@@ -1076,7 +1078,7 @@ static void Activate(HMODULE self) {
         }
     }
     if (GetEnv(L"DISABLE_RETICULAYER") != L"1") {
-        Res1080(layerDir + L"\\reticulayer.ini", say);
+        GamePatches(layerDir + L"\\reticulayer.ini", say);
         wcscpy_s(g_proxyLog, (outDir + L"\\reticulayer_proxy.log").c_str());
     }
     if (log) fclose(log);
@@ -1084,20 +1086,19 @@ static void Activate(HMODULE self) {
 
 BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) Activate(h);
-    if (reason == DLL_PROCESS_DETACH && g_r1080Waiting)  // the hooked calls never came
+    if (reason == DLL_PROCESS_DETACH && g_lateWaiting)  // the hooked calls never came
         ProxyLogLater(L"%ls: NOT applied: the game never called EnumDisplayDevicesA / EnumDisplaySettingsA", LateNames().c_str());
-    if (reason == DLL_PROCESS_DETACH && (g_r1080On || g_pixOrig) && g_proxyLog[0]) {  // counters, at the end
+    if (reason == DLL_PROCESS_DETACH && g_r1080Next && !g_r1080State)
+        ProxyLogLater(L"res_1080_15x: NOT applied: the game never called EnumDisplayMonitors");
+    if (reason == DLL_PROCESS_DETACH && g_pixOrig && g_proxyLog[0]) {  // counters, at the end
         FILE* f = nullptr;
         if (_wfopen_s(&f, g_proxyLog, L"a, ccs=UTF-8") == 0 && f) {
-            if (g_r1080On) fwprintf(f, L"res_1080_15x: 1920x1080 given as 1280x720 %ld times this session\n", g_r1080Hits);
-            if (g_pixOrig) {
-                LARGE_INTEGER fq;
-                QueryPerformanceFrequency(&fq);
-                fwprintf(f, L"fast_sprites: %ld sprites, %lld pixels converted in %.1f ms; %ld left to the game (another colour-key test)", g_pixCalls, g_pixCount, 1000.0 * g_pixTicks / fq.QuadPart, g_pixOther);
-                fwprintf(f, L"; checked against the game's conversion: %ld sprites (the game took %.1f ms for them), %ld pixels differ, in %ld sprites", g_pixChecked, 1000.0 * g_pixRefTicks / fq.QuadPart, g_pixBad, g_pixBadCalls);
-                if (g_pixBack) fwprintf(f, L"; then %ld sprites converted by the game", g_pixBackCalls);
-                fputwc(L'\n', f);
-            }
+            LARGE_INTEGER fq;
+            QueryPerformanceFrequency(&fq);
+            fwprintf(f, L"fast_sprites: %ld sprites, %lld pixels converted in %.1f ms; %ld left to the game (another colour-key test)", g_pixCalls, g_pixCount, 1000.0 * g_pixTicks / fq.QuadPart, g_pixOther);
+            fwprintf(f, L"; checked against the game's conversion: %ld sprites (the game took %.1f ms for them), %ld pixels differ, in %ld sprites", g_pixChecked, 1000.0 * g_pixRefTicks / fq.QuadPart, g_pixBad, g_pixBadCalls);
+            if (g_pixBack) fwprintf(f, L"; then %ld sprites converted by the game", g_pixBackCalls);
+            fputwc(L'\n', f);
             fclose(f);
         }
     }

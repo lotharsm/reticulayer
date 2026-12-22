@@ -268,24 +268,34 @@ Unlike every other feature, `panel_scale` is not switched by Ctrl+F11; only `pan
 
 ### 1920x1080 at 1.5x
 
-Key `res_1080_15x`, applied by the proxy. The game's UI scale is a whole number, the screen height divided by 600 and rounded down, so 1920x1080 draws the UI at
-1x. With `res_1080_15x`, the proxy makes the game read the 1920x1080 mode as 1280x720: the game then lays out
-for 1280x720 and draws at 2x, and the result is shown at 1.5x on the 1080-line screen. The settings list still shows
-and saves 1920x1080.
+Key `res_1080_15x`, applied by the proxy. The game's UI scale is a whole number, the screen height divided by 600 and
+rounded down, so 1920x1080 draws the UI at 1x. With `res_1080_15x`, the proxy gives the game's 1920x1080 mode the size
+1280x720: the game then lays out for 1280x720 and draws at 2x, and the result is shown at 1.5x on the 1080-line screen.
+The settings list still shows and saves 1920x1080.
 
-The Steam release's `Sims.exe` is wrapped by Steam's DRM (a `.bind` section) and its code is decrypted only just
-before the game starts, so the proxy hooks `EnumDisplayDevicesA` and `EnumDisplaySettingsA` in its import table and
-patches at the first call of either. It redirects the two places that read a mode's size to a call of its own stub
-(see [Finding the game's code](#finding-the-games-code)).
+No game code is changed for this. The game's window setup (VA 0x6F21A0 in 1.10.7) builds its list of modes with
+`EnumDisplayMonitors`, whose callback gets the object that holds the list, and then reads the chosen mode's size from
+that list; everything else, the settings page included, goes by the modes' names. The proxy hooks `EnumDisplayMonitors`
+in the game's import table, and when the call returns it writes 1280x720 into the list's 1920x1080 entries. The list is
+found by what it holds, not at a fixed offset: a pair of pointers in the object that spans the monitors, and in each
+monitor a pair that spans its modes (1Ch bytes each: the name as a `std::string`, then width and height as 16-bit
+numbers). Every mode's name must begin with its own size (`1024x768 (4:3)`), else nothing is written. So an update that
+compiles this code differently or moves the list keeps the feature; one that changes the mode entry itself, or the
+names, turns it off (the log says so).
+
+The other changes to the game (`native_res`'s fallback and `fast_sprites`) do patch its code. The Steam release's
+`Sims.exe` is wrapped by Steam's DRM (a `.bind` section) and its code is decrypted only just before the game starts, so
+the proxy hooks `EnumDisplayDevicesA` and `EnumDisplaySettingsA` in its import table and patches at the first call of
+either (see [Finding the game's code](#finding-the-games-code)).
 
 The EA app's `Sims.exe` has EA's copy protection instead (an `.ooa` section), which also decrypts the code at start.
 Its header lists only the protection's own DLL as imports: the protection loads the game's DLLs and fills the game's
 import table itself. That table is still in `.rdata`, so where the header's import list has no entry, the proxy looks
 the function up there (by the DLL's and the function's name) and hooks the slot only if the protection has already
 filled it in (else the protection would overwrite the hook). The protection loads `USER32.dll` before `MSVFW32.dll`.
-`reticulayer_proxy.log` says whether the patch was applied and where the two places were found, and at exit how
-often the game read the swapped size. Its second line identifies the `Sims.exe` (link time stamp, image size, file
-size, DRM wrapper, and `EA copy protection: yes` for the EA app's build), for reports after a game update.
+`reticulayer_proxy.log` says for each of the three whether it was applied. Its second line identifies the `Sims.exe`
+(link time stamp, image size, file size, DRM wrapper, and `EA copy protection: yes` for the EA app's build), for
+reports after a game update.
 
 ### The screen's resolution at first start
 
@@ -312,15 +322,11 @@ matches; so does a game on another monitor than the primary one (the `monitor` c
 
 ### Finding the game's code
 
-`res_1080_15x`, `fast_sprites` and `native_res` find every place they change or rely on by its bytes in `Sims.exe`'s
-code (its `.text` section; `native_res`'s name: `.rdata`), not at a fixed address, so they survive an update that
-only moves the code. Only the bytes the loader or the linker sets (absolute addresses, call and jump targets) may
+`fast_sprites` and `native_res` find every place they change or rely on by its bytes in `Sims.exe`'s code (its `.text`
+section; `native_res`'s name: `.rdata`), not at a fixed address, so they survive an update that only moves the code. Only the bytes the loader or the linker sets (absolute addresses, call and jump targets) may
 differ; the rest must match exactly, including the struct and stack offsets the proxy's code relies on. Each pattern
-must be found exactly once (the two `res_1080_15x` places: twice), otherwise that patch is left out and the log says
-why. On top of that:
+must be found exactly once, otherwise that patch is left out and the log says why. On top of that:
 
-- `res_1080_15x`: the place followed by a jump is the first one, and the other lies between it and the jump's target.
-  The proxy's stub leaves the registers and flags as the replaced code does, so nothing after the places is checked.
 - `fast_sprites`: the whole conversion (every offset `FastPix` reads, the pixel arithmetic, and that it writes only the
   output), the whole colour-key test and the thunk that calls it, and exactly one call of the conversion in all the
   code, followed by the caller popping the arguments (as `FastPix` needs).
@@ -328,8 +334,7 @@ why. On top of that:
   `push` of exactly that name's address, the call that makes the text, the return) in `.text`.
 
 The search takes about 17 ms, once, at the game's first display call. In `Sims.exe` 1.10.7 it finds the same places
-as the fixed addresses used before (VA 0x6F2A3B, 0x6F2B1C, 0x679C30, 0x67A7F0, 0x7396B0, 0x406070); checked once by
-hand, the same with the image relocated to another base. `native_res`'s patterns match once each, at VA
+as the fixed addresses used before (VA 0x679C30, 0x67A7F0, 0x7396B0, 0x406070); checked once by hand, the same with the image relocated to another base. `native_res`'s patterns match once each, at VA
 0x97EDAC and 0x4325E0. The builds tried so far: see [Tested game
 versions](#tested-game-versions). The test harness (`ratest.exe`) places the patterns in made-up code: found where
 placed, and refused with each rule broken once.
@@ -346,7 +351,7 @@ the values the proxy writes as the second line of `reticulayer_proxy.log`, plus 
 
 | Part | Relies on | Build A | Build B |
 |---|---|---|---|
-| `res_1080_15x` (proxy) | the two code places that read a mode's size (`.text`) | in game: the 1.5x UI at 1920x1080 (2026-12-10); the code search finds and patches both places (log, 2026-12-17) | both places found and patched at the game's first display call, the game ran with them (log, 2026-12-19) |
+| `res_1080_15x` (proxy) | the import `EnumDisplayMonitors` and the mode list its callback fills | the game's list function, run on its own, gave a list in which only 1920x1080 was changed (2026-12-22); not yet run in game in this form; the earlier code patch: the 1.5x UI at 1920x1080 (2026-12-10) | not yet run in game in this form; the earlier code patch was applied (log, 2026-12-19) |
 | `fast_sprites` (proxy) | the sprite conversion, the colour-key test and its thunk (`.text`) | in game: 0 pixels differ from the game's conversion (2026-12-13, again 2026-12-17) | in game: 0 pixels differ (2026-12-19) |
 | `native_res` (proxy) | the default mode name (`.rdata`) and the fallback that gives it (`.text`) | in game under Proton: the first start at the screen's resolution (2026-12-18); both found once, at VA 0x97EDAC and 0x4325E0 (2026-12-18) | in game on Windows: the first start at the screen's 1920x1080, confirmed working (2026-12-19) |
 | SimsModLoader call (proxy) | a `ret` byte in `.text`, the `winmm` import `timeGetTime` | in game with SimsModLoader 1.4.7: every mod loads (2026-12-12) | not tested |
@@ -367,10 +372,10 @@ folder that loads every DLL in `mods\` exporting `SimsMod_Init`. Mods such as Vi
 Sims: Seasons (which ships the loader) are built on it. Reticulayer runs next to it, and its mods load too.
 
 The loader hashes the game's code at the game's first `winmm` call, found by its return address in the game's code. If
-the code was changed, it loads no mod, shows a message and never checks again in that run. `res_1080_15x` changes the
-game's code, so just before patching, the proxy calls the game's imported `timeGetTime` once, returning through a `ret`
-byte in the game's code: the loader checks the code unpatched, then the patch goes in. Without the loader, or once it
-has checked, the call does nothing more. Checked in the game (2026-12-12, loader 1.4.7 with the mods of The Sims:
+the code was changed, it loads no mod, shows a message and never checks again in that run. `fast_sprites` and
+`native_res` change the game's code, so just before patching, the proxy calls the game's imported `timeGetTime` once,
+returning through a `ret` byte in the game's code: the loader checks the code unpatched, then the patches go in.
+Without the loader, or once it has checked, the call does nothing more. Checked in the game (2026-12-12, loader 1.4.7 with the mods of The Sims:
 Seasons): the hash matches, every mod loads, the patch is applied. The proxy and SimsModLoader use different DLL names
 (`msvfw32.dll` or `version.dll`, and `winmm.dll`), so both can be installed.
 
@@ -581,7 +586,7 @@ script also checks the layer's log for the expected lines. The setups cover:
 game's `UIGraphics\UIGraphics.far` one folder up and is skipped without it. The same goes for `trtest.exe pictures`,
 which finds and redraws every picture of `uipictures.h` and hands one to `ovtest` to draw through the layer.
 `ratest.exe` runs the proxy's `fast_sprites` check against a stand-in for the game's conversion, the code search on
-made-up code, the `res_1080_15x` stub, and `native_res`: its names for a few screen sizes, and both its steps on
+made-up code, `res_1080_15x` on a made-up mode list, and `native_res`: its names for a few screen sizes, and both its steps on
 `ratest.exe` itself (a copy of the game's fallback function). The run ends with `ALL TESTS PASSED`.
 
 The harness is set apart by environment variables: `RETICULAYER_FORCE=1` activates the layer outside `Sims.exe` and

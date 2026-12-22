@@ -1,6 +1,6 @@
 // ratest.cpp: the proxy's code patches (reticulayer_proxy.cpp): fast_sprites' check against the game's conversion, with
-// a stand-in for it; the search for the patched code, on made-up code; the res_1080_15x stub; native_res (its names,
-// and both steps on this program itself); the output folder and manifest for a read-only game folder; the import slot in
+// a stand-in for it; the search for the patched code, on made-up code; res_1080_15x on a made-up mode list; native_res
+// (its names, and both steps on this program itself); the output folder and manifest for a read-only game folder; the import slot in
 // the original import table (EA's copy protection).
 // Built by build.bat, run by test.bat.
 #include "reticulayer_proxy.cpp"
@@ -116,8 +116,8 @@ static bool CodeTest() {
     return ok;
 }
 
-// R1080Find and FastPixFind on made-up code: the sites placed as in the game are found; each rule they check, broken
-// once, makes them refuse
+// FastPixFind on made-up code: the sites placed as in the game are found; each rule it checks, broken once, makes it
+// refuse
 static bool FinderTest() {
     std::vector<BYTE> code(1 << 16);
     BYTE* t = code.data();
@@ -127,43 +127,7 @@ static bool FinderTest() {
         for (BYTE& b : code) b = (BYTE)((r = r * 1103515245 + 12345) >> 16);
     };
     auto rel = [&](DWORD from, DWORD to) { *reinterpret_cast<int32_t*>(t + from) = (int32_t)to - (int32_t)(from + 4); };
-    // A at a with its jmp to target, B at b (no jmp after it)
-    auto res = [&](DWORD a, DWORD b, DWORD target) {
-        fresh();
-        PutCode(t + a, kR1080SiteA, 0);
-        rel(a + 21, target);
-        PutCode(t + b, kR1080Loads, 0);
-        t[b + 20] = 0x90;
-    };
     bool ok = true;
-    R1080Sites r{};
-    res(1000, 1100, 1200);
-    ok &= !R1080Find(t, n, &r) && r.a == t + 1000 && r.b == t + 1100 && r.retA == t + 1200;
-    res(1000, 900, 1200);  // B before A
-    ok &= R1080Find(t, n, &r) != nullptr;
-    res(1000, 1100, 1110);  // A's target inside B
-    ok &= R1080Find(t, n, &r) != nullptr;
-    res(1000, 1100, n + 10);  // A's target outside the code
-    ok &= R1080Find(t, n, &r) != nullptr;
-    res(1000, 1100, 1200);  // a third copy of the 20 bytes
-    PutCode(t + 1300, kR1080Loads, 0);
-    t[1320] = 0x90;
-    ok &= R1080Find(t, n, &r) != nullptr;
-    res(1000, 1100, 1200);  // no jmp after either copy
-    t[1020] = 0x90;
-    ok &= R1080Find(t, n, &r) != nullptr;
-    res(1000, 1100, 1200);  // a jmp after both copies
-    t[1120] = 0xE9;
-    ok &= R1080Find(t, n, &r) != nullptr;
-    res(1000, 1100, 1200);  // B missing
-    t[1100] = 0x90;
-    ok &= R1080Find(t, n, &r) != nullptr;
-    res(1000, 1100, 1120);  // the edges: A's target right after B, or at the code's last byte, are fine
-    ok &= !R1080Find(t, n, &r) && r.retA == t + 1120;
-    res(1000, 1100, n - 1);
-    ok &= !R1080Find(t, n, &r) && r.retA == t + n - 1;
-    const bool resOk = ok;
-    ok = true;
 
     // the conversion, the test, the thunk and one call of the conversion followed by add esp,10h
     const DWORD convLen = (DWORD)(strlen(kPixConv) + 1) / 3;
@@ -200,61 +164,88 @@ static bool FinderTest() {
     pix();  // the conversion returns another way (ret 10h)
     t[2000 + convLen - 1] = 0xC2;
     ok &= FastPixFind(t, n, &p) != nullptr;
-    printf("code search: res_1080_15x sites %s, fast_sprites sites %s (placed: found; each rule broken once: refused)\n",
-           resOk ? "OK" : "FAILED", ok ? "OK" : "FAILED");
-    return resOk && ok;
+    printf("code search: fast_sprites sites %s (placed: found; each rule broken once: refused)\n", ok ? "OK" : "FAILED");
+    return ok;
 }
 
-// R1080Stub called as the patched sites call it: esi the mode, ebp the game's frame, ecx 12345678h, the carry set.
-// out: eax, ecx, the carry and how far esp moved, after the call.
-extern "C" __declspec(naked) void __cdecl CallStub(const short* mode, BYTE* fp, DWORD out[4]) {
-    __asm {
-        push ebp
-        push esi
-        push edi
-        push ebx
-        mov esi, [esp + 20]
-        mov ebp, [esp + 24]
-        mov edi, [esp + 28]
-        mov ecx, 12345678h
-        mov edx, esp
-        stc
-        call R1080Stub
-        setc bl
-        sub edx, esp
-        movzx ebx, bl
-        mov [edi], eax
-        mov [edi + 4], ecx
-        mov [edi + 8], ebx
-        mov [edi + 12], edx
-        pop ebx
-        pop edi
-        pop esi
-        pop ebp
-        ret
+// The game's window object with its mode list, made up: monitors of monSize bytes at listAt, their modes at modesAt. Made
+// by the callback of EnumDisplayMonitors, as in the game.
+struct ModeName {
+    std::string name;  // (kept here: GameMode points at its text)
+    short w, h;
+};
+static struct {
+    std::vector<ModeName> names;
+    std::vector<GameMode> modes;
+    std::vector<BYTE> object, monitors;
+    DWORD listAt, monSize, modesAt;
+} g_fake;
+
+static BOOL CALLBACK FakeMonitors(HMONITOR, HDC, LPRECT, LPARAM object) {
+    auto& f = g_fake;
+    f.modes.clear();
+    for (const ModeName& n : f.names) {
+        GameMode m = {};
+        if (n.name.size() > 15) m.heap = n.name.c_str();
+        else strcpy_s(m.text, n.name.c_str());
+        m.len = (DWORD)n.name.size(), m.cap = m.len > 15 ? 31 : 15, m.w = n.w, m.h = n.h;
+        f.modes.push_back(m);
     }
+    f.monitors.assign(2 * f.monSize, 0);
+    const DWORD b = (DWORD)(UINT_PTR)f.modes.data(), half = (DWORD)(f.modes.size() / 2 * sizeof(GameMode));
+    const DWORD pairs[2][2] = {{b, b + half}, {b + half, b + 2 * half}};  // the first monitor half of them, the second the rest
+    for (int i = 0; i < 2; ++i) memcpy(&f.monitors[i * f.monSize + f.modesAt], pairs[i], 8);
+    const DWORD m = (DWORD)(UINT_PTR)f.monitors.data(), list[3] = {m, m + 2 * f.monSize, m + 2 * f.monSize};
+    memcpy(reinterpret_cast<BYTE*>(object) + f.listAt, list, sizeof list);
+    return FALSE;  // once
 }
 
-// The stub stores the size the game would (1280x720 for 1920x1080), leaves eax the height, keeps ecx, the carry flag
-// and esp, and counts the swaps
-static bool StubTest() {
-    bool ok = true;
-    const short sizes[2][2] = {{1920, 1080}, {800, 600}};
-    for (int i = 0; i < 2; ++i) {
-        short mode[16] = {};
-        mode[0x18 / 2] = sizes[i][0], mode[0x1A / 2] = sizes[i][1];
-        DWORD frame[0x100] = {};
-        BYTE* fp = reinterpret_cast<BYTE*>(frame) + 0x270;
-        DWORD out[4];
-        const LONG hits = g_r1080Hits;
-        CallStub(mode, fp, out);
-        const bool swap = i == 0;
-        const DWORD w = *reinterpret_cast<DWORD*>(fp - 0x260), h = *reinterpret_cast<DWORD*>(fp - 0x26C);
-        ok &= w == (swap ? 1280u : 800u) && h == (swap ? 720u : 600u) && out[0] == h && out[1] == 0x12345678 && out[2] == 1 &&
-              out[3] == 0 && g_r1080Hits == hits + (swap ? 1 : 0);
+// res_1080_15x through its hook: on both monitors the 1920x1080 entries get 1280x720 and nothing else changes; the same
+// again on a list already changed; the same with every offset another one; a list with one wrong name is left alone
+static bool ModeListTest() {
+    auto& f = g_fake;
+    const std::vector<ModeName> good = {{"3840x2160 (16:9)", 3840, 2160}, {"1920x1080 (16:9)", 1920, 1080}, {"800x600 (4:3)", 800, 600},
+                                        {"1920x1080 (16:9)", 1920, 1080}, {"1920x1200 (14:9)", 1920, 1200}, {"1280x720 (16:9)", 1280, 720}};
+    g_r1080Next = &EnumDisplayMonitors;
+    // the sizes as expected after the hook (swapped or not), the rest of the memory as the callback made it
+    auto check = [&](bool swapped) {
+        bool ok = f.modes.size() == f.names.size();
+        for (size_t i = 0; ok && i < f.modes.size(); ++i) {
+            const ModeName& n = f.names[i];
+            const bool sw = swapped && n.w == 1920 && n.h == 1080;
+            const GameMode& m = f.modes[i];
+            ok &= m.w == (sw ? 1280 : n.w) && m.h == (sw ? 720 : n.h) && m.len == n.name.size() &&
+                  n.name == (m.cap > 15 ? m.heap : m.text);
+        }
+        return ok;
+    };
+    auto run = [&](const std::vector<ModeName>& names, DWORD listAt, DWORD monSize, DWORD modesAt) {
+        f.names = names, f.listAt = listAt, f.monSize = monSize, f.modesAt = modesAt;
+        f.object.assign(0x420, 0);
+        g_r1080State = 0;
+        return R1080EnumDisplayMonitors(nullptr, nullptr, &FakeMonitors, (LPARAM)f.object.data());
+    };
+    run(good, 0x184, 0x60, 0x54);  // as in 1.10.7
+    const bool game = check(true) && g_r1080State == 3;
+    const bool again = R1080List((DWORD)(UINT_PTR)f.object.data()) == 2 && check(true);
+    run(good, 0x1A0, 0x74, 0x3C);
+    const bool moved = check(true) && g_r1080State == 3;
+    std::vector<ModeName> names = {good[0], good[2], good[4], good[5]};
+    run(names, 0x184, 0x60, 0x54);
+    const bool none = check(false) && g_r1080State == 2;
+    bool refused = true;
+    for (int i = 0; i < 2; ++i) {  // both monitors' lists wrong: a size not the name's, a name without a size
+        names = good;
+        for (int k : {0, 5}) i ? (void)(names[k].name = "Full screen") : (void)++names[k].w;
+        run(names, 0x184, 0x60, 0x54);
+        refused &= check(false) && g_r1080State == 1;
     }
-    printf("res_1080_15x stub: %s (1920x1080 stored as 1280x720, 800x600 kept; eax the height, ecx, carry and esp kept)\n",
-           ok ? "OK" : "FAILED");
+    refused &= R1080List(0) == -1 && R1080List(0x10) == -1 && R1080List((DWORD)(UINT_PTR)&ModeListTest) == -1;  // no object
+    g_r1080Next = nullptr;
+    const bool ok = game && again && moved && none && refused;
+    printf("res_1080_15x: made-up mode list as in the game %s, changed before %s, other offsets %s, without 1920x1080 %s, not a mode list: left alone %s%s\n",
+           game ? "OK" : "FAILED", again ? "OK" : "FAILED", moved ? "OK" : "FAILED", none ? "OK" : "FAILED",
+           refused ? "OK" : "FAILED", ok ? "" : " FAILED");
     return ok;
 }
 
@@ -339,6 +330,6 @@ static bool OrigImportTest() {
 
 int main() {
     const bool pixOk = PixTest();
-    const bool codeOk = CodeTest() & FinderTest() & StubTest() & NativeTest() & OutDirTest() & OrigImportTest();
+    const bool codeOk = CodeTest() & FinderTest() & ModeListTest() & NativeTest() & OutDirTest() & OrigImportTest();
     return !(pixOk && codeOk);
 }
