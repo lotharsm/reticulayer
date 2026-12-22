@@ -20,7 +20,7 @@ static bool g_soften[100] = {};   // soften=<shader> ...: outline plus a 1-pixel
 enum RedrawMode { kRedrawOff = 0, kRedrawCopy = 1, kRedrawFonts = 2 };
 static int g_redraw = kRedrawOff;
 static float g_redrawGate = 0.15f;  // text_redraw_gate=<0..1>: how far a glyph may differ from its outline and still be redrawn
-static bool g_redrawSimoleon = false;  // text_redraw_simoleon= (built in 1): the game's Simoleon ('$') from the vendored font's U+E000
+static bool g_redrawSimoleon = false;  // text_redraw_simoleon= (built in 1): the game's Simoleon ('$') from its own outline
 static bool g_picRedraw = false;  // ui_redraw= (built in 1): known UI pictures drawn from shapes (picredraw.h)
 static const uint32_t kRedrawMaxScale = 8;
 // scales (text twins, panel twins) are fixed point: kQ per 1x. Whole scales are k * kQ; a fractional one is the
@@ -480,7 +480,7 @@ static const wchar_t kDefEdgeCrease[] = L"1";   // edge_crease (creases from the
 static const wchar_t kDefSeamBlend[] = L"21 22 26 27 28";  // seam_blend on floors, walls and objects
 static const wchar_t kDefTextRedraw[] = L"1";            // UI text redrawn from Comic Sans MS at the UI scale
 static const wchar_t kDefPanelScale[] = L"1";            // small UI targets drawn at the UI scale
-// text_redraw_simoleon (built in): Simoleon from the embedded font's U+E000
+// text_redraw_simoleon (built in): the game's Simoleon sign from its own outline
 static const wchar_t kDefFsrAlpha[] = L"23";            // bubble icons: EASU alpha, no grey hatch on the ink
 static const wchar_t kDefCornerAlpha[] = L"26 27 28";    // objects: alpha from the kept corners, see-through art fades smoothly
 static const wchar_t kDefHoleFill[] = L"26 27 28";       // objects: enclosed 1-2 pixel holes filled at 2.62x and more
@@ -742,7 +742,7 @@ static void LoadConfig() {
             snprintf(sc, sizeof sc, "at the UI scale (%g-%ux, measured per draw)", kMinScale, kRedrawMaxScale);
             if (g_redraw == kRedrawFonts)
                 snprintf(tb, sizeof tb, "; text redraw: Comic Sans MS %s (gate %g)%s", sc, g_redrawGate,
-                         g_redrawSimoleon ? ", Simoleon from the embedded font's U+E000" : "");
+                         g_redrawSimoleon ? ", Simoleon from its own outline" : "");
             else
                 snprintf(tb, sizeof tb, "; text redraw: copy (debug) %s", sc);
             text += tb;

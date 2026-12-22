@@ -2,7 +2,7 @@
 // usage: trtest <UIGraphics.far> selftest [png folder]: packs Fonts\variablesans_08/16/18/20/48.ffn as the game does and redraws
 //        them at 3x, 3.001x and 2.8125x (1364x768 on a 4K screen: fractional scales), optionally saving each as PNG; then
 //        the Simoleon (text_redraw_simoleon) off and on for several fonts and scales
-//        trtest <UIGraphics.far> simoleon-installed: the Simoleon with the installed Comic Sans MS (no U+E000): '$' left alone
+//        trtest <UIGraphics.far> simoleon-installed: the Simoleon with the installed Comic Sans MS
 //        trtest <UIGraphics.far> pictures <picture.bin> [png folder]: every picture of uipictures.h is found and
 //        redrawn at 3x and 2.8125x, changed ones are refused; picture.bin gets one of them for ovtest (width, height,
 //        texels, texels at 3x)
@@ -67,11 +67,9 @@ static void Pack(const tr::Font& f, uint32_t w, std::vector<uint8_t>& src, uint3
 }
 
 // text_redraw_simoleon: one font redrawn at scale s with the Simoleon off and on. With it on, code 0x24 must be drawn as
-// the Simoleon (expect true) or left alone (false: a real '$', or no Simoleon in the outline font), and the two twins may
+// the Simoleon (expect true) or left alone (false: a real '$'), and the two twins may
 // differ only in the texels of the 0x24 cell; off, '$' must be among the glyphs kept as scaled bitmaps (Western fonts).
-// want: a text the on run's Simoleon note must contain
-static bool SimoleonCheck(const std::vector<tr::Font>& fonts, const char* name, float s, bool expect, const wchar_t* pngDir,
-                          const char* want = nullptr) {
+static bool SimoleonCheck(const std::vector<tr::Font>& fonts, const char* name, float s, bool expect, const wchar_t* pngDir) {
     const tr::Font* f = nullptr;
     for (auto& x : fonts)
         if (x.name == name) f = &x;
@@ -110,7 +108,6 @@ static bool SimoleonCheck(const std::vector<tr::Font>& fonts, const char* name, 
     // drawn, its ink must stay inside the cell (squeezed back by at most 1 px, not cut off)
     const bool squeezed = r1.fitted.find('$') != std::string::npos, cut = r1.clipped.find('$') != std::string::npos;
     if (expect) ok = ok && !cut;
-    if (want) ok = ok && r1.simoleon.find(want) != std::string::npos;  // the log's reason
     if (pngDir) {
         wchar_t fn[MAX_PATH];
         const char* base = strrchr(name, '\\');
@@ -266,7 +263,7 @@ int wmain(int argc, wchar_t** argv) {
             all = all && ok;
         }
         }
-        // text_redraw_simoleon: the vendored font's Simoleon (U+E000) replaces the game's '$' bitmap in the Western and
+        // text_redraw_simoleon: the Simoleon replaces the game's '$' bitmap in the Western and
         // Polish fonts (whole and fractional scales); the Russian fonts' real '$' stays the Comic Sans '$'
         const wchar_t* dir = argc == 4 ? argv[3] : nullptr;
         for (const char* name : {"Fonts\\variablesans_07.ffn", "Fonts\\variablesans_08.ffn", "Fonts\\variablesans_12.ffn",
@@ -284,7 +281,7 @@ int wmain(int argc, wchar_t** argv) {
         if (!tr::LoadFonts(argv[1], fonts, err)) return printf("fonts: %s\n", err.c_str()), 1;
         if (!tr::StartGdiplus() || !tr::OutlineFamily(src)) return printf("simoleon-installed: skipped (%s)\n", src.c_str()), 0;
         printf("simoleon-installed: outline from %s\n", src.c_str());
-        return SimoleonCheck(fonts, "Fonts\\variablesans_20.ffn", 3.0f, false, nullptr, "has no Simoleon") ? 0 : 1;
+        return SimoleonCheck(fonts, "Fonts\\variablesans_20.ffn", 3.0f, true, nullptr) ? 0 : 1;
     }
     if ((argc == 4 || argc == 5) && !wcscmp(argv[2], L"pictures")) {
         tr::StartGdiplus();

@@ -292,7 +292,7 @@ call :hasnot "Simoleon" "the Simoleon with defaults=0 and no text_redraw_simoleo
 
 echo === text_redraw=1 + text_redraw_simoleon=1 (the config line; the glyph itself: trtest below)
 call :run upscale "upscale=15" "upscale_sharp=1" "upscale_text_atlas=8 1" "text_redraw=1" "text_redraw_simoleon=1"
-call :has "measured per draw) (gate 0.15), Simoleon from the embedded font's U+E000" "text_redraw_simoleon=1 not in the config line"
+call :has "measured per draw) (gate 0.15), Simoleon from its own outline" "text_redraw_simoleon=1 not in the config line"
 call :clean
 
 echo === upscale=15 + upscale_soft=0.4 + upscale_text_atlas=8 1 (a font atlas without a twin: the plain upscale twin with soft)
@@ -460,7 +460,7 @@ call :clean
 del /q "%M%\picture.bin" "%M%\picture.bin2" "%M%\UIGraphics\UIGraphics.far"
 rmdir "%M%\UIGraphics"
 :nopics
-echo === the Simoleon with the installed Comic Sans MS (no U+E000 there: the game's sign must be left alone)
+echo === the Simoleon with the installed Comic Sans MS (the sign has its own outline: drawn there too)
 if exist "..\UIGraphics\UIGraphics.far" (out\trtest.exe "..\UIGraphics\UIGraphics.far" simoleon-installed || set FAIL=1) else echo skipped: no UIGraphics.far
 echo === proxy code patches: the fast_sprites check against the game's sprite conversion; the search for the patched code; res_1080_15x on a made-up mode list; native_res; the output folder for a read-only game folder; the original import table
 out\ratest.exe || set FAIL=1
@@ -720,7 +720,7 @@ call :has " soft edges #22 (depth bias 4 px + 0.002); end bias #22 (0 px + 2e-05
 call :has " FSR 1 #21 #22 #23 #26 #27 #28 #31 (sprite sharpen 0.25) (wall gauss 0.7); EASU coherence #26 #27 #28 #31;" "built-in defaults, part 5 of 7 missing"
 call :has "; EASU alpha #23; corner alpha #26 #27 #28; seam marks #21 #22 #26 #27 #28; hole marks #26 #27 #28; upscale (FSR 1 where magnified) #15 (from 1.25x," "built-in defaults, part 6a missing"
 call :has " #15 (from 1.25x, sharpen 1, soft 0.3, branch, portraits sharpen 0 soft 0.4 on 180x135);" "built-in defaults, part 6c missing"
-call :has "(gate 0.15), Simoleon from the embedded font's U+E000; UI redraw: known UI pictures drawn from shapes; panel scale" "built-in defaults, the Simoleon missing"
+call :has "(gate 0.15), Simoleon from its own outline; UI redraw: known UI pictures drawn from shapes; panel scale" "built-in defaults, the Simoleon missing"
 call :has " on 180x135); edge AA 1 along straight edges (coherence 0.6-0.8 energy-weighted, energy 0.0003-0.001) on the world copy (not the UI)" "built-in defaults, part 6e missing"
 call :has ", and creases 1 (angle 0.17), depth flags from a compute pass, edge AA products from a compute pass (16-bit), blur weights from a compute pass (32-bit), the flag and mask passes reading through group tiles, the depth copy recorded late" "built-in defaults, part 7 of 8 missing"
 call :has ", the depth copy recorded late (dropped when the world pass repeats), the depth copy and its passes left out while the override is off, and seams blended where two marked piece ends meet, and enclosed 1-2 pixel holes filled;" "built-in defaults, part 7a missing"

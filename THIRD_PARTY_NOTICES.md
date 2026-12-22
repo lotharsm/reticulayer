@@ -42,8 +42,8 @@ the full text is in `vendor/vulkan-loader/LICENSE.txt`. Both are included in `re
 
 ## Comic Sans MS
 
-`fonts/comic.ttf` is the font Comic Sans MS, Copyright Microsoft Corporation, with one added character: the Simoleon
-sign. The font does not belong to this project; Microsoft's terms apply to it.
+`fonts/comic.ttf` is the font Comic Sans MS, Copyright Microsoft Corporation, unchanged. The font does
+not belong to this project; Microsoft's terms apply to it.
 
 ## The Sims Legacy Collection
 

@@ -264,9 +264,33 @@ static const Gdiplus::FontFamily* OutlineFamily(std::string& src) {
 }
 
 // The game's Simoleon sign: code 0x24 ('$') in the Western and Polish fonts is an S with a closed oval in the middle,
-// not a dollar sign (the Russian fonts have a real '$' there). Comic Sans has no such glyph; the vendored comic.ttf
-// carries one at this Private Use code (modelled on the game's bitmaps, text_redraw_simoleon=1).
-static const wchar_t kSimoleon = 0xE000;
+// not a dollar sign (the Russian fonts have a real '$' there). Comic Sans has no such glyph: RenderChar draws kSimoleon
+// from this outline (modelled on the game's bitmaps, text_redraw_simoleon=1), in 1/2048 em, y up from the baseline. Two
+// closed curves, the S and its hole: a start point, then a control point and an end point per piece.
+static const wchar_t kSimoleon = 0xE000;  // (a code no font uses)
+static const int kSimoleonS = 143;        // the points of the S; the rest: the hole
+static const short kSimoleonOutline[][2] = {
+    {988, 1496}, {1042, 1491}, {1096, 1480}, {1150, 1469}, {1202, 1454}, {1253, 1439}, {1309, 1426}, {1365, 1413},
+    {1379, 1352}, {1392, 1291}, {1343, 1258}, {1293, 1224}, {1239, 1243}, {1185, 1261}, {1133, 1274}, {1081, 1286},
+    {1027, 1298}, {972, 1310}, {919, 1301}, {865, 1292}, {816, 1264}, {767, 1236}, {727, 1205}, {686, 1173},
+    {636, 1136}, {586, 1098}, {590, 1049}, {594, 999}, {626, 947}, {658, 894}, {702, 934}, {745, 974}, {798, 989},
+    {851, 1003}, {905, 1011}, {959, 1019}, {1014, 1015}, {1069, 1010}, {1121, 995}, {1173, 980}, {1221, 952},
+    {1269, 924}, {1307, 885}, {1344, 846}, {1365, 792}, {1386, 738}, {1378, 687}, {1369, 635}, {1421, 608},
+    {1472, 581}, {1461, 520}, {1449, 458}, {1446, 407}, {1443, 355}, {1426, 301}, {1409, 247}, {1377, 203},
+    {1344, 159}, {1298, 129}, {1252, 98}, {1204, 74}, {1155, 49}, {1104, 29}, {1053, 8}, {1001, -8}, {949, -25},
+    {896, -36}, {842, -48}, {788, -52}, {733, -57}, {679, -46}, {625, -35}, {576, -12}, {526, 11}, {479, 39},
+    {431, 67}, {388, 99}, {345, 131}, {295, 160}, {245, 189}, {246, 250}, {247, 311}, {304, 333}, {360, 354},
+    {407, 320}, {453, 286}, {498, 256}, {542, 226}, {589, 197}, {635, 168}, {688, 150}, {740, 132}, {795, 140},
+    {849, 148}, {902, 163}, {955, 177}, {1006, 196}, {1056, 215}, {1108, 240}, {1159, 265}, {1198, 294}, {1237, 322},
+    {1255, 395}, {1272, 468}, {1243, 464}, {1213, 460}, {1156, 432}, {1098, 403}, {1046, 400}, {994, 397}, {939, 399},
+    {883, 401}, {831, 416}, {778, 431}, {731, 458}, {683, 485}, {642, 523}, {601, 561}, {585, 617}, {569, 673},
+    {561, 717}, {552, 760}, {509, 795}, {465, 829}, {444, 882}, {423, 934}, {403, 984}, {382, 1034}, {391, 1091},
+    {399, 1147}, {432, 1191}, {465, 1235}, {505, 1273}, {545, 1310}, {589, 1343}, {633, 1376}, {680, 1405},
+    {726, 1434}, {776, 1457}, {825, 1480}, {879, 1491}, {933, 1501}, {988, 1496}, {908, 833}, {858, 823}, {808, 798},
+    {757, 773}, {748, 719}, {738, 665}, {786, 632}, {834, 599}, {883, 587}, {932, 574}, {986, 576}, {1040, 578},
+    {1089, 593}, {1138, 608}, {1179, 650}, {1219, 691}, {1191, 741}, {1162, 790}, {1113, 810}, {1064, 829},
+    {1011, 836}, {958, 842}, {908, 833},
+};
 
 // coverage (0..1) of one character's outline, origin at (ox, oy), filled
 static void RenderChar(const Gdiplus::FontFamily& fam, wchar_t ch, float emPx, float ox, float oy, int W, int H,
@@ -280,7 +304,18 @@ static void RenderChar(const Gdiplus::FontFamily& fam, wchar_t ch, float emPx, f
         g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
         Gdiplus::GraphicsPath path;
         Gdiplus::StringFormat sf(Gdiplus::StringFormat::GenericTypographic());
-        path.AddString(&ch, 1, &fam, Gdiplus::FontStyleRegular, emPx, Gdiplus::PointF(ox, oy), &sf);
+        if (ch == kSimoleon) {
+            const float base = oy + emPx * fam.GetCellAscent(Gdiplus::FontStyleRegular) / fam.GetEmHeight(Gdiplus::FontStyleRegular);
+            auto at = [&](int i) { return Gdiplus::PointF(ox + emPx * kSimoleonOutline[i][0] / 2048, base - emPx * kSimoleonOutline[i][1] / 2048); };
+            for (int i = 0; i + 2 < (int)(sizeof kSimoleonOutline / sizeof kSimoleonOutline[0]); i += 2) {
+                if (i + 1 == kSimoleonS) path.CloseFigure(), ++i;
+                const Gdiplus::PointF a = at(i), c = at(i + 1), b = at(i + 2);
+                path.AddBezier(a, Gdiplus::PointF((a.X + 2 * c.X) / 3, (a.Y + 2 * c.Y) / 3), Gdiplus::PointF((b.X + 2 * c.X) / 3, (b.Y + 2 * c.Y) / 3), b);
+            }
+            path.CloseFigure();
+        } else {
+            path.AddString(&ch, 1, &fam, Gdiplus::FontStyleRegular, emPx, Gdiplus::PointF(ox, oy), &sf);
+        }
         Gdiplus::SolidBrush white(Gdiplus::Color(255, 255, 255, 255));
         g.FillPath(&white, &path);
     }
@@ -292,53 +327,6 @@ static void RenderChar(const Gdiplus::FontFamily& fam, wchar_t ch, float emPx, f
         for (int x = 0; x < W; ++x) cov[(size_t)y * W + x] = row[x * 4 + 1] / 255.0f;
     }
     bm.UnlockBits(&d);
-}
-
-// whether a TrueType file's cmap (Windows Unicode BMP, format 4) maps code cp to a glyph. GDI+ cannot tell: a code the
-// font lacks is drawn from another font (Windows' font fallback; seen for U+E000 with the installed Comic Sans MS).
-static bool BytesMapCode(const std::vector<uint8_t>& b, uint16_t cp) {
-    auto u16 = [&](size_t o) { return o + 2 <= b.size() ? (uint32_t)(b[o] << 8 | b[o + 1]) : 0u; };
-    auto u32 = [&](size_t o) { return u16(o) << 16 | u16(o + 2); };
-    size_t cmap = 0;
-    for (uint32_t i = 0, n = u16(4); i < n; ++i)
-        if (12 + i * 16 + 16 <= b.size() && !memcmp(&b[12 + i * 16], "cmap", 4)) cmap = u32(12 + i * 16 + 8);
-    if (!cmap) return false;
-    for (uint32_t i = 0, n = u16(cmap + 2); i < n; ++i) {
-        const size_t r = cmap + 4 + i * 8, s = cmap + u32(r + 4);
-        if (u16(r) != 3 || u16(r + 2) != 1 || u16(s) != 4) continue;
-        const uint32_t segs = u16(s + 6) / 2;
-        const size_t ends = s + 14, starts = ends + segs * 2 + 2, deltas = starts + segs * 2, ros = deltas + segs * 2;
-        for (uint32_t k = 0; k < segs; ++k) {
-            if (cp > u16(ends + k * 2)) continue;
-            const uint32_t st = u16(starts + k * 2), ro = u16(ros + k * 2);
-            if (cp < st) return false;
-            if (!ro) return ((cp + u16(deltas + k * 2)) & 0xFFFF) != 0;
-            return u16(ros + k * 2 + ro + (cp - st) * 2) != 0;
-        }
-    }
-    return false;
-}
-static bool FileMapsCode(const std::wstring& path, uint16_t cp) {
-    FILE* fp = nullptr;
-    if (path.empty() || _wfopen_s(&fp, path.c_str(), L"rb") || !fp) return false;
-    std::vector<uint8_t> b;
-    uint8_t buf[65536];
-    for (size_t n; (n = fread(buf, 1, sizeof buf, fp)) > 0;) b.insert(b.end(), buf, buf + n);
-    fclose(fp);
-    return BytesMapCode(b, cp);
-}
-
-// the Simoleon can be drawn: the outline comes from the vendored font and it maps kSimoleon (checked once)
-static bool HasSimoleon(const std::string& outlineFrom) {
-    static int has = -1;
-    if (has < 0) {
-        const auto& m = FontMemory();
-        if (outlineFrom == "embedded comic.ttf")
-            has = BytesMapCode(std::vector<uint8_t>((const uint8_t*)m.first, (const uint8_t*)m.first + m.second), kSimoleon);
-        else
-            has = outlineFrom == "vendored comic.ttf" && FileMapsCode(FontFile(), kSimoleon);
-    }
-    return has == 1;
 }
 
 // A glyph rendered at 8x with its origin near the prior; fits the 1x .ffn bitmap by shifting the render in 1/8 px
@@ -548,9 +536,9 @@ struct Report {    std::string font;
 
 // px: the atlas at scale sc (Scaled(w, sc) x Scaled(h, sc) texels), already holding the nearest copy; redrawn cells are
 // overwritten (fractional scales: see FracAcc). gate: largest mean
-// fit error for a glyph to be redrawn. simoleon: code 0x24 may be drawn from the outline font's kSimoleon glyph (when the
-// font has it, and its fit is under the gate and better than the '$' outline's; its y is searched within 1 px of the
-// font's baseline, as the sign's height is the game's, not a Comic Sans metric).
+// fit error for a glyph to be redrawn. simoleon: code 0x24 may be drawn as kSimoleon (when its
+// fit is under the gate and better than the '$' outline's; its y is searched within 1 px of the font's baseline, as the
+// sign's height is the game's, not a Comic Sans metric).
 static bool Redraw(const std::vector<Font>& fonts, const uint8_t* src, uint32_t rl, uint32_t w, uint32_t h, float sc,
                    float gate, std::vector<uint8_t>& px, Report& rep, std::string& err, bool simoleon = false) {
     LARGE_INTEGER t0, t1, fq;
@@ -636,26 +624,22 @@ static bool Redraw(const std::vector<Font>& fonts, const uint8_t* src, uint32_t 
         }
         if (simoleon && g.ch == 0x24) {
             char sb[160];
-            if (!HasSimoleon(rep.outline)) {
-                rep.simoleon = "left as '$': the outline font has no Simoleon (U+E000; it needs the vendored comic.ttf)";
-            } else {
-                Fit8 sf;
-                sf.Make(fam, f, g, kSimoleon, A0, B0);
-                double se = 1e9;
-                int sx = 0, sy = dyB;
-                for (int dy = dyB - 8; dy <= dyB + 8; ++dy)
-                    for (int dx = dxA - R; dx <= dxA + R; ++dx) {
-                        double e = sf.Err(f, g, dx, dy);
-                        if (e < se) se = e, sx = dx, sy = dy;
-                    }
-                if (se <= gate && se < be) {
-                    snprintf(sb, sizeof sb, "drawn as the Simoleon (fit %.3f; '$' %.3f)", se, be);
-                    fits[i] = std::move(sf), uni[i] = kSimoleon, be = se, bx = sx, by = sy, rep.simoleonDrawn = true;
-                } else {
-                    snprintf(sb, sizeof sb, "left as '$' (fit: Simoleon %.3f, '$' %.3f, gate %g)", se, be, gate);
+            Fit8 sf;
+            sf.Make(fam, f, g, kSimoleon, A0, B0);
+            double se = 1e9;
+            int sx = 0, sy = dyB;
+            for (int dy = dyB - 8; dy <= dyB + 8; ++dy)
+                for (int dx = dxA - R; dx <= dxA + R; ++dx) {
+                    double e = sf.Err(f, g, dx, dy);
+                    if (e < se) se = e, sx = dx, sy = dy;
                 }
-                rep.simoleon = sb;
+            if (se <= gate && se < be) {
+                snprintf(sb, sizeof sb, "drawn as the Simoleon (fit %.3f; '$' %.3f)", se, be);
+                fits[i] = std::move(sf), uni[i] = kSimoleon, be = se, bx = sx, by = sy, rep.simoleonDrawn = true;
+            } else {
+                snprintf(sb, sizeof sb, "left as '$' (fit: Simoleon %.3f, '$' %.3f, gate %g)", se, be, gate);
             }
+            rep.simoleon = sb;
         }
         if (be > gate) {
             char hx[16];

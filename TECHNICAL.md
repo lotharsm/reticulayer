@@ -205,7 +205,7 @@ through the game's own pipeline. The redraw is in `textredraw.h`; the twins are 
 
 The outline font is the `fonts\comic.ttf` built into `reticulayer.dll` as a resource and loaded privately from memory;
 if that fails, an installed Comic Sans MS is used. `text_redraw_simoleon` draws the game's Simoleon sign (the font's
-`$`) from the added glyph at U+E000 of the built-in font.
+`$`), which no Comic Sans has, from an outline in `textredraw.h`.
 
 ### UI pictures (`ui_redraw`)
 
@@ -469,7 +469,7 @@ the feature's full value (shader lists, strengths, fixed values); a missing key 
 | `upscale_portraits` | the portraits' own setting | `upscale` (its twin is what the draws bind) |
 | `upscale_branch` | skip the filter where not magnified | `upscale` |
 | `text_redraw` | UI text from the font outline | `upscale` (its twin is what the draws bind) |
-| `text_redraw_simoleon` | the Simoleon from the built-in font | `text_redraw` |
+| `text_redraw_simoleon` | the Simoleon from its own outline | `text_redraw` |
 | `ui_redraw` | known UI pictures from shapes | `text_redraw` |
 | `panel_scale` | small UI targets at the UI scale | |
 | `edge_aa` | edge smoothing on the world copy | |
