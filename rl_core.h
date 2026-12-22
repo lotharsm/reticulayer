@@ -366,7 +366,7 @@ static MemCount g_mem[kMemKinds], g_memAll;
 static int64_t g_memLogged = 0;  // the total's peak at the last memory: line
 static uint32_t g_memMaxAllocs = 0;  // the device's maxMemoryAllocationCount
 static VkPhysicalDevice g_memPd = VK_NULL_HANDLE;
-static PFN_vkGetPhysicalDeviceMemoryProperties2 g_memProps2 = nullptr;  // set when the device has VK_EXT_memory_budget
+static PFN_vkGetPhysicalDeviceMemoryProperties2 g_memProps2 = nullptr;  // set when device and instance give the budget
 
 static std::string MemLine(const char* why) {
     char b[1600];

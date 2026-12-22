@@ -217,8 +217,8 @@ static std::string MakeRtFb(DeviceData* dd, const VkFramebufferCreateInfo* ci, u
     auto rit = g_rpInit.find((uint64_t)ci->renderPass);
     const uint32_t q = PanelQ();
     const char* why = !colour ? nullptr
-                      : !plain ? "an attachment is not a plain 2D image of the framebuffer's size"
-                      : rit == g_rpInit.end() || rit->second.size() != ci->attachmentCount ? "unknown render pass"
+                      : !plain ? "an attachment is NOT a plain 2D image of the framebuffer's size"
+                      : rit == g_rpInit.end() || rit->second.size() != ci->attachmentCount ? "render pass NOT known"
                       : !q ? "no UI scale of 1.25x or more"
                            : nullptr;
     for (size_t i = 0; !why && i < imgs.size(); ++i) {
@@ -341,7 +341,7 @@ static VkDescriptorSet GetRtShadow(DeviceData* dd, uint64_t setHandle, SetInfo& 
             t->second.bad = true, ++g_rtBadN, ++g_rtDepthReads;
             if (g_rtProblemLogged++ < 40)
                 g_deferLog.push_back("panel scale: I" + std::to_string(t->second.id) +
-                                     ", a depth with a shared twin, is read by a shader: drawn at 1x from now on");
+                                     ", a depth with a shared twin, is read by a shader: NOT scaled from now on");
         }
         if (t->second.bad) {  // read from the game image (drawn there since its twin was dropped)
             if (t->second.drawn) ++g_rtMissed;

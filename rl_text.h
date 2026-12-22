@@ -184,8 +184,12 @@ static std::string BuildTwin(DeviceData* dd, VkCommandBuffer cb, uint64_t img, u
                 // images that hold no font at all (the game has many 512x8 strips) are reported once per size
                 static std::set<uint64_t> noFontSizes;
                 if (err == "no font found" && !noFontSizes.insert((uint64_t)as.w << 32 | as.h).second) return "";
-                snprintf(b, sizeof b, "text redraw: I%d %ux%u not redrawn (%s, %llu ms): it keeps its look", as.id, as.w, as.h,
-                         err.c_str(), (unsigned long long)(GetTickCount64() - t0));
+                // no font in the image is normal; anything else (no UIGraphics.far, no GDI+) stops every atlas: one WARNING
+                static bool warned = false;
+                const bool warn = !warned && err != "no font found" && err.compare(0, 5, "only ");
+                warned |= warn;
+                snprintf(b, sizeof b, "%stext redraw: I%d %ux%u not redrawn (%s, %llu ms): it keeps its look",
+                         warn ? "WARNING " : "", as.id, as.w, as.h, err.c_str(), (unsigned long long)(GetTickCount64() - t0));
                 return b;
             }
             as.font = true;
@@ -284,7 +288,7 @@ static std::string MakeTwin(DeviceData* dd, VkCommandBuffer cb, VkBuffer buf, Vk
     const VkBufferImageCopy& r = rg[0];
     if (n != 1 || r.imageOffset.x || r.imageOffset.y || r.imageExtent.width != im.w || r.imageExtent.height != im.h ||
         r.imageSubresource.mipLevel || r.imageSubresource.baseArrayLayer) {
-        snprintf(b, sizeof b, "text redraw: I%d %ux%u not uploaded whole (%u regions): no twin", im.id, im.w, im.h, n);
+        snprintf(b, sizeof b, "text redraw: I%d %ux%u NOT uploaded whole (%u regions): no twin", im.id, im.w, im.h, n);
         return b;
     }
     auto bi = g_bufMem.find((uint64_t)buf);
@@ -296,7 +300,7 @@ static std::string MakeTwin(DeviceData* dd, VkCommandBuffer cb, VkBuffer buf, Vk
     if (mi == g_memMap.end() || at < mi->second.off ||
         (mi->second.size != VK_WHOLE_SIZE && at + need > mi->second.off + mi->second.size) ||
         !SafeCopy(src.data(), mi->second.ptr + (at - mi->second.off), (size_t)need)) {
-        snprintf(b, sizeof b, "text redraw: I%d %ux%u: staging memory not readable: no twin", im.id, im.w, im.h);
+        snprintf(b, sizeof b, "text redraw: I%d %ux%u: staging memory NOT readable: no twin", im.id, im.w, im.h);
         return b;
     }
     AtlasSrc as;

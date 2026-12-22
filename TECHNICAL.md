@@ -104,9 +104,9 @@ add no colour.
 - **Corner alpha** (`corner_alpha`, objects): the alpha of a drawn pixel is the bilinear alpha of the kept corners, so
   translucent art (curtains, water) fades smoothly. Fully opaque art stays exactly opaque.
 - **Seam marks** (`seam_blend`, floors, walls, objects): every tile piece is its own draw and meets its neighbour with a
-  full texel step. Pixels at a piece's left or right end write a mark into the world image's alpha through a second
-  shader output (dual-source blending), so their colour and depth are unchanged. The world copy then blends across
-  where two marked ends meet (see below).
+  full texel step. Pixels at a piece's left or right end (as on screen, also for a mirrored piece) write a mark into
+  the world image's alpha through a second shader output (dual-source blending), so their colour and depth are
+  unchanged. The world copy then blends across where two marked ends meet (see below).
 - **Hole marks** (`hole_fill`, objects): opaque pixels of a draw magnified 2.62x or more write a different mark. The
   world copy fills the 1- and 2-pixel holes that overlapping draws of one object can leave between their outlines.
 
@@ -139,6 +139,10 @@ decide texel ties the same way. Details: `rl_spcache.h`.
 - **Portraits** (`upscale_portraits`): images of 180x135 (the family portraits) take their own twin: no sharpen, soft
   0.4.
 
+Known limit: the filter reads neighbouring texels up to the edge of the whole texture, not of the part a draw shows. A
+magnified draw of one cell of an icon sheet could pick up some colour of the next cell in its outer half texel, if the
+cells touch without a gap (not seen in the game so far).
+
 Font atlases (images at least 512 wide and 10 times as wide as tall) are left to the text redraw while it has a twin
 for them.
 
@@ -163,7 +167,8 @@ instead, which runs the edge filters. The UI is drawn afterwards and is not touc
 - **Seam blend** and **hole fill**: the world copy's half of `seam_blend` and `hole_fill` above. Where a right-end mark
   meets a left-end mark in a row, the pixels move towards each other as one bilinear filter over both pieces would
   move them. A pixel or pair of pixels enclosed by nearer, marked neighbours takes their mean. The world twin then
-  restores the marks to an alpha of 1, so nothing else ever sees them.
+  restores the marks to an alpha of 1, so nothing else sees them. (Where the world copy has no world twin, see
+  `edge_skip_1x` below, they stay in the alpha: at most 2 of 255 levels in a copy that blends.)
 
 `edge_depth` needs `edge_aa`; `edge_crease`, seam blend and hole fill need `edge_depth`. The rest of this list does not
 change the image, only the work it takes:
@@ -209,8 +214,8 @@ Some UI elements (tooltips, dialogs, the clock and needs panels, the event inset
 twin at the UI scale, redirects the game's render passes into it (with viewports, scissors and clears scaled) and makes
 the draws that show it read the twin. The UI scale is the one measured on text drawn into a full-size target; before
 any text is measured, the swapchain height divided by 720 when that is whole. When the measured scale changes, the
-twins are made again. When the game destroys a panel, its twin is freed as soon as the GPU has finished the work
-submitted up to then (a fence of the layer's own behind the game's next submit), not after a number of frames: the
+twins are made again (the old ones are freed some frames later). When the game destroys a panel, its twin is freed with
+it: the game may destroy an image only once the GPU has finished the work that uses it. Nothing waits longer, as the
 first-launch expansion import remakes its panels thousands of times while it shows few frames. When the game reads a
 panel back (a copy to a buffer or another image, or a blit from it: the lot and Sim pictures it saves into the user
 data), the twin is first scaled into the game image (nearest, so the magenta colour key is not blended), so the saved
@@ -283,7 +288,7 @@ why. On top of that:
 The search takes about 17 ms, once, at the game's first display call. In `Sims.exe` 1.10.7 it finds the same places
 as the fixed addresses used before (VA 0x6F2A3B, 0x6F2B1C, 0x679C30, 0x67A7F0, 0x7396B0, 0x406070); checked once by
 hand, the same with the image relocated to another base. `native_res`'s patterns match once each, at VA
-0x97EDAC and 0x4325E0 (not yet checked in a game run). The builds tried so far: see [Tested game
+0x97EDAC and 0x4325E0. The builds tried so far: see [Tested game
 versions](#tested-game-versions). The test harness (`ratest.exe`) places the patterns in made-up code: found where
 placed, and refused with each rule broken once.
 

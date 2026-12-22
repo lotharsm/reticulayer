@@ -285,7 +285,7 @@ call :clean
 echo === text_redraw=1 without the game's fonts (the atlas is not redrawn: no twin, the plain upscale twin)
 call :run upscale "upscale=15" "upscale_sharp=1" "upscale_text_atlas=8 1" "text_redraw=1" "text_redraw_gate=0.2"
 call :has "text redraw: Comic Sans MS at the UI scale (1.25-8x, measured per draw) (gate 0.2)" "text_redraw=1 config text"
-call :has "not redrawn (UIGraphics.far not found, " "no fallback message"
+call :hasr "WARNING text redraw: .* not redrawn (UIGraphics.far not found, " "no fallback message"
 call :hasnot "text redraw: twin of" "a twin without fonts"
 call :clean
 call :hasnot "Simoleon" "the Simoleon with defaults=0 and no text_redraw_simoleon"

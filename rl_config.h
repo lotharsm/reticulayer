@@ -159,7 +159,7 @@ static std::vector<std::pair<uint64_t, VkFramebuffer>> g_rtFbGrave;
 static uint64_t g_rtFreed = 0;  // twins freed with their game images (vkDestroyImage)
 static std::unordered_map<uint64_t, std::vector<VkImageLayout>> g_rpInit;  // render pass -> initial layout per attachment
 static std::unordered_map<uint64_t, std::vector<VkImageLayout>> g_rpFinal;  // render pass -> final layout per attachment
-static std::unordered_map<uint64_t, std::vector<VkAttachmentLoadOp>> g_rpLoad;  // render pass -> load op per attachment (depth, or stencil if it has none)
+static std::unordered_map<uint64_t, std::vector<VkAttachmentLoadOp>> g_rpLoad;  // render pass -> load op per attachment (colour or depth, not the stencil's)
 // frame_stats=1 (debug): logs the frame rate once a second (frames, mean and worst frame time, draws per frame,
 // override on/off), to measure what the filters cost.
 static bool g_frameStats = false;
@@ -487,9 +487,9 @@ static const wchar_t kDefPortraits[] = L"0 0.4 180x135"; // family portraits: no
 // world_any_size are read only from [test].
 
 // reticulayer.ini. In the game's [filter] section the layer reads only enabled (0: the override starts off and
-// panel_scale is off), verbose_log (InitPaths, rl_core.h) and the debug keys; every feature runs as built in above (the proxy reads its own keys,
-// res_1080_15x, native_res and fast_sprites). The test harness (RETICULAYER_FORCE=1 outside Sims.exe) reads a [test]
-// section instead, where each feature has its key with its full value (shader lists, strengths, debug values),
+// panel_scale is off), verbose_log (InitPaths, rl_core.h) and the debug keys; every feature runs as built in above (the
+// proxy reads its own keys, res_1080_15x, native_res and fast_sprites). The test harness (RETICULAYER_FORCE=1 outside
+// Sims.exe) reads a [test] section instead, where each feature has its key with its full value (shader lists, strengths, debug values),
 // defaults=0 makes missing keys off, and a missing key otherwise falls back to the built-in value; with
 // RETICULAYER_GAME_INI=1 the harness reads [filter] as the game does.
 struct Ini {

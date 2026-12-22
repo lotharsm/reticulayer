@@ -180,14 +180,14 @@ struct Rule {
     // pieces meet with a full texel step in one pixel. seamMark (sprites, with outline): a drawn, opaque pixel within
     // half a texel of its piece's right end (the texel column right of it clamped away or not kept, the left one kept)
     // writes the alpha kSeamR / 255 to the world image, at the left end kSeamL / 255 (the world image's alpha is 255
-    // everywhere otherwise). The colour still blends with the true alpha: it goes to a second output (Location 0,
+    // everywhere otherwise); right and left as on screen, also where the draw mirrors its texture. The colour still blends with the true alpha: it goes to a second output (Location 0,
     // Index 1) and the layer switches the twin pipeline's blend factors to SRC1_ALPHA (dual-source blending), so the
     // colour and the depth stay exactly as without the mark. seamBlend (world copy, with edgeDepth): where an R run
     // meets an L run in the same row (runs up to 3 pixels, the pixel above or below marked alike, depth within seamT
     // across the join), each pixel moves w = 0.5 - j / (a + b) of the way to the first pixel across the join (j: its
     // distance to the join in pixels, a, b: the run lengths, a + b = one texel), as one bilinear filter over both
     // pieces would give it. seamSnap (every #15 world twin): an output alpha of a mark becomes 1 again, so the copies
-    // (which blend by alpha) never see a mark.
+    // (which blend by alpha) never see a mark. Without a world twin (edge_skip_1x) the marks stay: at most 2/255 off.
     bool seamMark = false, seamBlend = false, seamSnap = false;
     float seamT = 0.0005f;
     // hole_fill= : where overlapping draws of one object share a texel corner, each one's outline cut can leave a pixel
@@ -208,10 +208,10 @@ struct Rule {
     // would store (its seam mark, else its hole mark, else 1), 0, 1). The shader's own discards stay (discarded pixels
     // keep the copy's clear value 0); its FragDepth store is left (the bake has no depth attachment).
     bool spBake = false;
-    // sprite_cache=: an opaque pixel (the marks: seam_blend, hole_fill) is one whose alpha is at least kOpaqueTol =
-    // 254.5 / 255 (it stores 255) instead of 1. The alpha of a pixel whose kept corners are all opaque comes out as 1
-    // or 1 - 1 ulp by float rounding of the weights, so the plain test flips with the pixel's place on screen; the bake
-    // and the read must not see that.
+    // sprite_cache=, corner_alpha=: an opaque pixel (the marks: seam_blend, hole_fill) is one whose alpha is at least
+    // kOpaqueTol = 254.5 / 255 (it stores 255) instead of 1. The alpha of a pixel whose kept corners are all opaque
+    // comes out as 1 or 1 - 1 ulp (float rounding of the weights and the division), so the plain test flips with the
+    // pixel's place on screen: marks would be missing on single pixels, and the bake and the read must not see that.
     bool opaqueTol = false;
     // sprite_cache=: the texel position p = uv * size - 0.5 moved by (tieBiasX, tieBiasY) texels. At a whole scale some
     // pixels sit exactly on p = an integer (floor picks the 2x2 group) or on equal weights of two corners (fx + fy = 1,
@@ -1029,7 +1029,10 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
             }
             if (seamOk && rule.seamMark) {
                 // seam_blend: right end = the texel column right of the pixel clamped away (p.x >= size - 1) or not kept
-                // while the left one is kept; left end the other way round (p.x < 0)
+                // while the left one is kept; left end the other way round (p.x < 0). Both are ends in the texture; a mirrored
+                // draw (p.x falling along the screen's x) swaps the marks, so they name the ends on screen (the block is
+                // the entry block: derivatives are defined)
+                uint32_t dpx = id(), mir = id(), mLo = id(), mHi = id();
                 uint32_t px = id(), sx = id(), sx1 = id(), cR = id(), cL = id(), k0 = id(), k1 = id(), kx0 = id(), kx1 = id(),
                          nk0 = id(), nk1 = id(), eR = id(), eL = id(), isR = id(), isL = id();
                 emit(o, OpCompositeExtract, {tFloat, px, p, 0});
@@ -1047,7 +1050,11 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                 emit(o, OpLogicalAnd, {tBool, eL, nk0, kx1});
                 emit(o, OpLogicalOr, {tBool, isR, cR, eR});
                 emit(o, OpLogicalOr, {tBool, isL, cL, eL});
-                emit(o, OpSelect, {tFloat, seamCode = id(), isL, cSmL, cSmR});
+                emit(o, OpDPdx, {tFloat, dpx, px});
+                emit(o, OpFOrdLessThan, {tBool, mir, dpx, cF0});
+                emit(o, OpSelect, {tFloat, mLo, mir, cSmR, cSmL});
+                emit(o, OpSelect, {tFloat, mHi, mir, cSmL, cSmR});
+                emit(o, OpSelect, {tFloat, seamCode = id(), isL, mLo, mHi});
                 emit(o, OpLogicalOr, {tBool, seamHas = id(), isR, isL});
             }
             if (seamOk && rule.holeMark) {
@@ -1245,7 +1252,7 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
             const bool cornerA = rule.cornerAlpha && !pic && !(rule.fsrAlpha && doFsr);
             if (cornerA) {
                 // corner_alpha=: alpha = the kept corners' alpha, bilinear (sum(w * keep * a) / sum(w * keep)), times the
-                // cut; all kept corners opaque: exactly 1 (the same sums in the same order)
+                // cut; all kept corners opaque: 1, or 1 - 1 ulp where the GPU's division rounds (see opaqueTol)
                 uint32_t ak = id(), cvm = id();
                 emit(o, OpExtInst, {tFloat, cvm, glsl, GlslFMax, cov, cEps});
                 emit(o, OpFDiv, {tFloat, ak, sum, cvm});

@@ -3958,6 +3958,37 @@ int main(int argc, char** argv) {
                 failures += !ok;
                 printf("%-15s %d right-end and %d left-end pixels marked in the alpha, %d with a wrong mark (> 0, > 0, 0) -> %s\n", "15 #22 seam",
                        seamR, seamL, seamBad, ok ? "ok" : "FAIL");
+                // the same draw with its texture mirrored: the same picture mirrored, and its marks name the ends on
+                // screen, so right (254) and left (253) change places
+                std::vector<uint8_t> plain, mirrored;
+                VkBuffer mirVb22[3];
+                for (int row = 0; row < 3; ++row) {
+                    V22 q2[6];
+                    for (int k = 0; k < 6; ++k)
+                        q2[k] = V22{{quad[k].pos[0], quad[k].pos[1], 0}, {0, 0, 0}, {1, 1, 1, 1}, {1 - quad[k].uv[0], rowV[row]},
+                                    {0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}};
+                    void* ptr;
+                    CHECK(makeBuffer(sizeof q2, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &mirVb22[row], &ptr));
+                    memcpy(ptr, q2, sizeof q2);
+                }
+                keepMarks = true;
+                cur = Draw{p22, p22, pl22, sC, 2, vb22, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 80, push22, rowVb22};
+                CHECK(render(plain));
+                cur.rowVb = mirVb22;
+                CHECK(render(mirrored));
+                keepMarks = false;
+                int mirN = 0, mirBad = 0;
+                for (uint32_t y = 0; y < H; ++y)
+                    for (uint32_t x = 0; x < W; ++x) {
+                        const int a = plain[(y * W + x) * 4 + 3], m = mirrored[(y * W + W - 1 - x) * 4 + 3];
+                        const bool mark = a == 253 || a == 254;
+                        mirN += mark;
+                        mirBad += mark ? m != 253 + 254 - a : m == 253 || m == 254;
+                    }
+                const bool mirOk = mirN > 0 && mirBad == 0;
+                failures += !mirOk;
+                printf("%-15s %d marked pixels, %d wrong when the draw is mirrored (> 0, 0) -> %s\n", "15 #22 mirror", mirN, mirBad,
+                       mirOk ? "ok" : "FAIL");
             }
             if (seamAnyRun) {
                 failures += seamSeen == 0;

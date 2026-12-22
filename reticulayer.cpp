@@ -282,12 +282,14 @@ static VkPipeline OnDraw(DeviceData* dd, VkCommandBuffer cb, VkPipeline* restore
             if (!indexed && MeasureScale(s, pit->second, first, count, &mx, &my)) {
                 const float m = mx > 0 ? mx : my;
                 // whole scales 2-8x and fractional ones from 1.25x (both axes alike within 1%) read a twin at that scale
-                const uint32_t q = mx > 0 && my > 0 && fabsf(mx - my) >= 0.01f * m ? 0 : ScaleQ(m);
+                const bool even = !(mx > 0 && my > 0 && fabsf(mx - my) >= 0.01f * m);
+                const uint32_t q = even ? ScaleQ(m) : 0;
                 twinQ = q;
                 // the UI scale is taken only from text drawn straight into a full-size target: text inside a panel
                 // twin (panel_scale=) is magnified by the twin's own scale and would only confirm it. An atlas not
-                // matched yet (bigMaybe) may be no text at all: it only asks for its twin (the match)
-                if (!s.rtQ && textDraw) {
+                // matched yet (bigMaybe) may be no text at all: it only asks for its twin (the match); nor is an image
+                // stretched on one axis (q alone cannot tell: it is 0 at 1x too)
+                if (!s.rtQ && textDraw && even) {
                     if (q) g_lastScale = q;
                     if (s.tw >= 1280 && s.th >= 720) g_uiScale = m;
                 }
@@ -631,7 +633,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateShaderModule(VkDevice device
             rule.cornerAlpha = g_cornerAlpha[idx];
             rule.seamMark = g_seamMark[idx] && g_edgeDepth > 0 && g_dualSrc;
             rule.holeMark = g_holeMark[idx] && g_edgeDepth > 0 && g_dualSrc;
-            rule.opaqueTol = rule.tieBias = g_spCache && idx == 26;  // the twin, the bake and the read alike (key off: as before)
+            rule.tieBias = g_spCache && idx == 26;  // the twin, the bake and the read alike
+            rule.opaqueTol = rule.tieBias || rule.cornerAlpha;
             bool outlined = false, biased = false, endBiased = false, fsrDone = false;
             unsigned extra = 0;
             sites += spvpatch::PatchSmooth(code, t.set, t.binding, rule, &outlined, &biased, &endBiased, &fsrDone, &extra);
@@ -1098,7 +1101,7 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdClearAttachments(VkCommandBuffer cb
     Dev(cb)->CmdClearAttachments(cb, n, at, rn, rects);
 }
 
-// panel_scale=: the twin a clear of img is repeated on (one drawn into before), with the clear's ranges on it (mip 0,
+// panel_scale=: the twin a clear of img is repeated on (one whose layout is set), with the clear's ranges on it (mip 0,
 // layer 0; its layout follows the game image's); none without such a twin or a range at mip 0, layer 0
 static VkImage RtClearTwin(VkImage img, uint32_t n, const VkImageSubresourceRange* r, std::vector<VkImageSubresourceRange>& rr) {
     if (!g_panelScale) return VK_NULL_HANDLE;
@@ -1542,6 +1545,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateSwapchainKHR(VkDevice device
             VkSwapchainCreateInfoKHR copy = *ci;
             copy.pNext = nullptr;
             copy.pQueueFamilyIndices = nullptr;
+            g_swapchains.clear();  // one window: an older one's size must not count in the guessed UI scale any more
             g_swapchains[(uint64_t)*p] = copy;
             g_uiScale = 0;  // a new screen size: the UI scale is measured again
             g_lastScale = 0;
@@ -1928,7 +1932,7 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdBeginRenderPass(VkCommandBuffer cb,
                     StaleRtShadows();
                     if (g_rtProblemLogged++ < 40)
                         g_deferLog.push_back("panel scale: I" + std::to_string(t->second.id) +
-                                             " is drawn into without its twin: read from the original from now on (its other passes too)");
+                                             " is drawn into, but NOT through its twin: read from the original from now on (its other passes too)");
                 }
             }
         }
@@ -2668,6 +2672,15 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateInstance(const VkInstanceCre
     auto* id = new InstanceData{};
     id->gipa = gipa;
     id->DestroyInstance = (PFN_vkDestroyInstance)gipa(*p, "vkDestroyInstance");
+    // a Vulkan 1.0 instance knows this function only through its extension (else the loader's stand-in answers without
+    // the budget: 0 MB everywhere)
+    if (ci->pApplicationInfo && ci->pApplicationInfo->apiVersion >= VK_API_VERSION_1_1)
+        id->GetPhysicalDeviceMemoryProperties2 =
+            (PFN_vkGetPhysicalDeviceMemoryProperties2)gipa(*p, "vkGetPhysicalDeviceMemoryProperties2");
+    for (uint32_t i = 0; !id->GetPhysicalDeviceMemoryProperties2 && i < ci->enabledExtensionCount; ++i)
+        if (!strcmp(ci->ppEnabledExtensionNames[i], VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME))
+            id->GetPhysicalDeviceMemoryProperties2 =
+                (PFN_vkGetPhysicalDeviceMemoryProperties2)gipa(*p, "vkGetPhysicalDeviceMemoryProperties2KHR");
     id->GetPhysicalDeviceProperties = (PFN_vkGetPhysicalDeviceProperties)gipa(*p, "vkGetPhysicalDeviceProperties");
     id->GetPhysicalDeviceMemoryProperties =
         (PFN_vkGetPhysicalDeviceMemoryProperties)gipa(*p, "vkGetPhysicalDeviceMemoryProperties");
@@ -2821,7 +2834,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateDevice(VkPhysicalDevice pd, 
         g_spSubPix = props.limits.subPixelPrecisionBits ? props.limits.subPixelPrecisionBits : 8;
         dd->tsOk = props.limits.timestampComputeAndGraphics == VK_TRUE;
         g_memMaxAllocs = props.limits.maxMemoryAllocationCount;
-        // the memory: lines' heap figures, when the device has VK_EXT_memory_budget (queried, need not be enabled)
+        // the memory: lines' heap figures, when the device has VK_EXT_memory_budget (queried, need not be enabled) and
+        // the instance can ask for them
         auto enumExt = (PFN_vkEnumerateDeviceExtensionProperties)id->gipa(inst, "vkEnumerateDeviceExtensionProperties");
         uint32_t ne = 0;
         if (enumExt && enumExt(pd, nullptr, &ne, nullptr) == VK_SUCCESS) {
@@ -2829,7 +2843,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateDevice(VkPhysicalDevice pd, 
             if (enumExt(pd, nullptr, &ne, ex.data()) == VK_SUCCESS)
                 for (auto& e : ex)
                     if (!strcmp(e.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) && props.apiVersion >= VK_API_VERSION_1_1)
-                        g_memPd = pd, g_memProps2 = (PFN_vkGetPhysicalDeviceMemoryProperties2)id->gipa(inst, "vkGetPhysicalDeviceMemoryProperties2");
+                        g_memPd = pd, g_memProps2 = id->GetPhysicalDeviceMemoryProperties2;
         }
         char b[400];
         snprintf(b, sizeof b, "%s (driver 0x%x, Vulkan %u.%u.%u)", props.deviceName, props.driverVersion,

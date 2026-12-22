@@ -457,7 +457,7 @@ static wchar_t g_proxyLog[MAX_PATH * 2] = L"";
 // one more line in reticulayer_proxy.log after the start (the file is closed then)
 static void ProxyLogLater(const wchar_t* fmt, ...) {
     FILE* f = nullptr;
-    if (!g_proxyLog[0] || _wfopen_s(&f, g_proxyLog, L"a") != 0 || !f) return;
+    if (!g_proxyLog[0] || _wfopen_s(&f, g_proxyLog, L"a, ccs=UTF-8") != 0 || !f) return;
     va_list ap;
     va_start(ap, fmt);
     vfwprintf(f, fmt, ap);
@@ -524,11 +524,12 @@ static const wchar_t kR1080Applied[] = L"res_1080_15x: the 1920x1080 setting use
 static const wchar_t kR1080NotRestored[] = L"res_1080_15x: the code page's protection could not be restored (it stays writable)";
 
 // Steam's DRM wrapper (section .bind) and EA's copy protection (.ooa) keep Sims.exe's code encrypted until just before
-// the game's entry point: at our DllMain no site matches yet. So the code patches (res_1080_15x, fast_sprites, native_res step 2) wait for the game's
-// first call of EnumDisplayDevicesA or EnumDisplaySettingsA (through Sims.exe's import table); their byte searches
-// decide there. The function that reads the chosen mode's size (VA 0x6F21A0, both sites) calls EnumDisplayDevicesA
-// before either site on every path; EnumDisplaySettingsA (an older display check, which can be skipped) is hooked too,
-// so whichever comes first applies them. SimsModLoader's check must come first (below).
+// the game's entry point: at our DllMain no site matches yet. So the code patches (res_1080_15x, fast_sprites,
+// native_res step 2) wait for the game's first call of EnumDisplayDevicesA or EnumDisplaySettingsA (through Sims.exe's
+// import table); their byte searches decide there. The function that reads the chosen mode's size (VA 0x6F21A0, both
+// sites) calls EnumDisplayDevicesA before either site on every path; EnumDisplaySettingsA (an older display check,
+// which can be skipped) is hooked too, so whichever comes first applies them. SimsModLoader's check must come first
+// (below).
 typedef BOOL(WINAPI* EnumDisplayDevicesAFn)(LPCSTR, DWORD, DISPLAY_DEVICEA*, DWORD);
 typedef BOOL(WINAPI* EnumDisplaySettingsAFn)(LPCSTR, DWORD, DEVMODEA*);
 static EnumDisplayDevicesAFn g_r1080DevNext = nullptr;
@@ -824,7 +825,7 @@ static bool g_r1080Want = false;
 // the keys that patch the game at the late hook, for the log
 static std::wstring LateNames() {
     const std::wstring s = std::wstring(g_r1080Want ? L", res_1080_15x" : L"") + (g_fastPix ? L", fast_sprites" : L"") +
-                           (g_nativeWant ? L", native_res" : L"");
+                           (g_nativeWant ? L", native_res's fallback" : L"");  // (its first step is done at start)
     return s.empty() ? s : s.substr(2);
 }
 
@@ -858,8 +859,6 @@ static BOOL WINAPI R1080EnumDisplaySettingsA(LPCSTR device, DWORD mode, DEVMODEA
     return g_r1080SetNext(device, mode, dm);
 }
 
-// Sims.exe's import table slot of dll!"name" (by name where the table has names, else by the address the loader
-// put there), or null
 // The slot of dll!name in the game's original import table, found in .rdata by its descriptor (the DLL's name) and the
 // function's name, for a Sims.exe whose header lists another import directory: EA's copy protection lists only its own
 // DLL there and fills the game's table itself while the game starts. Only a slot it has already filled counts (holds
@@ -887,6 +886,8 @@ static DWORD* OriginalImportSlot(BYTE* base, const char* dll, const char* name, 
     return nullptr;
 }
 
+// Sims.exe's import table slot of dll!"name" (by name where the table has names, else by the address the loader
+// put there), or null
 static DWORD* ImportSlot(const char* dll, const char* name) {
     BYTE* base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
@@ -983,9 +984,9 @@ static void Res1080(const std::wstring& ini, Say say) {
 
 // ---- Layer activation ----
 static std::wstring GetEnv(const wchar_t* name) {
-    wchar_t buf[4096];
-    DWORD n = GetEnvironmentVariableW(name, buf, 4096);
-    return (n && n < 4096) ? std::wstring(buf, n) : std::wstring();
+    std::wstring v(GetEnvironmentVariableW(name, nullptr, 0), L'\0');  // with the ending zero; 0: not set
+    if (!v.empty()) v.resize(GetEnvironmentVariableW(name, &v[0], (DWORD)v.size()));
+    return v;
 }
 
 // Adds item to a ';'-separated variable (front or back) unless it is already there. Returns the new value.
@@ -1032,7 +1033,7 @@ static void Activate(HMODULE self) {
     std::wstring layerDir = dir;  // reticulayer.dll and reticulayer.ini sit next to Sims.exe
     const std::wstring outDir = OutDir(dir);
     FILE* log = nullptr;
-    _wfopen_s(&log, (outDir + L"\\reticulayer_proxy.log").c_str(), L"w");
+    _wfopen_s(&log, (outDir + L"\\reticulayer_proxy.log").c_str(), L"w, ccs=UTF-8");  // (paths in any script)
     auto say = [&](const wchar_t* fmt, auto... args) {
         if (!log) return;
         fwprintf(log, fmt, args...);
@@ -1087,7 +1088,7 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID) {
         ProxyLogLater(L"%ls: NOT applied: the game never called EnumDisplayDevicesA / EnumDisplaySettingsA", LateNames().c_str());
     if (reason == DLL_PROCESS_DETACH && (g_r1080On || g_pixOrig) && g_proxyLog[0]) {  // counters, at the end
         FILE* f = nullptr;
-        if (_wfopen_s(&f, g_proxyLog, L"a") == 0 && f) {
+        if (_wfopen_s(&f, g_proxyLog, L"a, ccs=UTF-8") == 0 && f) {
             if (g_r1080On) fwprintf(f, L"res_1080_15x: 1920x1080 given as 1280x720 %ld times this session\n", g_r1080Hits);
             if (g_pixOrig) {
                 LARGE_INTEGER fq;

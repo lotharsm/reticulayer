@@ -225,8 +225,8 @@ static EdCopy* EdCopyFor(DeviceData* dd, uint64_t depth) {
         }
     }
     char b[200];
-    snprintf(b, sizeof b, "edge depth: copy of the world depth I%d %s", ii != g_images.end() ? ii->second.id : -1,
-             why ? why : "made");
+    snprintf(b, sizeof b, "edge depth: copy of the world depth I%d %s%s", ii != g_images.end() ? ii->second.id : -1,
+             why ? "FAILED: " : "made", why ? why : "");
     g_deferLog.push_back(b);
     if (why) {
         EdFree(dd, c);
@@ -322,9 +322,9 @@ static void EdRecordCopy(DeviceData* dd, VkCommandBuffer cb, uint64_t rp, uint64
                     c->cimg = col;
                 }
                 char b[220];
-                snprintf(b, sizeof b, "edge AA pre-pass: world image I%d %s (view %s, usage 0x%x), final layout %d: %s", cii->second.id,
+                snprintf(b, sizeof b, "edge AA pre-pass: world image I%d %s (view %s, usage 0x%x), final layout %d: %s%s", cii->second.id,
                          Fmt(cii->second.fmt).c_str(), Fmt(vci.format).c_str(), (unsigned)cii->second.usage, (int)rit->second[ci],
-                         why ? why : "products pass ready");
+                         why ? "FAILED: " : "products pass ready", why ? why : "");
                 g_deferLog.push_back(b);
             }
             if (!why) {
@@ -333,7 +333,7 @@ static void EdRecordCopy(DeviceData* dd, VkCommandBuffer cb, uint64_t rp, uint64
             } else {
                 ++g_ppSkipped;
                 static int logged = 0;
-                if (logged++ < 4) g_deferLog.push_back(std::string("edge AA pre-pass: products pass skipped: ") + why);
+                if (logged++ < 4) g_deferLog.push_back(std::string("edge AA pre-pass: products pass NOT run (no depth edges then): ") + why);
             }
         }
     }
@@ -534,17 +534,17 @@ static std::string MakeDepthTwin(DeviceData* dd, VkPipelineCache cache, const Vk
         std::lock_guard<std::mutex> l(g_st);
         auto sit = g_worldSrc.find(srcFrag);
         auto pit = g_plInfo.find((uint64_t)ci.layout);
-        if (sit == g_worldSrc.end()) return "not made: no world source";
-        if (pit == g_plInfo.end()) return "not made: unknown pipeline layout";
+        if (sit == g_worldSrc.end()) return "NOT made: no world source";
+        if (pit == g_plInfo.end()) return "NOT made: unknown pipeline layout";
         src = sit->second;
         pl = pit->second;
         auto lit = g_edLayouts.find((uint64_t)ci.layout);
         if (lit != g_edLayouts.end()) lay = lit->second;
         EdInit(dd);
-        if (!g_edDsl) return "not made: no descriptor set layout";
+        if (!g_edDsl) return "NOT made: no descriptor set layout";
     }
     const uint32_t set = (uint32_t)pl.sets.size();
-    if (set >= 7) return "not made: too many descriptor sets";
+    if (set >= 7) return "NOT made: too many descriptor sets";
     if (!lay) {
         std::vector<VkDescriptorSetLayout> sets = pl.sets;
         sets.push_back(g_edDsl);
@@ -553,7 +553,7 @@ static std::string MakeDepthTwin(DeviceData* dd, VkPipelineCache cache, const Vk
         lci.pSetLayouts = sets.data();
         lci.pushConstantRangeCount = (uint32_t)pl.pc.size();
         lci.pPushConstantRanges = pl.pc.empty() ? nullptr : pl.pc.data();
-        if (dd->CreatePipelineLayout(dd->device, &lci, nullptr, &lay) != VK_SUCCESS) return "not made: pipeline layout failed";
+        if (dd->CreatePipelineLayout(dd->device, &lci, nullptr, &lay) != VK_SUCCESS) return "NOT made: pipeline layout failed";
         std::lock_guard<std::mutex> l(g_st);
         g_edLayouts[(uint64_t)ci.layout] = lay;
     }
@@ -566,18 +566,18 @@ static std::string MakeDepthTwin(DeviceData* dd, VkPipelineCache cache, const Vk
     r.ecMask = g_creaseMask;
     unsigned extra = 0;
     const int n = spvpatch::PatchSmooth(src.code, 0, 0, r, nullptr, nullptr, nullptr, nullptr, &extra);
-    if (n <= 0 || !(extra & spvpatch::kExEdgeDepth)) return "not made: the shader could not be patched";
-    if (r.edgeCrease && !(extra & spvpatch::kExCrease)) return "not made: the crease part could not be patched";
-    if (r.seamBlend && !(extra & spvpatch::kExSeamBlend)) return "not made: the seam part could not be patched";
-    if (r.holeFill && !(extra & spvpatch::kExHoleFill)) return "not made: the hole part could not be patched";
-    if (r.edFlags && !(extra & spvpatch::kExFlagRead)) return "not made: the flag reads could not be patched";
-    if (r.eaPre && !(extra & spvpatch::kExProductRead)) return "not made: the products reads could not be patched";
-    if (r.ecMask && !(extra & spvpatch::kExMaskRead)) return "not made: the mask reads could not be patched";
+    if (n <= 0 || !(extra & spvpatch::kExEdgeDepth)) return "NOT made: the shader could not be patched";
+    if (r.edgeCrease && !(extra & spvpatch::kExCrease)) return "NOT made: the crease part could not be patched";
+    if (r.seamBlend && !(extra & spvpatch::kExSeamBlend)) return "NOT made: the seam part could not be patched";
+    if (r.holeFill && !(extra & spvpatch::kExHoleFill)) return "NOT made: the hole part could not be patched";
+    if (r.edFlags && !(extra & spvpatch::kExFlagRead)) return "NOT made: the flag reads could not be patched";
+    if (r.eaPre && !(extra & spvpatch::kExProductRead)) return "NOT made: the products reads could not be patched";
+    if (r.ecMask && !(extra & spvpatch::kExMaskRead)) return "NOT made: the mask reads could not be patched";
     VkShaderModuleCreateInfo mci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     mci.codeSize = src.code.size() * 4;
     mci.pCode = src.code.data();
     VkShaderModule m = VK_NULL_HANDLE;
-    if (dd->CreateShaderModule(dd->device, &mci, nullptr, &m) != VK_SUCCESS) return "not made: module failed";
+    if (dd->CreateShaderModule(dd->device, &mci, nullptr, &m) != VK_SUCCESS) return "NOT made: module failed";
     for (auto& s : st)
         if (s.stage == VK_SHADER_STAGE_FRAGMENT_BIT) s.module = m;
     VkGraphicsPipelineCreateInfo pci = TwinCi(ci, st.data());
@@ -585,7 +585,7 @@ static std::string MakeDepthTwin(DeviceData* dd, VkPipelineCache cache, const Vk
     VkPipeline p = VK_NULL_HANDLE;
     const bool ok = dd->CreateGraphicsPipelines(dd->device, cache, 1, &pci, nullptr, &p) == VK_SUCCESS && p;
     dd->DestroyShaderModule(dd->device, m, nullptr);
-    if (!ok) return "not made: pipeline failed";
+    if (!ok) return "NOT made: pipeline failed";
     std::lock_guard<std::mutex> l(g_st);
     g_worldDepthPipe[gamePipe] = DepthTwin{p, lay, set};
     char b[200];
