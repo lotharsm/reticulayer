@@ -407,6 +407,7 @@ call :has "; outline #21 #22 #23 #26 #27 #28 #31" "game ini: outline=0 read"
 call :has "edge AA 1 along straight edges (coherence 0.6-0.8" "game ini: edge_aa values read"
 call :has "soft 0.3" "game ini: upscale_soft value read"
 call :has "and creases" "game ini: edge_crease=0 read"
+call :has "UI redraw: known UI pictures" "game ini: ui_redraw not on by default"
 call :hasnot "defaults=0" "game ini: defaults=0 read"
 call :hasnot "TEST: any size" "game ini: world_any_size read"
 rem enabled=0: the override starts off
@@ -416,6 +417,14 @@ set RETICULAYER_GAME_INI=1
 %OVT% nearest >nul
 set RETICULAYER_GAME_INI=
 call :has "filter override: OFF, targets: smooth #21" "game ini: enabled=0 not read"
+rem ui_redraw=0: a player setting, read in the game too
+call :fresh
+> "%INI%" (echo [filter]& echo ui_redraw=0)
+set RETICULAYER_GAME_INI=1
+%OVT% nearest >nul
+set RETICULAYER_GAME_INI=
+call :has "text redraw: Comic Sans MS" "game ini: text redraw off with ui_redraw=0"
+call :hasnot "UI redraw: known" "game ini: ui_redraw=0 not read"
 rem the log in the game: short by default (setup and problems), every line with verbose_log=1
 call :fresh
 > "%INI%" (echo [filter])
@@ -435,6 +444,21 @@ call :has "vkCreateShaderModule:" "verbose log: no object lines"
 
 echo === text redraw self-test (needs the game's UIGraphics\UIGraphics.far one folder up; skipped without it)
 if exist "..\UIGraphics\UIGraphics.far" (out\trtest.exe "..\UIGraphics\UIGraphics.far" selftest || set FAIL=1) else echo skipped: no UIGraphics.far
+echo === ui_redraw: every picture of uipictures.h found and redrawn, then one drawn through the layer (needs UIGraphics.far too)
+if not exist "..\UIGraphics\UIGraphics.far" (echo skipped: no UIGraphics.far& goto nopics)
+out\trtest.exe "..\UIGraphics\UIGraphics.far" pictures "%M%\picture.bin" || set FAIL=1
+if not exist "%M%\UIGraphics" mkdir "%M%\UIGraphics"
+rem a hard link where the folders share a drive (the archive is 55 MB)
+mklink /h "%M%\UIGraphics\UIGraphics.far" "..\UIGraphics\UIGraphics.far" >nul 2>nul || copy /y "..\UIGraphics\UIGraphics.far" "%M%\UIGraphics\" >nul
+call :run upscale "upscale=15" "upscale_sharp=1" "text_redraw=1" "ui_redraw=1"
+call :has "UI redraw: known UI pictures drawn from shapes" "ui_redraw config text"
+call :has "44x15 at 3x made, 132x45 (picture cpanel\Buttons\Speed1.bmp" "no picture twin"
+rem three frames of two draws: the first frame before the twin is made, then never the filter
+call :sum "picture draws through a twin 4, through the filter instead 2" "picture draws filtered once the twin is there"
+call :clean
+del /q "%M%\picture.bin" "%M%\UIGraphics\UIGraphics.far"
+rmdir "%M%\UIGraphics"
+:nopics
 echo === the Simoleon with the installed Comic Sans MS (no U+E000 there: the game's sign must be left alone)
 if exist "..\UIGraphics\UIGraphics.far" (out\trtest.exe "..\UIGraphics\UIGraphics.far" simoleon-installed || set FAIL=1) else echo skipped: no UIGraphics.far
 echo === proxy code patches: the fast_sprites check against the game's sprite conversion; the search for the patched code; the res_1080_15x stub; native_res; the output folder for a read-only game folder; the original import table
@@ -695,14 +719,14 @@ call :has " soft edges #22 (depth bias 4 px + 0.002); end bias #22 (0 px + 2e-05
 call :has " FSR 1 #21 #22 #23 #26 #27 #28 #31 (sprite sharpen 0.25) (wall gauss 0.7); EASU coherence #26 #27 #28 #31;" "built-in defaults, part 5 of 7 missing"
 call :has "; EASU alpha #23; corner alpha #26 #27 #28; seam marks #21 #22 #26 #27 #28; hole marks #26 #27 #28; upscale (FSR 1 where magnified) #15 (from 1.25x," "built-in defaults, part 6a missing"
 call :has " #15 (from 1.25x, sharpen 1, soft 0.3, branch, portraits sharpen 0 soft 0.4 on 180x135);" "built-in defaults, part 6c missing"
-call :has "(gate 0.15), Simoleon from the embedded font's U+E000; panel scale" "built-in defaults, the Simoleon missing"
+call :has "(gate 0.15), Simoleon from the embedded font's U+E000; UI redraw: known UI pictures drawn from shapes; panel scale" "built-in defaults, the Simoleon missing"
 call :has " on 180x135); edge AA 1 along straight edges (coherence 0.6-0.8 energy-weighted, energy 0.0003-0.001) on the world copy (not the UI)" "built-in defaults, part 6e missing"
 call :has ", and creases 1 (angle 0.17), depth flags from a compute pass, edge AA products from a compute pass (16-bit), blur weights from a compute pass (32-bit), the flag and mask passes reading through group tiles, the depth copy recorded late" "built-in defaults, part 7 of 8 missing"
 call :has ", the depth copy recorded late (dropped when the world pass repeats), the depth copy and its passes left out while the override is off, and seams blended where two marked piece ends meet, and enclosed 1-2 pixel holes filled;" "built-in defaults, part 7a missing"
 call :has "holes filled; text redraw: Comic Sans MS at the UI scale (1.25-8x, measured per draw)" "built-in defaults, part 7b missing"
 call :has "edge_skip_1x: the world edge filters are skipped where the game draws at 1x" "built-in defaults, edge_skip_1x missing"
 call :has "sprite cache: #26 copies per texture (16-bit colour)" "built-in defaults, sprite_cache missing"
-call :has "U+E000; panel scale: small UI targets rendered at the UI scale (reticulayer.ini, Ctrl+F11 toggles)" "built-in defaults, part 8 of 8 missing"
+call :has "drawn from shapes; panel scale: small UI targets rendered at the UI scale (reticulayer.ini, Ctrl+F11 toggles)" "built-in defaults, part 8 of 8 missing"
 call :has "upscale: #15 from 1.25x: premultiplied created" "no upscale twin"
 call :has "world: #15 patched, module created (edge AA 1, energy-weighted;" "no world edge AA module"
 exit /b 0

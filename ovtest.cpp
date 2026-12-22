@@ -2302,6 +2302,47 @@ int main(int argc, char** argv) {
                        bad ? "FAIL" : "ok");
             }
         }
+        // ui_redraw=1: a UI picture from the game's archive (picture.bin, trtest writes it), drawn at 3x: the target
+        // rows must be exactly its redrawn twin (made at the start of a command buffer after the first draw)
+        {
+            char fn[MAX_PATH];
+            snprintf(fn, sizeof fn, "%s\\picture.bin", argv[1]);
+            FILE* f = nullptr;
+            if (!fopen_s(&f, fn, "rb") && f) {
+                uint32_t wh[2] = {};
+                bool ok = fread(wh, 4, 2, f) == 2 && wh[0] && wh[0] < 512 && wh[1] && wh[1] < 512;
+                const int w = (int)wh[0], h = (int)wh[1];
+                std::vector<uint8_t> up((size_t)w * h * 4), big(up.size() * 9);
+                ok = ok && fread(up.data(), 1, up.size(), f) == up.size() && fread(big.data(), 1, big.size(), f) == big.size();
+                fclose(f);
+                // the file is blue first, the test's images red first
+                for (auto* v : {&up, &big})
+                    for (size_t i = 0; i < v->size(); i += 4) std::swap((*v)[i], (*v)[i + 2]);
+                VkImage ip;
+                VkImageView vp;
+                CHECK(makeImage(w, h, su2, &ip, &vp));
+                CHECK(upload(ip, up, w, h));
+                float mat[16];
+                memcpy(mat, identity, sizeof mat);
+                mat[0] = 3.0f * w / W;
+                cur = Draw{pipeTarget, pipeOther, pl, &set, 1, vbuf, VK_SHADER_STAGE_VERTEX_BIT, 64, mat, rowVbU};
+                writeSet(vp);
+                for (int rep = 0; rep < 3; ++rep) CHECK(render(img));
+                cur.push = identity;
+                const float x0 = W / 2.0f - w * 1.5f;
+                int bad = 0;
+                for (uint32_t row = 0; row < H; row += 2)
+                    for (uint32_t x = 0; x < W; ++x) {
+                        const int tx = (int)floorf(x + 0.5f - x0), ty = (int)floorf(rowV[row] * h * 3);
+                        for (int ch = 0; ch < 4; ++ch)
+                            bad += abs(img[(row * W + x) * 4 + ch] - (tx < 0 || tx >= w * 3 ? 0 : big[((size_t)ty * w * 3 + tx) * 4 + ch])) > 1;
+                    }
+                ok = ok && !bad;
+                failures += !ok;
+                printf("%-15s %dx%d at 3x: target rows exactly the redrawn picture (%d channels off) -> %s\n", "21 picture", w, h, bad,
+                       ok ? "ok" : "FAIL");
+            }
+        }
         for (int s = 0; s < 2; ++s) {
             const bool straight = s == 1;
             const VkPipeline tgt = straight ? pipeTargetS : pipeTarget, oth = straight ? pipeOtherS : pipeOther;

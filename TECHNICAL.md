@@ -141,7 +141,7 @@ decide texel ties the same way. Details: `rl_spcache.h`.
 
 Known limit: the filter reads neighbouring texels up to the edge of the whole texture, not of the part a draw shows. A
 magnified draw of one cell of an icon sheet could pick up some colour of the next cell in its outer half texel, if the
-cells touch without a gap (not seen in the game so far).
+cells touch without a gap (not seen in the game so far; `ui_redraw` avoids it for the pictures it draws).
 
 Font atlases (images at least 512 wide and 10 times as wide as tall) are left to the text redraw while it has a twin
 for them.
@@ -206,6 +206,29 @@ through the game's own pipeline. The redraw is in `textredraw.h`; the twins are 
 The outline font is the `fonts\comic.ttf` built into `reticulayer.dll` as a resource and loaded privately from memory;
 if that fails, an installed Comic Sans MS is used. `text_redraw_simoleon` draws the game's Simoleon sign (the font's
 `$`) from the added glyph at U+E000 of the built-in font.
+
+### UI pictures (`ui_redraw`)
+
+Key `ui_redraw`; `ui_redraw=0` turns it off. 64 pictures are drawn again from shapes at the UI scale:
+
+- the live-mode control panel: its buttons, the six tabs and the mood tab, the frame, the arm and the mood bars (32);
+- the neighborhood screens: the round buttons of the bar with the versions of Downtown, Vacation Island, Studio Town and
+  Magic Town, the 13 filter buttons, the arrows, the internet button and the picture of the number 1 (32).
+
+`uipictures.h` holds the shapes as paths in texels, without colours: each shape's colour is solved from the picture
+itself (least squares, so that the drawing averaged per texel gives the picture), which also gives every button state
+its own.
+The neighborhood bar's buttons include a piece of the shaded bar: it is taken from the picture, smoothly enlarged, so it
+continues the bar beside it.
+
+When the game uploads an image with the size of such a picture, the layer compares it with the BMP in the game's
+`UIGraphics.far`. Only if that file is the one the shapes were made for, and the image shows it (each colour within 8 of
+255), does the image get a twin with the drawing; draws read it as text draws read theirs: with the game's own shader,
+so neither the upscale filter nor the sharpening runs on a redrawn picture (only in frames drawn before its twin is
+ready; the summary counts such draws). Anything else (other pictures, changed graphics) keeps the upscale filter, and
+the log says once per size how the nearest picture differed. Pipelines that blend straight alpha are left out, since the
+twin is premultiplied. The shaded backgrounds (`PanelBack`, `UniversalBack`, the neighborhood bars), the logos and the
+map are not redrawn.
 
 ### UI panels (`panel_scale`)
 
@@ -377,18 +400,19 @@ game's bytes. Measured 2026-12-13 at 4K on the Mayer lot (zooming across all lev
 ## Settings
 
 `reticulayer.ini` sits next to `Sims.exe`. Every value a feature uses is built in (the `kDef...` constants in
-`rl_config.h`), and in the game every feature runs as built in. The game's `[filter]` section has four keys, each `0` or
+`rl_config.h`), and in the game every feature runs as built in. The game's `[filter]` section has five keys, each `0` or
 `1` (a missing key is `1`), and `verbose_log` (a missing key is `0`; `1`: every line in `reticulayer.log`, see
 [Logs](#logs)):
 
 | Key | Read by | Effect of `0` |
 |---|---|---|
 | `enabled` | the layer, when the game creates its device | the filters start off (Ctrl+F11 still turns them on), and `panel_scale` is off |
+| `ui_redraw` | the layer, when the game creates its device | the control panel's and the neighborhood screens' pictures go through the upscale filter |
 | `res_1080_15x` | the proxy, at start | the 1920x1080 setting keeps the game's small 1x UI |
 | `native_res` | the proxy, at start | with no resolution saved, the game starts at 1024x768 |
 | `fast_sprites` | the proxy, at start | the game converts its sprite pixels itself |
 
-These three proxy keys are the only ones that change the game's own code or memory. Debug keys, off unless set to a
+The three proxy keys are the only ones that change the game's own code or memory. Debug keys, off unless set to a
 number other than 0 and not in the shipped ini: `gpu_timing` (one frame's GPU time per draw kind and pass, every 3 s),
 `frame_stats` (frame rate and frame times once a second) and, read by the proxy, `fast_sprites_check` (every sprite
 compared with the game's conversion).
@@ -422,6 +446,7 @@ the feature's full value (shader lists, strengths, fixed values); a missing key 
 | `upscale_branch` | skip the filter where not magnified | `upscale` |
 | `text_redraw` | UI text from the font outline | `upscale` (its twin is what the draws bind) |
 | `text_redraw_simoleon` | the Simoleon from the built-in font | `text_redraw` |
+| `ui_redraw` | known UI pictures from shapes | `text_redraw` |
 | `panel_scale` | small UI targets at the UI scale | |
 | `edge_aa` | edge smoothing on the world copy | |
 | `edge_aa_energy` | energy-weighted tensor | `edge_aa` |
@@ -506,13 +531,15 @@ The layer is one translation unit: `reticulayer.cpp` holds the Vulkan hooks and 
 | `rl_vertex.h` | buffer and memory tracking, vertex reads (the measured scale) |
 | `rl_sets.h` | draw-state bookkeeping and shadow descriptor sets |
 | `rl_edge.h` | the world copy's edge filters and their passes |
-| `rl_text.h` | the font atlas twins |
+| `rl_text.h` | the font atlas and picture twins |
 | `rl_panel.h` | `panel_scale` |
 | `rl_spcache.h` | `sprite_cache` |
 | `rl_gputiming.h` | `gpu_timing` |
 | `rl_debug.h` | Ctrl+F9 logging and vertex dumps |
 | `spvpatch.h` | the SPIR-V patcher and the compute passes |
 | `textredraw.h` | the glyph redraw |
+| `picredraw.h` | the picture redraw |
+| `uipictures.h` | the pictures' shapes |
 | `known_shaders.h` | the game's 33 shaders |
 
 ### Tests
@@ -531,11 +558,12 @@ script also checks the layer's log for the expected lines. The setups cover:
 - the filters off, `defaults=0`, no ini, the shipped `reticulayer.ini`, and the game's `[filter]` reading (feature keys
   ignored, `enabled=0`).
 
-`trtest.exe selftest` then redraws the game's fonts at whole and fractional scales and checks the Simoleon; it needs
-the game's `UIGraphics\UIGraphics.far` one folder up and is skipped without it. `ratest.exe` runs the proxy's
-`fast_sprites` check against a stand-in for the game's conversion, the code search on made-up code, the
-`res_1080_15x` stub, and `native_res`: its names for a few screen sizes, and both its steps on `ratest.exe` itself
-(a copy of the game's fallback function). The run ends with `ALL TESTS PASSED`.
+`trtest.exe selftest` then redraws the game's fonts at whole and fractional scales and checks the Simoleon; it needs the
+game's `UIGraphics\UIGraphics.far` one folder up and is skipped without it. The same goes for `trtest.exe pictures`,
+which finds and redraws every picture of `uipictures.h` and hands one to `ovtest` to draw through the layer.
+`ratest.exe` runs the proxy's `fast_sprites` check against a stand-in for the game's conversion, the code search on
+made-up code, the `res_1080_15x` stub, and `native_res`: its names for a few screen sizes, and both its steps on
+`ratest.exe` itself (a copy of the game's fallback function). The run ends with `ALL TESTS PASSED`.
 
 The harness is set apart by environment variables: `RETICULAYER_FORCE=1` activates the layer outside `Sims.exe` and
 makes it read `[test]`; with `RETICULAYER_GAME_INI=1` it reads `[filter]` as the game does. The test copy loads through

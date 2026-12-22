@@ -1,9 +1,12 @@
-// trtest: self-tests of the text redraw (textredraw.h).
+// trtest: self-tests of the text redraw (textredraw.h) and the picture redraw (picredraw.h).
 // usage: trtest <UIGraphics.far> selftest [png folder]: packs Fonts\variablesans_08/16/18/20/48.ffn as the game does and redraws
 //        them at 3x, 3.001x and 2.8125x (1364x768 on a 4K screen: fractional scales), optionally saving each as PNG; then
 //        the Simoleon (text_redraw_simoleon) off and on for several fonts and scales
 //        trtest <UIGraphics.far> simoleon-installed: the Simoleon with the installed Comic Sans MS (no U+E000): '$' left alone
-#include "textredraw.h"
+//        trtest <UIGraphics.far> pictures <picture.bin> [png folder]: every picture of uipictures.h is found and
+//        redrawn at 3x and 2.8125x, changed ones are refused; picture.bin gets one of them for ovtest (width, height,
+//        texels, texels at 3x)
+#include "picredraw.h"
 #pragma comment(lib, "gdiplus.lib")
 
 static bool PngClsid(CLSID* id) {
@@ -127,6 +130,59 @@ static double InkPerTexel(const std::vector<uint8_t>& px, float s) {
     return sum / (s * s);
 }
 
+static bool PictureCheck(const wchar_t* farPath, const wchar_t* bin, const wchar_t* pngDir) {
+    const auto& all = pr::Originals(farPath);
+    bool every = true;
+    for (size_t i = 0; i < all.size(); ++i) {
+        const pr::Pic& p = pr::kPics[i];
+        if (all[i].empty()) {
+            printf("pictures: %s not in the archive, or another file -> FAIL\n", p.name);
+            every = false;
+            continue;
+        }
+        // as the game uploads it: blue first, the colour key as nothing
+        std::vector<uint8_t> up, px, frac;
+        for (uint32_t c : all[i])
+            for (int e = 0; e < 4; ++e) up.push_back(c == 0xff00ff ? 0 : e == 3 ? 255 : (uint8_t)(c >> (8 * e)));
+        std::string note;
+        bool ok = pr::Find(farPath, up.data(), p.w, p.h, true, note) == &p;
+        std::vector<uint8_t> five = up, other = up;  // colours cut to 5 bits: still it; one texel changed: not it
+        for (size_t t = 0; t < five.size(); ++t)
+            if (t % 4 != 3) five[t] &= 0xf8;
+        ok = ok && pr::Find(farPath, five.data(), p.w, p.h, true, note) == &p;
+        other[other.size() / 2] ^= 0x40;
+        ok = ok && !pr::Find(farPath, other.data(), p.w, p.h, true, note) && !note.empty();
+        // the mean difference includes the outline of keyed pictures (hard in the file, smooth here): a wide limit
+        float err = 0, err2 = 0;
+        const ULONGLONG t0 = GetTickCount64();
+        ok = ok && pr::Draw(p, up.data(), 3, px, &err) && px.size() == (size_t)p.w * p.h * 36 && err < 15;
+        const ULONGLONG ms = GetTickCount64() - t0;
+        ok = ok && pr::Draw(p, up.data(), 2.8125f, frac, &err2) && frac.size() == (size_t)tr::Scaled(p.w, 2.8125f) * tr::Scaled(p.h, 2.8125f) * 4;
+        // premultiplied: no channel above the alpha
+        for (size_t t = 0; ok && t < px.size(); t += 4) ok = px[t] <= px[t + 3] && px[t + 1] <= px[t + 3] && px[t + 2] <= px[t + 3];
+        printf("pictures: %s %ux%u: %.1f of 255 from the file at 1x, %llu ms at 3x -> %s\n", p.name, p.w, p.h, err, (unsigned long long)ms,
+               ok ? "ok" : "FAIL");
+        every = every && ok;
+        if (pngDir) {
+            Gdiplus::Bitmap bm(p.w * 3, p.h * 3, p.w * 12, PixelFormat32bppPARGB, px.data());
+            std::wstring fn = std::wstring(pngDir) + L"\\";
+            for (const char* c = strrchr(p.name, '\\') + 1; *c; ++c) fn += (wchar_t)*c;
+            CLSID png;
+            if (!PngClsid(&png) || bm.Save((fn + L".png").c_str(), &png) != Gdiplus::Ok) printf("pictures: %ls.png not written\n", fn.c_str());
+        }
+        if (ok && !strcmp(p.name, "cpanel\\Buttons\\Speed1.bmp")) {
+            FILE* f = nullptr;
+            const uint32_t wh[2] = {p.w, p.h};
+            if (_wfopen_s(&f, bin, L"wb") || !f) return printf("pictures: %ls not written -> FAIL\n", bin), false;
+            fwrite(wh, 4, 2, f);
+            fwrite(up.data(), 1, up.size(), f);
+            fwrite(px.data(), 1, px.size(), f);
+            fclose(f);
+        }
+    }
+    return every;
+}
+
 int wmain(int argc, wchar_t** argv) {
     {  // the vendored outline font: <this exe's folder>\..\fonts\comic.ttf (the source folder's fonts\ when run from out\)
         wchar_t exe[MAX_PATH] = {};
@@ -213,6 +269,10 @@ int wmain(int argc, wchar_t** argv) {
         printf("simoleon-installed: outline from %s\n", src.c_str());
         return SimoleonCheck(fonts, "Fonts\\variablesans_20.ffn", 3.0f, false, nullptr, "has no Simoleon") ? 0 : 1;
     }
-    printf("usage: trtest <far> selftest [png folder] | simoleon-installed\n");
+    if ((argc == 4 || argc == 5) && !wcscmp(argv[2], L"pictures")) {
+        tr::StartGdiplus();
+        return PictureCheck(argv[1], argv[3], argc == 5 ? argv[4] : nullptr) ? 0 : 1;
+    }
+    printf("usage: trtest <far> selftest [png folder] | simoleon-installed | pictures <picture.bin> [png folder]\n");
     return 2;
 }

@@ -53,6 +53,7 @@
 #include "known_shaders.h"
 #include "spvpatch.h"
 #include "textredraw.h"
+#include "picredraw.h"
 
 #include "rl_layer.h"
 #include "rl_outdir.h"
@@ -252,11 +253,18 @@ static VkPipeline OnDraw(DeviceData* dd, VkCommandBuffer cb, VkPipeline* restore
     }
     // text_redraw=: an atlas outside the size rule (a big font) whose font was matched (copy: any twin) is text too; one not matched
     // yet asks for a twin (the match) when drawn magnified, and keeps its look until then
-    bool bigFont = false, bigMaybe = false;
+    // ui_redraw=: a known picture reads its twin the same way (premultiplied: not where straight alpha is blended)
+    bool bigFont = false, bigMaybe = false, picture = false, picFiltered = false;
     const bool textShape = s.texW >= g_textMinW && s.texW >= g_textAspect * s.texH;
     if (!twinPipe && g_ovOn && g_redraw && s.altBound && s.texImg >= 0 && !s.texRT && s.texHandle && !textShape) {
         auto ait = g_atlasSrc.find(s.texHandle);
-        if (ait != g_atlasSrc.end() && !ait->second.failed) (ait->second.font ? bigFont : bigMaybe) = true;
+        if (ait != g_atlasSrc.end() && ait->second.pic) {
+            auto pit = g_pipes.find(s.pipe);
+            picture = bigMaybe = pit != g_pipes.end() && !pit->second.straight;
+            picFiltered = true;  // until it reads its twin or proves not magnified
+        } else if (ait != g_atlasSrc.end() && !ait->second.failed) {
+            (ait->second.font ? bigFont : bigMaybe) = true;
+        }
     }
     if (!twinPipe && g_ovOn && s.altBound && s.texImg >= 0 && !s.texRT && (textShape || bigFont)) {
         // text: a font atlas drawn by an upscale= shader (the pipeline stays the bound upscale twin unless a twin is read);
@@ -285,6 +293,7 @@ static VkPipeline OnDraw(DeviceData* dd, VkCommandBuffer cb, VkPipeline* restore
                 const bool even = !(mx > 0 && my > 0 && fabsf(mx - my) >= 0.01f * m);
                 const uint32_t q = even ? ScaleQ(m) : 0;
                 twinQ = q;
+                if (m < kMinScale) picFiltered = false;
                 // the UI scale is taken only from text drawn straight into a full-size target: text inside a panel
                 // twin (panel_scale=) is magnified by the twin's own scale and would only confirm it. An atlas not
                 // matched yet (bigMaybe) may be no text at all: it only asks for its twin (the match); nor is an image
@@ -327,10 +336,16 @@ static VkPipeline OnDraw(DeviceData* dd, VkCommandBuffer cb, VkPipeline* restore
             *restore = RestorePipe(s);
             twinPipe = (VkPipeline)s.pipe;
             s.dirty = true;  // the next draw binds the game's sets again
-            ++g_twinDraws;
-            ++g_twinDrawsAt[twinQ];
+            if (picture) {
+                ++g_picDraws;
+                picFiltered = false;
+            } else {
+                ++g_twinDraws;
+                ++g_twinDrawsAt[twinQ];
+            }
         }
     }
+    if (picFiltered) ++g_picFiltered;
     // sprite_cache=: a #26 draw into the world at a whole scale with phase 0 reads its copy (the read twin, our copies of
     // sets 0 and 1); a copy not made yet is asked for, and the draw keeps the patched twin
     if (!twinPipe && g_ovOn && g_spCache && s.altBound && !s.rtQ && s.texHandle && s.texW && s.texH && s.tw >= 1280 && s.th >= 720) {
@@ -406,7 +421,7 @@ static VkPipeline OnDraw(DeviceData* dd, VkCommandBuffer cb, VkPipeline* restore
         snprintf(k, sizeof k, "P%d #%02d%s tex I%d %ux%u %s%s%s %s%u", pit != g_pipes.end() ? pit->second.id : -1,
                  pit != g_pipes.end() ? pit->second.frag : -1, s.altBound ? " (twin)" : "", s.texImg, s.texW, s.texH,
                  FormatName(s.texFmt) ? FormatName(s.texFmt) : "fmt?",
-                 s.texRT ? " RT" : "", textDraw ? (twinDraw ? " (text twin)" : " (text)") : portDraw ? " (portrait)" : twinPipe && !s.swapTarget ? " (world copy)" : "",
+                 s.texRT ? " RT" : "", textDraw ? (twinDraw ? " (text twin)" : " (text)") : portDraw ? " (portrait)" : picture && twinDraw ? " (picture twin)" : twinPipe && !s.swapTarget ? " (world copy)" : "",
                  indexed ? "i" : "v", count);
         if (s.seqKey != k) {
             SeqFlush(cb, s);
@@ -779,6 +794,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateGraphicsPipelines(VkDevice d
             {
                 std::lock_guard<std::mutex> l(g_st);
                 pi.id = g_nextPipe++;
+                pi.straight = StraightBlend(ci[i]);
                 auto lit = g_plInfo.find((uint64_t)ci[i].layout);
                 if (lit != g_plInfo.end()) pi.setCount = std::min<uint32_t>((uint32_t)lit->second.sets.size(), 8);
                 for (uint32_t s = 0; s < ci[i].stageCount; ++s) {

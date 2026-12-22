@@ -93,8 +93,9 @@ static bool ParseFfn(const std::string& name, std::vector<uint8_t>&& raw, Font& 
     return !f.g.empty();
 }
 
-// every Fonts\...\variablesans_*.ffn of a FAR (version 1) archive
-static bool LoadFonts(const std::wstring& farPath, std::vector<Font>& out, std::string& err) {
+// the files of a FAR (version 1) archive that want(name) asks for, each given to got(name, bytes)
+template <class Want, class Got>
+static bool ReadFar(const std::wstring& farPath, Want want, Got got, std::string& err) {
     FILE* fp = nullptr;
     if (_wfopen_s(&fp, farPath.c_str(), L"rb") || !fp) {
         err = "UIGraphics.far not found";
@@ -117,18 +118,28 @@ static bool LoadFonts(const std::wstring& farPath, std::vector<Font>& out, std::
         ok = rd(&s1, 4) && rd(&s2, 4) && rd(&off, 4) && rd(&nl, 4) && nl < 1024;
         std::string nm(ok ? nl : 0, '\0');
         ok = ok && rd(&nm[0], nl);
-        std::string low = nm;
-        for (auto& ch : low) ch = (char)tolower((unsigned char)ch);
-        if (ok && low.find("variablesans_") != std::string::npos && low.size() > 4 && low.substr(low.size() - 4) == ".ffn")
-            list.push_back(Entry{nm, s1, off});
+        if (ok && want(nm)) list.push_back(Entry{nm, s1, off});
     }
     for (auto& e : list) {
         std::vector<uint8_t> raw(e.size);
         if (fseek(fp, (long)e.off, SEEK_SET) || !rd(raw.data(), raw.size())) continue;
-        Font f;
-        if (ParseFfn(e.name, std::move(raw), f)) out.push_back(std::move(f));
+        got(e.name, std::move(raw));
     }
     fclose(fp);
+    return true;
+}
+
+// every Fonts\...\variablesans_*.ffn of UIGraphics.far
+static bool LoadFonts(const std::wstring& farPath, std::vector<Font>& out, std::string& err) {
+    auto want = [](std::string low) {
+        for (auto& ch : low) ch = (char)tolower((unsigned char)ch);
+        return low.find("variablesans_") != std::string::npos && low.size() > 4 && low.substr(low.size() - 4) == ".ffn";
+    };
+    auto got = [&](const std::string& name, std::vector<uint8_t>&& raw) {
+        Font f;
+        if (ParseFfn(name, std::move(raw), f)) out.push_back(std::move(f));
+    };
+    if (!ReadFar(farPath, want, got, err)) return false;
     if (out.empty()) err = "UIGraphics.far: no fonts";
     return !out.empty();
 }

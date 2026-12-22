@@ -73,7 +73,8 @@ Taken at 4K (3840x2160). Click a picture to see it at full size.
   steps where wall and floor tiles meet are blended away.
 - **Clean speech bubbles.** The thought and speech bubble icons have smooth ink lines.
 - **Sharp text and interface.** Every letter is redrawn from the real Comic Sans MS font at your screen's size, and
-  small panels such as the clock and the needs are drawn at full sharpness.
+  small panels such as the clock and the needs are drawn at full sharpness. The buttons and frames of the live-mode
+  control panel and the buttons of the neighborhood screens are drawn anew as smooth shapes.
 - **A bigger interface at 1920x1080.** Everything is drawn 1.5 times as large instead of at the game's smallest size.
 - **Your screen's resolution from the first start**, instead of 1024x768. A resolution you choose in the game's
   options is kept.
@@ -103,9 +104,9 @@ what to do when something goes wrong.
 
 ## Settings
 
-Everything is switched on out of the box. `reticulayer.ini` has four settings, for players who want to turn something
-off: Reticulayer's picture improvements as a whole, and each of its three changes to the game itself (the bigger
-interface at 1920x1080, your screen's resolution at the first start, the shorter zoom pauses). See
+Everything is switched on out of the box. `reticulayer.ini` has five settings, for players who want to turn something
+off: Reticulayer's picture improvements as a whole, the redrawn buttons, and each of its three changes to the game
+itself (the bigger interface at 1920x1080, your screen's resolution at the first start, the shorter zoom pauses). See
 [Settings](GUIDE.md#settings) in the Player guide.
 
 ## Help and bug reports

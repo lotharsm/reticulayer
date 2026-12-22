@@ -21,6 +21,7 @@ enum RedrawMode { kRedrawOff = 0, kRedrawCopy = 1, kRedrawFonts = 2 };
 static int g_redraw = kRedrawOff;
 static float g_redrawGate = 0.15f;  // text_redraw_gate=<0..1>: how far a glyph may differ from its outline and still be redrawn
 static bool g_redrawSimoleon = false;  // text_redraw_simoleon= (built in 1): the game's Simoleon ('$') from the vendored font's U+E000
+static bool g_picRedraw = false;  // ui_redraw= (built in 1): known UI pictures drawn from shapes (picredraw.h)
 static const uint32_t kRedrawMaxScale = 8;
 // scales (text twins, panel twins) are fixed point: kQ per 1x. Whole scales are k * kQ; a fractional one is the
 // measured scale rounded to 1/kQ (the game keeps fullscreen modes at whole scales: 1364x768 on 4K renders 4092x2304 at 3x). Twins are made from kMinScale up.
@@ -62,6 +63,7 @@ struct AtlasSrc {
     int id = -1;
     uint64_t hash = 0;
     bool failed = false;  // no font matched (or another error): no twin at any scale
+    const pr::Pic* pic = nullptr;  // ui_redraw=: the picture it shows (then never text)
     bool font = false;    // a font was matched (text_redraw=1): its draws are text, whatever the atlas's shape
     std::set<uint32_t> tried;  // the scales a twin was attempted at
 };
@@ -97,7 +99,8 @@ static typename M::mapped_type Take(M& m, uint64_t key) {
 }
 static std::vector<std::pair<uint64_t, AtlasTwin>> g_twinGrave;  // (frame from which it may be destroyed, resources)
 static std::vector<std::pair<uint64_t, Shadow>> g_shadowGrave;  // shadow sets replaced at a refill (FillShadow)
-static uint64_t g_twinDraws = 0, g_twinsMade = 0, g_bigFontDraws = 0;  // big fonts: text draws outside the size rule
+static uint64_t g_twinDraws = 0, g_twinsMade = 0, g_picDraws = 0, g_bigFontDraws = 0;  // big fonts: text draws outside the size rule
+static uint64_t g_picFiltered = 0;  // ui_redraw=: magnified draws of a known picture that did not read its twin (filtered)
 static uint64_t g_noFontN = 0, g_noFontMs = 0;  // candidates no font matched, and the time spent on them
 static std::map<uint32_t, uint64_t> g_twinDrawsAt;       // draws through a twin, per scale
 static std::map<int, uint64_t> g_textScaleDraws;          // magnified text draws per measured scale (x100), twin or not
@@ -487,11 +490,11 @@ static const wchar_t kDefPortraits[] = L"0 0.4 180x135"; // family portraits: no
 // world_any_size are read only from [test].
 
 // reticulayer.ini. In the game's [filter] section the layer reads only enabled (0: the override starts off and
-// panel_scale is off), verbose_log (InitPaths, rl_core.h) and the debug keys; every feature runs as built in above (the
-// proxy reads its own keys, res_1080_15x, native_res and fast_sprites). The test harness (RETICULAYER_FORCE=1 outside
-// Sims.exe) reads a [test] section instead, where each feature has its key with its full value (shader lists, strengths, debug values),
-// defaults=0 makes missing keys off, and a missing key otherwise falls back to the built-in value; with
-// RETICULAYER_GAME_INI=1 the harness reads [filter] as the game does.
+// panel_scale is off), ui_redraw, verbose_log (InitPaths, rl_core.h) and the debug keys; every feature runs as built in
+// above (the proxy reads its own keys, res_1080_15x, native_res and fast_sprites). The test harness
+// (RETICULAYER_FORCE=1 outside Sims.exe) reads a [test] section instead, where each feature has its key with its full
+// value (shader lists, strengths, debug values), defaults=0 makes missing keys off, and a missing key otherwise falls
+// back to the built-in value; with RETICULAYER_GAME_INI=1 the harness reads [filter] as the game does.
 struct Ini {
     std::wstring path = g_dllDir + L"\\reticulayer.ini";
     const wchar_t* sec = g_testIni ? L"test" : L"filter";
@@ -732,6 +735,7 @@ static void LoadConfig() {
         const float asp = ab[0] ? (float)_wtof(ab) : 0;
         if (asp >= 1 && asp <= 64) g_redrawAspect = asp;
         g_redrawSimoleon = ini.On(L"text_redraw_simoleon");
+        g_picRedraw = g_redraw == kRedrawFonts && ini.Int(L"ui_redraw", ini.defs ? 1 : 0) != 0;  // a player key too
         if (g_redraw)
         {
             char tb[260], sc[64];
@@ -746,6 +750,7 @@ static void LoadConfig() {
                 snprintf(tb, sizeof tb, ", atlases from %g:1 tried", g_redrawAspect);
                 text += tb;
             }
+            if (g_picRedraw) text += "; UI redraw: known UI pictures drawn from shapes";
         }
     }
     {

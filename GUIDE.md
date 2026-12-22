@@ -78,7 +78,8 @@ the file; the change takes effect the next time you start the game.
 
 | Setting | What `0` does |
 |---|---|
-| `enabled` | Reticulayer's picture improvements start switched off; Ctrl+F11 still switches them on. The sharper small panels (clock, needs) stay off until the next start. The three settings below are not affected. |
+| `enabled` | Reticulayer's picture improvements start switched off; Ctrl+F11 still switches them on. The sharper small panels (clock, needs) stay off until the next start. The last three settings are not affected. |
+| `ui_redraw` | The buttons and frames of the live-mode control panel and the buttons of the neighborhood screens are enlarged from the game's pictures like the rest of the interface, instead of being drawn anew. |
 | `res_1080_15x` | At the game's 1920x1080 setting, the interface stays at the game's smallest size instead of 1.5 times as large. |
 | `native_res` | On the first start (no resolution saved yet), the game starts at 1024x768 instead of your screen's resolution. |
 | `fast_sprites` | The game prepares its pictures with its own, slower code again, so zooming pauses a little longer. |

@@ -111,6 +111,7 @@ struct PipeInfo {
     uint32_t vStride = 0, vaN = 0;
     uint32_t vaLoc[6] = {}, vaFmt[6] = {}, vaOff[6] = {};
     bool dynViewport = false, hasViewport = false;
+    bool straight = false;  // StraightBlend
     VkViewport vp{};
 };
 struct ImageInfo {

@@ -1,4 +1,4 @@
-// rl_text.h: text_redraw= (font atlas twins).
+// rl_text.h: text_redraw= (font atlas twins), ui_redraw= (twins of known UI pictures).
 // Part of reticulayer.cpp's one translation unit, included there only.
 #pragma once
 
@@ -106,16 +106,15 @@ static VkDescriptorSet GetTwinShadow(DeviceData* dd, uint64_t setHandle, SetInfo
 // vkCmdCopyBufferToImage region (MakeTwin). Magnified text then reads the twin through a copy of its descriptor set,
 // with the game's pipeline and sampler. text_redraw=copy (debug): the text must look as with no filter.
 
-// the nearest copy at scale q (tr::Scaled(w) x tr::Scaled(h) texels) of src (w x h texels, rows not padded);
-// returns its width
-static uint32_t MakeTwinPixels(const uint8_t* src, uint32_t w, uint32_t h, uint32_t q, std::vector<uint8_t>& px) {
+// the nearest copy at scale q (tr::Scaled(w) x tr::Scaled(h) texels) of src (w x h texels, rows not padded)
+static void MakeTwinPixels(const uint8_t* src, uint32_t w, uint32_t h, uint32_t q, std::vector<uint8_t>& px) {
     const uint32_t W = tr::Scaled(w, QS(q)), H = tr::Scaled(h, QS(q));
     px.resize((size_t)W * H * 4);
     if (QWhole(q)) {
         const uint32_t k = q / kQ;
         for (uint32_t y = 0; y < H; ++y)
             for (uint32_t x = 0; x < W; ++x) memcpy(&px[((size_t)y * W + x) * 4], &src[((size_t)(y / k) * w + x / k) * 4], 4);
-        return W;
+        return;
     }
     const double s = q / (double)kQ;
     for (uint32_t y = 0; y < H; ++y) {
@@ -123,7 +122,6 @@ static uint32_t MakeTwinPixels(const uint8_t* src, uint32_t w, uint32_t h, uint3
         for (uint32_t x = 0; x < W; ++x)
             memcpy(&px[((size_t)y * W + x) * 4], &src[((size_t)sy * w + (std::min)(w - 1, (uint32_t)((x + 0.5) / s))) * 4], 4);
     }
-    return W;
 }
 
 // returns a log line ("" = nothing to report). Called under g_st.
@@ -138,9 +136,24 @@ static std::string BuildTwin(DeviceData* dd, VkCommandBuffer cb, uint64_t img, u
             if (t.q == q) return "";
     char b[200];
     std::vector<uint8_t> px;
-    const uint32_t W = MakeTwinPixels(as.px.data(), as.w, as.h, q, px), H = tr::Scaled(as.h, QS(q));
+    const uint32_t W = tr::Scaled(as.w, QS(q)), H = tr::Scaled(as.h, QS(q));
+    if (!as.pic) MakeTwinPixels(as.px.data(), as.w, as.h, q, px);  // a picture is drawn whole, without the game's texels
     std::string note;
-    if (g_redraw == kRedrawFonts) {
+    if (as.pic) {
+        // the drawings at the last scale: some take 0.2 s, and the game may upload a picture again as a new image
+        static std::map<const pr::Pic*, std::vector<uint8_t>> drawn;
+        static uint32_t drawnQ = 0;
+        if (drawnQ != q) drawn.clear(), drawnQ = q;
+        std::vector<uint8_t>& d = drawn[as.pic];
+        const ULONGLONG t0 = GetTickCount64();
+        if (d.empty() && !pr::Draw(*as.pic, as.px.data(), QS(q), d, nullptr)) {
+            as.pic = nullptr, as.failed = true;
+            return "WARNING UI redraw: shapes not readable";
+        }
+        px = d;
+        snprintf(b, sizeof b, "picture %s, drawn in %llu ms", as.pic->name, (unsigned long long)(GetTickCount64() - t0));
+        note = b;
+    } else if (g_redraw == kRedrawFonts) {
         // the fonts, once; the result per atlas content and scale (the game uploads some atlases again as new images)
         static std::vector<tr::Font> fonts;
         static std::string fontErr;
@@ -280,10 +293,10 @@ static std::string MakeTwin(DeviceData* dd, VkCommandBuffer cb, VkBuffer buf, Vk
     if (ii == g_images.end()) return "";
     BuryTwin((uint64_t)img);  // any upload replaces the twins
     const ImageInfo& im = ii->second;
-    // font atlases and the wider candidates (big fonts)
-    if (im.w < (std::min)(g_textMinW, kRedrawMinW) || im.w < (std::min)(g_textAspect, g_redrawAspect) * im.h || im.h > kRedrawMaxH ||
-        !Is32BitColour(im.fmt))
-        return "";
+    // font atlases and the wider candidates (big fonts), and images with the size of a known picture
+    const bool atlas = im.w >= (std::min)(g_textMinW, kRedrawMinW) && im.w >= (std::min)(g_textAspect, g_redrawAspect) * im.h &&
+                       im.h <= kRedrawMaxH;
+    if (!Is32BitColour(im.fmt) || (!atlas && !(g_picRedraw && pr::HasSize(im.w, im.h)))) return "";
     char b[200];
     const VkBufferImageCopy& r = rg[0];
     if (n != 1 || r.imageOffset.x || r.imageOffset.y || r.imageExtent.width != im.w || r.imageExtent.height != im.h ||
@@ -307,6 +320,17 @@ static std::string MakeTwin(DeviceData* dd, VkCommandBuffer cb, VkBuffer buf, Vk
     as.w = im.w, as.h = im.h, as.fmt = im.fmt, as.id = im.id;
     as.px.resize((size_t)im.w * im.h * 4);
     for (uint32_t y = 0; y < im.h; ++y) memcpy(&as.px[(size_t)y * im.w * 4], &src[(size_t)y * rl * 4], (size_t)im.w * 4);
+    if (!atlas) {
+        std::string why;
+        const bool bgr = im.fmt == VK_FORMAT_B8G8R8A8_UNORM || im.fmt == VK_FORMAT_B8G8R8A8_SRGB;
+        as.pic = pr::Find(g_dllDir + L"\\UIGraphics\\UIGraphics.far", as.px.data(), im.w, im.h, bgr, why);
+        if (!as.pic) {
+            static std::set<uint64_t> told;  // once per size
+            if (!told.insert((uint64_t)im.w << 32 | im.h).second) return "";
+            snprintf(b, sizeof b, "WARNING UI redraw: I%d %ux%u keeps its look (", im.id, im.w, im.h);
+            return b + why + ")";
+        }
+    }
     uint64_t hsh = 1469598103934665603ull ^ ((uint64_t)im.w << 32 | im.h);
     for (size_t i = 0; i < as.px.size(); ++i) hsh = (hsh ^ as.px[i]) * 1099511628211ull;
     as.hash = hsh;
