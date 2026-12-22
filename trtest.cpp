@@ -131,7 +131,9 @@ static double InkPerTexel(const std::vector<uint8_t>& px, float s) {
 }
 
 static bool PictureCheck(const wchar_t* farPath, const wchar_t* bin, const wchar_t* pngDir) {
+    const ULONGLONG start = GetTickCount64();
     const auto& all = pr::Originals(farPath);
+    printf("pictures: read in %llu ms\n", (unsigned long long)(GetTickCount64() - start));
     bool every = true;
     for (size_t i = 0; i < all.size(); ++i) {
         const pr::Pic& p = pr::kPics[i];
@@ -145,17 +147,20 @@ static bool PictureCheck(const wchar_t* farPath, const wchar_t* bin, const wchar
         for (uint32_t c : all[i])
             for (int e = 0; e < 4; ++e) up.push_back(c == 0xff00ff ? 0 : e == 3 ? 255 : (uint8_t)(c >> (8 * e)));
         std::string note;
-        bool ok = pr::Find(farPath, up.data(), p.w, p.h, true, note) == &p;
+        bool ok = pr::Find(farPath, up.data(), p.w, p.h, true, note) == &p && pr::RowFits(farPath, &up[(size_t)(p.h / 2) * p.w * 4], p.w, p.h, true);
+        ok = ok && !pr::RowFits(farPath, std::vector<uint8_t>(p.w * 4, 0x55).data(), p.w, p.h, true);  // some other image
         std::vector<uint8_t> five = up, other = up;  // colours cut to 5 bits: still it; one texel changed: not it
         for (size_t t = 0; t < five.size(); ++t)
             if (t % 4 != 3) five[t] &= 0xf8;
         ok = ok && pr::Find(farPath, five.data(), p.w, p.h, true, note) == &p;
         other[other.size() / 2] ^= 0x40;
         ok = ok && !pr::Find(farPath, other.data(), p.w, p.h, true, note) && !note.empty();
-        // the mean difference includes the outline of keyed pictures (hard in the file, smooth here): a wide limit
+        // the mean difference includes the outline of keyed pictures (hard in the file, smooth here): a wide limit; the
+        // logos leave out the piece of the bar around them
+        const float limit = strstr(p.name, "TheSimsLogo") ? 25.0f : 15.0f;
         float err = 0, err2 = 0;
         const ULONGLONG t0 = GetTickCount64();
-        ok = ok && pr::Draw(p, up.data(), 3, px, &err) && px.size() == (size_t)p.w * p.h * 36 && err < 15;
+        ok = ok && pr::Draw(p, up.data(), 3, px, &err) && px.size() == (size_t)p.w * p.h * 36 && err < limit;
         const ULONGLONG ms = GetTickCount64() - t0;
         ok = ok && pr::Draw(p, up.data(), 2.8125f, frac, &err2) && frac.size() == (size_t)tr::Scaled(p.w, 2.8125f) * tr::Scaled(p.h, 2.8125f) * 4;
         // premultiplied: no channel above the alpha

@@ -209,30 +209,42 @@ if that fails, an installed Comic Sans MS is used. `text_redraw_simoleon` draws 
 
 ### UI pictures (`ui_redraw`)
 
-Key `ui_redraw`; `ui_redraw=0` turns it off. 70 pictures are drawn again from shapes at the UI scale:
+Key `ui_redraw`; `ui_redraw=0` turns it off. 124 pictures are drawn again from shapes at the UI scale:
 
-- the live-mode control panel: its buttons, the six tabs and the mood tab, the frame, the arm, the mood bars and the
+- the control panel in live mode: its buttons, the six tabs and the mood tab, the frame, the arm, the mood bars and the
   panel's background `PanelBack` (33);
+- the control panel in the other modes (48): the arms of Buy, Build, Camera and Options, the thin lines between the
+  panel's parts, the build tools with undo and redo, the terrain, pool, water and roof tools and the empty frame around
+  a roof pattern, the options symbols with the check box, the round choice button and the slider, and the two scroll
+  arrows;
 - the neighborhood screens: the round buttons of the bar with the versions of Downtown, Vacation Island, Studio Town and
-  Magic Town, the 13 filter buttons, the arrows, the internet button, the picture of the number 1, and the five bars
-  behind the buttons (37).
+  Magic Town, the 13 filter buttons, the arrows, the internet button, the picture of the number 1, the five bars
+  behind the buttons, the logo in English, German, French and Spanish, and the Vacation Island badge that pulses over a
+  house (42);
+- the Vacation Island logo in message boxes (1).
 
 `uipictures.h` holds the shapes as paths in texels, without colours: each shape's colour is solved from the picture
 itself (least squares, so that the drawing averaged per texel gives the picture), which also gives every button state
 its own. For the shaded parts (`PanelBack`, the bars, and the piece of the bar that each of its buttons contains) only
 the outline is a shape: the shading is the picture itself, smoothly enlarged, with its dithering averaged out along the
-row.
+row. The Vacation Island logo keeps the soft shading inside its shapes the same way, each shape from its own texels.
+
+The logo's letters have no shapes of their own (only the English ™ has): the game's setup screens (`Other\setup.bmp` and
+its language versions in the same archive) show it ten times as large, so the layer reads the letters' outlines from
+there (the mostly white areas ringed in red) and places them as in the small picture. If that file is missing or
+changed, the logo keeps the upscale filter.
 
 When the game uploads an image with the size of such a picture, the layer compares it with the BMP in the game's
 `UIGraphics.far`. Only if that file is the one the shapes were made for, and the image shows it (each colour within 8 of
 255), does the image get a twin with the drawing; draws read it as text draws read theirs: with the game's own shader,
 so neither the upscale filter nor the sharpening runs on a redrawn picture (only in frames drawn before its twin is
 ready; the summary counts such draws). Anything else (other pictures, changed graphics) keeps the upscale filter, and
-the log says once per size how the nearest picture differed. Pipelines that blend straight alpha are left out, since the
-twin is premultiplied. Some bars are as wide as a font atlas: a known picture is
-never taken for text (a changed bar gets the log line of an atlas without a font instead).
+the log says once per size how a picture that nearly fits differed (other images of such a size are told by one row).
+Pipelines that blend straight alpha are left out, since the twin is premultiplied. Some bars are as wide as a font
+atlas: a known picture is never taken for text (a changed bar gets the log line of an atlas without a font instead).
 
-Not redrawn: `UniversalBack` (the upscale filter already shows it smooth, as its edges are soft), the logos and the map.
+Not redrawn: the symbols of the Buy catalog, `UniversalBack` (the upscale filter already shows it smooth, as its edges
+are soft), the Japanese logo (no large version of it exists) and the map.
 
 ### UI panels (`panel_scale`)
 

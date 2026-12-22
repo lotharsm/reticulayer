@@ -8,12 +8,15 @@
 //
 // Shapes, separated by ';':
 //   X:<path>   names a path: M x y / L x y ... / C x1 y1 x2 y2 x y ... / Z, E cx cy rx ry (ellipse),
-//              R x0 y0 x1 y1 r (rounded rectangle); subpaths inside each other are holes (even-odd)
+//              R x0 y0 x1 y1 r (rounded rectangle), T n x0 y0 x1 y1 X0 Y0 X1 Y1 (the letters of the large logo n
+//              of kLogos whose middle lies in the box x0 y0 x1 y1 of that file, made to fill X0 Y0 X1 Y1);
+//              subpaths inside each other are holes (even-odd)
 //   X=<expr>   names an expression: a name, then any of |Y (and Y), &Y (inside Y only), /Y (without Y); each name may
 //              be moved: Y+dx dy
 //   <expr>     paints it, over what is there; ~<expr>: with a colour that changes linearly over the shape;
 //              ^<expr>: with the picture itself, smoothly enlarged and without its dithering (soft shading), as if
 //              the other shapes were not there;
+//              *<expr>: with the picture itself too, but only its texels inside this paint (a shape's own shading);
 //              !<expr>: with the colour of its brightest texels (thin light lines, blurred in the picture)
 #pragma once
 #include "textredraw.h"
@@ -83,6 +86,71 @@ static bool ReadBmp(const std::vector<uint8_t>& f, uint32_t& w, uint32_t& h, std
 }
 
 struct Pt { float x, y; };
+
+// The setup screens show the game's logo ten times as large as the neighborhood's bar does, one per language: its white
+// letters, each ringed in red, are read from there (T in a path)
+struct Logo {
+    const char* name;  // in UIGraphics.far
+    uint64_t hash;     // FNV-1a of the file
+};
+static const Logo kLogos[] = {
+    {"Other\\setup.bmp", 0x3D534ADFFC97F827},
+    {"Other\\Setupde.bmp", 0x249061A4E55A3CB2},
+    {"Other\\Setupfr.BMP", 0xAADB77D18309B906},
+    {"Other\\Setupsp.bmp", 0xDA98D58A66737B5D},
+};
+static std::vector<std::vector<Pt>> g_letters[sizeof kLogos / sizeof kLogos[0]];  // their outlines, set by Originals
+
+// the outlines of a logo's letters: its areas without red that are mostly white
+static std::vector<std::vector<Pt>> Letters(const std::vector<uint32_t>& px, int w, int h) {
+    const float edge = 145;  // halfway between the white and the red
+    std::vector<float> f(px.size());
+    for (int i = 0; i < w * h; ++i) {
+        const int x = i % w, y = i / w, r = px[i] >> 16, o = std::max(px[i] >> 8 & 255, px[i] & 255);
+        f[i] = x && y && x < w - 1 && y < h - 1 ? 255.0f - std::max(0, r - o) : 0;
+    }
+    std::vector<uint8_t> seen(px.size());
+    std::vector<int> area;
+    for (int i = 0; i < w * h; ++i) {
+        if (seen[i] || f[i] < edge) continue;
+        area.assign(1, i), seen[i] = 1;
+        size_t white = 0;
+        for (size_t a = 0; a < area.size(); ++a) {
+            const uint32_t c = px[area[a]];
+            white += std::min(c >> 8 & 255, c & 255) >= 240;
+            for (int n : {area[a] - 1, area[a] + 1, area[a] - w, area[a] + w})  // (the picture's border is below edge)
+                if (!seen[n] && f[n] >= edge) seen[n] = 1, area.push_back(n);
+        }
+        if (area.size() < 20 || white * 3 < area.size())
+            for (int a : area) f[a] = 0;
+    }
+    // marching squares: per cell of 4 texels, from each side where the outline comes in (seen clockwise: low, then
+    // high) to the one where it leaves; there the neighbor goes on. Sides: 2 * texel, + 1 = the one downwards
+    std::map<int, int> next;
+    for (int y = 0; y + 1 < h; ++y)
+        for (int x = 0; x + 1 < w; ++x) {
+            const int i = y * w + x, side[4] = {2 * i, 2 * (i + 1) + 1, 2 * (i + w), 2 * i + 1};
+            const bool in[4] = {f[i] >= edge, f[i + 1] >= edge, f[i + w + 1] >= edge, f[i + w] >= edge};
+            for (int k = 0; k < 4; ++k) {
+                if (in[k] || !in[(k + 1) % 4]) continue;
+                int o = (k + 1) % 4;
+                while (in[(o + 1) % 4]) o = (o + 1) % 4;
+                next[side[k]] = side[o];
+            }
+        }
+    std::vector<std::vector<Pt>> out;
+    while (!next.empty()) {
+        out.emplace_back();
+        for (auto at = next.begin(); at != next.end();) {
+            const int a = at->first / 2, down = at->first & 1, b = down ? a + w : a + 1, to = at->second;
+            const float t = (edge - f[a]) / (f[b] - f[a]);
+            out.back().push_back(Pt{a % w + 0.5f + (down ? 0 : t), a / w + 0.5f + (down ? t : 0)});
+            next.erase(at);
+            at = next.find(to);
+        }
+    }
+    return out;
+}
 struct Term {
     char op, name;  // op: '|', '&', '/'; the first is '|'
     float dx, dy;
@@ -90,7 +158,7 @@ struct Term {
 struct Shapes {
     std::map<char, std::vector<std::vector<Pt>>> paths;
     std::map<char, std::vector<Term>> exprs;
-    struct Paint { std::vector<Term> e; bool grad, pic, bright; };
+    struct Paint { std::vector<Term> e; bool grad, pic, own, bright; };  // ~ ^ * !
     std::vector<Paint> paint;
     bool ok = true;
 };
@@ -148,6 +216,22 @@ static bool ParsePath(Parser& in, std::vector<std::vector<Pt>>& out) {
             arc(out.back(), a + r, d - r, r, r, 24, 24);
             arc(out.back(), a + r, b + r, r, r, 48, 24);
             arc(out.back(), c - r, b + r, r, r, 72, 24);
+        } else if (cmd == 'T') {
+            const float x0 = b, y0 = in.Num(), x1 = in.Num(), y1 = in.Num(), X0 = in.Num(), Y0 = in.Num(), X1 = in.Num(), Y1 = in.Num();
+            if (a < 0 || a >= sizeof kLogos / sizeof kLogos[0]) return false;
+            const size_t from = out.size();
+            Pt lo{1e9f, 1e9f}, hi{-1e9f, -1e9f};  // of all chosen letters
+            for (auto& l : g_letters[(int)a]) {
+                Pt p{1e9f, 1e9f}, q{-1e9f, -1e9f};
+                for (auto& v : l) p.x = std::min(p.x, v.x), p.y = std::min(p.y, v.y), q.x = std::max(q.x, v.x), q.y = std::max(q.y, v.y);
+                const float mx = (p.x + q.x) / 2, my = (p.y + q.y) / 2;
+                if (mx < x0 || mx > x1 || my < y0 || my > y1) continue;
+                out.push_back(l);
+                lo.x = std::min(lo.x, p.x), lo.y = std::min(lo.y, p.y), hi.x = std::max(hi.x, q.x), hi.y = std::max(hi.y, q.y);
+            }
+            if (out.size() == from) return false;
+            for (size_t i = from; i < out.size(); ++i)
+                for (auto& v : out[i]) v = Pt{X0 + (v.x - lo.x) * (X1 - X0) / (hi.x - lo.x), Y0 + (v.y - lo.y) * (Y1 - Y0) / (hi.y - lo.y)};
         } else {
             return false;
         }
@@ -183,9 +267,9 @@ static Shapes Parse(const char* text) {
             auto e = expr();
             s.exprs[at[0]] = e;
         } else if (*at) {
-            const bool grad = *at == '~', pic = *at == '^', bright = *at == '!';
-            in.p += grad || pic || bright;
-            s.paint.push_back(Shapes::Paint{expr(), grad, pic, bright});
+            const bool grad = *at == '~', pic = *at == '^', own = *at == '*', bright = *at == '!';
+            in.p += grad || pic || own || bright;
+            s.paint.push_back(Shapes::Paint{expr(), grad, pic, own, bright});
         }
         if (*in.p == ';') ++in.p;
     }
@@ -285,37 +369,9 @@ static void Degrain(std::vector<float>& b, int cw, int ch) {
     b.swap(out);
 }
 
-// The part of a cell (cw x ch texels at t, rows of w) that ^ paints show: its texels where no other paint is near (cov:
-// the shares, see Draw), carried on over short gaps in a row (the bars' stripes), then spread into the rest, without its
-// dithering. 3 floats per texel
-static std::vector<float> Backdrop(const Shapes& s, const std::vector<float>& cov, const uint8_t* t, int w, int cw, int ch) {
-    const int np = (int)s.paint.size();
-    std::vector<float> b((size_t)cw * ch * 3);
-    std::vector<uint8_t> known((size_t)cw * ch), next;
-    auto other = [&](int x, int y) {
-        float o = 0;
-        for (int k = 0; k < np; ++k) o += s.paint[k].pic ? 0 : cov[((size_t)y * cw + x) * (np + 1) + k + 1];
-        return o > 0.02f;
-    };
-    for (int y = 0; y < ch; ++y)
-        for (int x = 0; x < cw; ++x) {
-            const uint8_t* q = &t[((size_t)y * w + x) * 4];
-            bool ok = q[3] != 0;
-            for (int j = std::max(0, y - 1); j <= std::min(ch - 1, y + 1); ++j)
-                for (int i = std::max(0, x - 1); i <= std::min(cw - 1, x + 1); ++i) ok = ok && !other(i, j);
-            known[(size_t)y * cw + x] = ok;
-            for (int e = 0; ok && e < 3; ++e) b[((size_t)y * cw + x) * 3 + e] = q[e];
-        }
-    for (int y = 0; y < ch; ++y)
-        for (int x = 0, last = -1; x < cw; ++x) {
-            float* r = &b[(size_t)y * cw * 3];
-            if (!known[(size_t)y * cw + x]) continue;
-            for (int i = last + 1; last >= 0 && x - last <= 16 && i < x; ++i) {
-                for (int e = 0; e < 3; ++e) r[i * 3 + e] = r[last * 3 + e] + (r[x * 3 + e] - r[last * 3 + e]) * (i - last) / (x - last);
-                known[(size_t)y * cw + i] = 1;
-            }
-            last = x;
-        }
+// gives each texel of b that is not known the mean of its neighbors that are, ring by ring
+static void Spread(std::vector<float>& b, std::vector<uint8_t>& known, int cw, int ch) {
+    std::vector<uint8_t> next;
     for (bool more = true; more;) {
         more = false;
         next = known;
@@ -335,7 +391,60 @@ static std::vector<float> Backdrop(const Shapes& s, const std::vector<float>& co
             }
         known = next;
     }
+}
+
+// The part of a cell (cw x ch texels at t, rows of w) that ^ paints show: its texels where no other paint is near (cov:
+// the shares, see Draw), carried on over short gaps in a row (the bars' stripes), then in a column (a tile's edge),
+// then spread into the rest, without its dithering. 3 floats per texel
+static std::vector<float> Backdrop(const Shapes& s, const std::vector<float>& cov, const uint8_t* t, int w, int cw, int ch) {
+    const int np = (int)s.paint.size();
+    std::vector<float> b((size_t)cw * ch * 3);
+    std::vector<uint8_t> known((size_t)cw * ch);
+    auto other = [&](int x, int y) {
+        float o = 0;
+        for (int k = 0; k < np; ++k) o += s.paint[k].pic ? 0 : cov[((size_t)y * cw + x) * (np + 1) + k + 1];
+        return o > 0.02f;
+    };
+    for (int y = 0; y < ch; ++y)
+        for (int x = 0; x < cw; ++x) {
+            const uint8_t* q = &t[((size_t)y * w + x) * 4];
+            bool ok = q[3] != 0;
+            for (int j = std::max(0, y - 1); j <= std::min(ch - 1, y + 1); ++j)
+                for (int i = std::max(0, x - 1); i <= std::min(cw - 1, x + 1); ++i) ok = ok && !other(i, j);
+            known[(size_t)y * cw + x] = ok;
+            for (int e = 0; ok && e < 3; ++e) b[((size_t)y * cw + x) * 3 + e] = q[e];
+        }
+    auto bridge = [&](size_t from, size_t step, int n) {
+        for (int x = 0, last = -1; x < n; ++x) {
+            if (!known[from + x * step]) continue;
+            const float *p = &b[(from + std::max(last, 0) * step) * 3], *q = &b[(from + x * step) * 3];
+            for (int i = last + 1; last >= 0 && x - last <= 16 && i < x; ++i) {
+                for (int e = 0; e < 3; ++e) b[(from + i * step) * 3 + e] = p[e] + (q[e] - p[e]) * (i - last) / (x - last);
+                known[from + i * step] = 1;
+            }
+            last = x;
+        }
+    };
+    for (int y = 0; y < ch; ++y) bridge((size_t)y * cw, 1, cw);
+    for (int x = 0; x < cw; ++x) bridge(x, cw, ch);
+    Spread(b, known, cw, ch);
     Degrain(b, cw, ch);
+    return b;
+}
+
+// The same for a * paint (number k): the texels it covers with their neighbors, spread into the rest
+static std::vector<float> Own(const std::vector<float>& cov, int np, int k, const uint8_t* t, int w, int cw, int ch) {
+    std::vector<float> b((size_t)cw * ch * 3);
+    std::vector<uint8_t> known((size_t)cw * ch);
+    auto share = [&](int x, int y) { return x < 0 || y < 0 || x >= cw || y >= ch ? 0 : cov[((size_t)y * cw + x) * (np + 1) + k + 1]; };
+    for (int y = 0; y < ch; ++y)
+        for (int x = 0; x < cw; ++x) {
+            const uint8_t* q = &t[((size_t)y * w + x) * 4];
+            if (!q[3] || share(x, y) < 0.97f || std::min({share(x - 1, y), share(x + 1, y), share(x, y - 1), share(x, y + 1)}) < 0.8f) continue;
+            known[(size_t)y * cw + x] = 1;
+            for (int e = 0; e < 3; ++e) b[((size_t)y * cw + x) * 3 + e] = q[e];
+        }
+    Spread(b, known, cw, ch);
     return b;
 }
 
@@ -375,29 +484,43 @@ static bool Draw(const Pic& p, const uint8_t* src, float sc, std::vector<uint8_t
     int nu = 0;
     for (int k = 0; k < np; ++k) col[k] = nu, nu += s.paint[k].grad ? 3 : 1;
     std::vector<float> colour((size_t)p.nx * p.ny * nu * 4);
-    bool pics = false;
-    for (auto& q : s.paint) pics |= q.pic;
-    std::vector<std::vector<float>> back(p.nx * p.ny);
+    std::vector<int> slot(np, -1);  // paints that show the picture: which part of it (all ^ paints: the same)
+    std::vector<int> part;          // the paint each part belongs to
+    for (int k = 0, shared = -1; k < np; ++k) {
+        if (!s.paint[k].pic && !s.paint[k].own) continue;
+        if (s.paint[k].pic && shared >= 0) {
+            slot[k] = shared;
+            continue;
+        }
+        slot[k] = (int)part.size();
+        if (s.paint[k].pic) shared = slot[k];
+        part.push_back(k);
+    }
+    const int ns = (int)part.size();
+    std::vector<std::vector<float>> back((size_t)p.nx * p.ny * ns);
     double diff = 0;
     std::vector<double> row(nu), A((size_t)nu * (nu + 3));
     auto terms = [&](int x, int y, const float* c) {  // one texel's equation (x, y relative to the cell, small numbers)
         for (int k = 0; k < np; ++k) {
-            row[col[k]] = s.paint[k].pic || s.paint[k].bright ? 0 : c[k + 1];
+            row[col[k]] = slot[k] >= 0 || s.paint[k].bright ? 0 : c[k + 1];
             if (s.paint[k].grad) row[col[k] + 1] = c[k + 1] * ((x + 0.5) / cw - 0.5), row[col[k] + 2] = c[k + 1] * ((y + 0.5) / ch - 0.5);
         }
     };
-    auto shown = [&](int cell, int x, int y, int e) {  // what ^ and ! paints add to a texel
+    auto shown = [&](int cell, int x, int y, int e) {  // what ^, * and ! paints add to a texel
         float v = 0;
         for (int k = 0; k < np; ++k) {
             const float c = cov[((size_t)y * cw + x) * (np + 1) + k + 1];
             if (s.paint[k].bright) v += c * colour[((size_t)cell * nu + col[k]) * 4 + e];
-            if (s.paint[k].pic) v += c * (e == 3 ? 255 : back[cell][((size_t)y * cw + x) * 3 + e]);
+            if (slot[k] >= 0) v += c * (e == 3 ? 255 : back[(size_t)cell * ns + slot[k]][((size_t)y * cw + x) * 3 + e]);
         }
         return v;
     };
     for (int cell = 0; cell < p.nx * p.ny; ++cell) {
         const int ox = cell % p.nx * cw, oy = cell / p.nx * ch;
-        if (pics) back[cell] = Backdrop(s, cov, &src[((size_t)oy * p.w + ox) * 4], p.w, cw, ch);
+        for (int i = 0; i < ns; ++i) {
+            const uint8_t* t = &src[((size_t)oy * p.w + ox) * 4];
+            back[(size_t)cell * ns + i] = s.paint[part[i]].pic ? Backdrop(s, cov, t, p.w, cw, ch) : Own(cov, np, part[i], t, p.w, cw, ch);
+        }
         // each paint is opaque or absent (the colour key; a disabled button has no shadow), as most of its texels are
         std::vector<double> vote(np);
         for (int y = 0; y < ch; ++y)
@@ -478,13 +601,14 @@ static bool Draw(const Pic& p, const uint8_t* src, float sc, std::vector<uint8_t
     px.assign((size_t)W * H * 4, 0);
     std::vector<float> acc((size_t)W * 4);
     std::vector<uint8_t> cellTop;
-    std::vector<float> soft(pics ? (size_t)W * 3 : 0);  // this row of what ^ paints show
+    std::vector<float> soft((size_t)W * ns * 3);  // this row of each part
     for (uint32_t Y = 0; Y < H; ++Y) {
         std::fill(acc.begin(), acc.end(), 0.0f);
-        for (uint32_t X = 0; pics && X < W; ++X) {
+        for (uint32_t X = 0; ns && X < W; ++X) {
             const float x = (X + 0.5f) / sc, y = (Y + 0.5f) / sc;
             const int cx = std::min((int)(x / cw), p.nx - 1), cy = std::min((int)(y / ch), p.ny - 1);
-            Smooth(back[cy * p.nx + cx].data(), cw, ch, x - cx * cw, y - cy * ch, &soft[(size_t)X * 3]);
+            for (int i = 0; i < ns; ++i)
+                Smooth(back[(size_t)(cy * p.nx + cx) * ns + i].data(), cw, ch, x - cx * cw, y - cy * ch, &soft[((size_t)i * W + X) * 3]);
         }
         for (int f = 0; f < F; ++f) {
             const float y = (Y + (f + 0.5f) / F) / sc;
@@ -510,8 +634,8 @@ static bool Draw(const Pic& p, const uint8_t* src, float sc, std::vector<uint8_t
                     if (k < 0) continue;
                     const float* c = &cl[col[k] * 4];
                     float* o = &acc[(size_t)at * 4];
-                    if (s.paint[k].pic) {
-                        for (int e = 0; e < 3; ++e) o[e] += n * soft[(size_t)at * 3 + e];
+                    if (slot[k] >= 0) {
+                        for (int e = 0; e < 3; ++e) o[e] += n * soft[((size_t)slot[k] * W + at) * 3 + e];
                         o[3] += n * 255.0f;
                     } else if (s.paint[k].grad) {
                         const float gx = ((i + 0.5f) / (sc * F) - cx * cw) / cw - 0.5f;
@@ -527,7 +651,8 @@ static bool Draw(const Pic& p, const uint8_t* src, float sc, std::vector<uint8_t
     return true;
 }
 
-// The archive's files for the pictures of kPics, checked by hash (texels empty: not the file the shapes were made for)
+// The archive's files for the pictures of kPics, checked by hash (texels empty: not the file the shapes were made for,
+// or a large logo they need is not)
 static const std::vector<std::vector<uint32_t>>& Originals(const std::wstring& farPath) {
     static std::vector<std::vector<uint32_t>> all;
     if (all.empty()) {
@@ -536,8 +661,16 @@ static const std::vector<std::vector<uint32_t>>& Originals(const std::wstring& f
         tr::ReadFar(farPath, [&](const std::string& name) {
             for (auto& p : kPics)
                 if (!_stricmp(p.name, name.c_str())) return true;
+            for (auto& l : kLogos)
+                if (!_stricmp(l.name, name.c_str())) return true;
             return false;
         }, [&](const std::string& name, std::vector<uint8_t>&& raw) {
+            for (size_t i = 0; i < sizeof kLogos / sizeof kLogos[0]; ++i) {
+                uint32_t w, h;
+                std::vector<uint32_t> px;
+                if (!_stricmp(kLogos[i].name, name.c_str()) && Fnv(raw) == kLogos[i].hash && ReadBmp(raw, w, h, px))
+                    g_letters[i] = Letters(px, (int)w, (int)h);
+            }
             for (size_t i = 0; i < all.size(); ++i) {
                 uint32_t w, h;
                 if (!_stricmp(kPics[i].name, name.c_str()) && Fnv(raw) == kPics[i].hash &&
@@ -545,6 +678,8 @@ static const std::vector<std::vector<uint32_t>>& Originals(const std::wstring& f
                     all[i].clear();
             }
         }, err);
+        for (size_t i = 0; i < all.size(); ++i)  // a logo without its large one
+            if (!Parse(kPics[i].shapes).ok) all[i].clear();
     }
     return all;
 }
@@ -555,9 +690,27 @@ static bool HasSize(uint32_t w, uint32_t h) {
     return false;
 }
 
-// which picture an upload shows (src: texels of 4 bytes, alpha last; bgr: blue first): the archive's colours (within 8:
-// the game may round them), fully opaque, and nothing where the file has its colour key (magenta). nullptr = none;
-// note then says how near the best one of that size came
+// whether an uploaded texel q (4 bytes, alpha last; bgr: blue first) shows the archive's colour c: within 8 (the game
+// may round it) and fully opaque, or nothing where the file has its colour key (magenta)
+static bool Same(uint32_t c, const uint8_t* q, bool bgr) {
+    if (c == 0xff00ff) return !(q[0] | q[1] | q[2] | q[3]);
+    return q[3] == 255 && abs(q[bgr ? 2 : 0] - (int)(c >> 16)) <= 8 && abs(q[1] - (int)(c >> 8 & 255)) <= 8 && abs(q[bgr ? 0 : 2] - (int)(c & 255)) <= 8;
+}
+
+// a quick look before Find, as other images have these sizes too: whether the middle row of an upload (row h / 2) shows
+// at least half of a picture's
+static bool RowFits(const std::wstring& farPath, const uint8_t* row, uint32_t w, uint32_t h, bool bgr) {
+    const auto& all = Originals(farPath);
+    for (size_t i = 0; i < all.size(); ++i) {
+        if (kPics[i].w != w || kPics[i].h != h || all[i].empty()) continue;
+        uint32_t same = 0;
+        for (uint32_t x = 0; x < w; ++x) same += Same(all[i][(size_t)(h / 2) * w + x], &row[x * 4], bgr);
+        if (same * 2 >= w) return true;
+    }
+    return false;
+}
+
+// which picture an upload shows (src: its texels); nullptr = none; note then says how near the best of that size came
 static const Pic* Find(const std::wstring& farPath, const uint8_t* src, uint32_t w, uint32_t h, bool bgr, std::string& note) {
     const auto& all = Originals(farPath);
     size_t best = SIZE_MAX;
@@ -566,11 +719,7 @@ static const Pic* Find(const std::wstring& farPath, const uint8_t* src, uint32_t
         size_t bad = 0, first = 0;
         for (size_t t = 0; t < all[i].size(); ++t) {
             const uint32_t c = all[i][t];
-            const uint8_t* q = &src[t * 4];
-            const int r = q[bgr ? 2 : 0], g = q[1], b = q[bgr ? 0 : 2];
-            const bool same = c == 0xff00ff ? !(q[0] | q[1] | q[2] | q[3])
-                                            : q[3] == 255 && abs(r - (int)(c >> 16)) <= 8 && abs(g - (int)(c >> 8 & 255)) <= 8 && abs(b - (int)(c & 255)) <= 8;
-            if (!same && !bad++) first = t;
+            if (!Same(c, &src[t * 4], bgr) && !bad++) first = t;
         }
         if (!bad) return &kPics[i];
         if (bad < best) {

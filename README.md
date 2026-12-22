@@ -73,8 +73,8 @@ Taken at 4K (3840x2160). Click a picture to see it at full size.
   steps where wall and floor tiles meet are blended away.
 - **Clean speech bubbles.** The thought and speech bubble icons have smooth ink lines.
 - **Sharp text and interface.** Every letter is redrawn from the real Comic Sans MS font at your screen's size, and
-  small panels such as the clock and the needs are drawn at full sharpness. The live-mode control panel and the
-  buttons and bars of the neighborhood screens are drawn anew as smooth shapes.
+  small panels such as the clock and the needs are drawn at full sharpness. The control panel (without the Buy
+  catalog) and the buttons and bars of the neighborhood screens are drawn anew as smooth shapes.
 - **A bigger interface at 1920x1080.** Everything is drawn 1.5 times as large instead of at the game's smallest size.
 - **Your screen's resolution from the first start**, instead of 1024x768. A resolution you choose in the game's
   options is kept.

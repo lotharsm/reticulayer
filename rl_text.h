@@ -310,10 +310,18 @@ static std::string MakeTwin(DeviceData* dd, VkCommandBuffer cb, VkBuffer buf, Vk
     const uint32_t rl = r.bufferRowLength ? r.bufferRowLength : im.w;
     const uint64_t at = bi == g_bufMem.end() ? 0 : bi->second.off + r.bufferOffset;
     const uint64_t need = ((uint64_t)rl * (im.h - 1) + im.w) * 4;
-    std::vector<uint8_t> src((size_t)need);
-    if (mi == g_memMap.end() || at < mi->second.off ||
-        (mi->second.size != VK_WHOLE_SIZE && at + need > mi->second.off + mi->second.size) ||
-        !SafeCopy(src.data(), mi->second.ptr + (at - mi->second.off), (size_t)need)) {
+    const bool mapped = mi != g_memMap.end() && at >= mi->second.off &&
+                        (mi->second.size == VK_WHOLE_SIZE || at + need <= mi->second.off + mi->second.size);
+    const uint8_t* const up = mapped ? mi->second.ptr + (at - mi->second.off) : nullptr;
+    const std::wstring farPath = g_dllDir + L"\\UIGraphics\\UIGraphics.far";
+    const bool bgr = im.fmt == VK_FORMAT_B8G8R8A8_UNORM || im.fmt == VK_FORMAT_B8G8R8A8_SRGB;
+    std::vector<uint8_t> src(im.w * 4);
+    // (this memory is slow to read: other images of a picture's size are told by one row)
+    if (mapped && !atlas && SafeCopy(src.data(), up + (size_t)rl * (im.h / 2) * 4, src.size()) &&
+        !pr::RowFits(farPath, src.data(), im.w, im.h, bgr))
+        return "";
+    src.resize((size_t)need);
+    if (!mapped || !SafeCopy(src.data(), up, (size_t)need)) {
         snprintf(b, sizeof b, "text redraw: I%d %ux%u: staging memory NOT readable: no twin", im.id, im.w, im.h);
         return b;
     }
@@ -323,8 +331,7 @@ static std::string MakeTwin(DeviceData* dd, VkCommandBuffer cb, VkBuffer buf, Vk
     for (uint32_t y = 0; y < im.h; ++y) memcpy(&as.px[(size_t)y * im.w * 4], &src[(size_t)y * rl * 4], (size_t)im.w * 4);
     if (pic) {
         std::string why;
-        const bool bgr = im.fmt == VK_FORMAT_B8G8R8A8_UNORM || im.fmt == VK_FORMAT_B8G8R8A8_SRGB;
-        as.pic = pr::Find(g_dllDir + L"\\UIGraphics\\UIGraphics.far", as.px.data(), im.w, im.h, bgr, why);
+        as.pic = pr::Find(farPath, as.px.data(), im.w, im.h, bgr, why);
         if (!as.pic && !atlas) {
             static std::set<uint64_t> told;  // once per size
             if (!told.insert((uint64_t)im.w << 32 | im.h).second) return "";
