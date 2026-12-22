@@ -5,18 +5,19 @@
 **Reticulayer makes The Sims Legacy Collection look sharp and smooth on today's high-resolution screens**, without
 changing a single game file.
 
-The game draws its art at a fixed size and blows it up pixel by pixel. On a 1440p or 4K screen that means blocky
-objects, jagged walls and chunky text. Reticulayer sits between the game and your graphics card and redraws all of it
-properly: smooth surfaces, clean outlines, crisp text.
+The pictures in The Sims are more than 20 years old and very small. On a large modern screen the game simply makes
+every dot bigger, so objects look blocky, walls look jagged and text looks rough. Reticulayer improves the picture
+while you play: smooth surfaces, clean outlines, crisp text.
 
 > [!WARNING]
-> **Reticulayer is beta software.** The game saves some of what it draws (lot pictures, Sim portraits) into your saved
-> games, so a bug can end up there. **Back up your saved games before you install it**, and keep the backup. The
+> **Reticulayer is still being tested (beta).** The game stores some of the pictures it shows, such as lot pictures and
+> Sim portraits, in your saved games. If Reticulayer makes a mistake, it can end up there too. **Make a copy of your
+> saved games before you install it**, and keep that copy. The
 > [Player guide](GUIDE.md#1-back-up-your-saved-games) shows how.
 
 ## Screenshots
 
-Taken at 4K (3840x2160). Click a picture to see it at full size.
+Taken on a 4K screen (3840x2160). Click a picture to see it at full size.
 
 ### Conversations
 | Without Reticulayer | With Reticulayer |
@@ -65,30 +66,30 @@ Taken at 4K (3840x2160). Click a picture to see it at full size.
 
 ## What you get
 
-- **Smooth surfaces, crisp outlines.** Floors, walls, furniture, plants and terrain look smooth instead of blocky, and
-  their edges stay clean instead of turning blurry or fringed.
-- **Sharp enlargement with AMD FSR 1.** Objects, the neighbourhood, pictures, buttons and icons are enlarged with AMD
-  FidelityFX Super Resolution 1, which keeps edges sharp and details intact.
-- **Fewer jagged edges and seams.** Long straight edges, object outlines and wall corners are smoothed, and the hard
-  steps where wall and floor tiles meet are blended away.
-- **Clean speech bubbles.** The thought and speech bubble icons have smooth ink lines.
-- **Sharp text and interface.** Every letter is redrawn from the real Comic Sans MS font at your screen's size, and
-  small panels such as the clock and the needs are drawn at full sharpness. The control panel (without the Buy
-  catalog) and the buttons and bars of the neighborhood screens are drawn anew as smooth shapes.
-- **A bigger interface at 1920x1080.** Everything is drawn 1.5 times as large instead of at the game's smallest size.
-- **Your screen's resolution from the first start**, instead of 1024x768. A resolution you choose in the game's
-  options is kept.
-- **A higher frame rate on lots**, where the game would often drop to 30 frames per second at 4K.
+- **Smooth surfaces, clean outlines.** Floors, walls, furniture, plants and the ground look smooth instead of blocky,
+  and their edges stay sharp.
+- **Fewer jagged edges.** Long straight edges, the outlines of objects and the corners of walls are smoothed. You no
+  longer see hard lines where two pieces of wall or floor meet.
+- **Sharper pictures.** Objects, the neighborhood, buttons and icons stay sharp when they are made bigger.
+- **Clean speech bubbles.** The little pictures in thought and speech bubbles have smooth lines.
+- **Crisp text.** Every letter is drawn fresh at the right size for your screen, in the game's own font.
+- **A sharper interface.** The control panel (except the Buy catalog) and the buttons and bars of the neighborhood
+  screens are drawn fresh with smooth lines. Small panels such as the clock and the needs are sharp too.
+- **Bigger buttons and text at 1920x1080.** Everything is 1.5 times as large, so it is easier to see and click.
+- **The right screen size from the start.** The first time you play, the game starts at the size of your screen. If you
+  choose another size in the game's options, it stays that way.
+- **Smoother movement.** On a 4K screen, the game often shows only 30 pictures per second on lots. With Reticulayer and
+  a gaming graphics card, it shows 60.
 
 ## Install
 
 You need **The Sims Legacy Collection** from **Steam** or the **EA app** (both tested with game version 1.10.7) on
-**Windows 10 or later**, or from Steam on **Linux with Proton**, and a graphics card that supports Vulkan (most
-graphics cards of the last ten years do).
+**Windows 10 or later**, or from Steam on **Linux with Proton**. Most graphics cards of the last ten years work (they
+must support a technology called Vulkan).
 
-1. **Back up your saved games** ([how](GUIDE.md#1-back-up-your-saved-games)).
-2. Download the zip of the latest release from the [Releases](https://github.com/lotharsm/reticulayer/releases) page
-   and unzip it.
+1. **Make a copy of your saved games** ([how](GUIDE.md#1-back-up-your-saved-games)).
+2. Download the newest zip file from the [Releases](https://github.com/lotharsm/reticulayer/releases) page and unzip
+   it.
 3. Open the game folder: in Steam, right-click The Sims Legacy Collection and choose **Manage > Browse local files**;
    for the EA app it is `C:\Program Files\EA Games\The Sims Legacy` unless you chose another folder. Copy
    `msvfw32.dll`, `reticulayer.dll` and `reticulayer.ini` into that folder, next to `Sims.exe`.
@@ -99,27 +100,34 @@ graphics cards of the last ten years do).
 
 5. Start the game as usual.
 
-The [Player guide](GUIDE.md) covers each step in more detail, plus updating, settings, other mods, uninstalling and
-what to do when something goes wrong.
+The [Player guide](GUIDE.md) explains each step in more detail. It also covers updating, settings, other mods,
+uninstalling and what to do when something goes wrong.
 
 ## Settings
 
-Everything is switched on out of the box. `reticulayer.ini` has five settings, for players who want to turn something
-off: Reticulayer's picture improvements as a whole, the redrawn buttons and bars, and each of its three changes to the
-game itself (the bigger interface at 1920x1080, your screen's resolution at the first start, the shorter zoom pauses).
+Everything is already switched on, so you don't have to set anything. If you want to turn something off, you can do that
+in the file `reticulayer.ini`:
+
+- all picture improvements at once
+- the freshly drawn buttons and bars
+- the bigger buttons and text at 1920x1080
+- the right screen size at the first start
+- the shorter pauses when you zoom
+
 See [Settings](GUIDE.md#settings) in the Player guide.
 
 ## Help and bug reports
 
-See [When something goes wrong](GUIDE.md#when-something-goes-wrong) in the Player guide. To report a bug, open an
-issue on GitHub with the Reticulayer version, what you saw, and the log files described there.
+If something doesn't work, see [When something goes wrong](GUIDE.md#when-something-goes-wrong) in the Player guide. It
+also explains how to report a problem and what to send along.
 
 ## For developers
 
-How Reticulayer works, the game versions it was tested on, and how to build and test it: [TECHNICAL.md](TECHNICAL.md).
+[TECHNICAL.md](TECHNICAL.md) explains how Reticulayer works inside, which game versions it was tested with, and how to
+build and test it.
 
 ## Licence
 
-No licence has been chosen for Reticulayer yet. Parts by others keep their own terms; see
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The Sims is a trademark of its owner. Reticulayer is an unofficial
-fan project.
+Reticulayer has no licence yet. Some parts were made by others and have their own terms; see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Reticulayer is an unofficial fan project. The Sims is a trademark of
+its owner.
