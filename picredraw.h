@@ -18,6 +18,7 @@
 //              the other shapes were not there;
 //              *<expr>: with the picture itself too, but only its texels inside this paint (a shape's own shading);
 //              !<expr>: with the colour of its brightest texels (thin light lines, blurred in the picture)
+//   #          adds the thin edge around everything painted that most cut-out buttons have (Rim)
 #pragma once
 #include "textredraw.h"
 #include <map>
@@ -160,7 +161,7 @@ struct Shapes {
     std::map<char, std::vector<Term>> exprs;
     struct Paint { std::vector<Term> e; bool grad, pic, own, bright; };  // ~ ^ * !
     std::vector<Paint> paint;
-    bool ok = true;
+    bool edge = false, ok = true;
 };
 
 struct Parser {
@@ -266,6 +267,8 @@ static Shapes Parse(const char* text) {
             in.p += 2;
             auto e = expr();
             s.exprs[at[0]] = e;
+        } else if (*at == '#') {
+            s.edge = true, ++in.p;
         } else if (*at) {
             const bool grad = *at == '~', pic = *at == '^', own = *at == '*', bright = *at == '!';
             in.p += grad || pic || own || bright;
@@ -466,8 +469,37 @@ static void Smooth(const float* b, int cw, int ch, float x, float y, float* o) {
     for (int e = 0; e < 3; ++e) o[e] = std::min(255.0f, std::max(0.0f, o[e]));
 }
 
+// Adds the edge of # to px, a drawing of Draw (W x H at scale sc): in the picture its texels are part shape, part the
+// panel it was painted on, and fully opaque. rim: the colour of that part (4 floats per cell)
+static void Rim(const Pic& p, float sc, const std::vector<float>& rim, std::vector<uint8_t>& px, int W, int H) {
+    const float r = 0.5f * sc;  // its width
+    const int R = (int)ceilf(r);
+    std::vector<uint8_t> edge((size_t)W * H);
+    auto cell = [&](int v, int size, int n) { return std::min(n - 1, (int)((v + 0.5f) / sc) / size); };  // of a pixel's x or y
+    auto cellOf = [&](int X, int Y) { return cell(Y, p.h / p.ny, p.ny) * p.nx + cell(X, p.w / p.nx, p.nx); };
+    for (int Y = 0; Y < H; ++Y)
+        for (int X = 0; X < W; ++X) {
+            const int a = px[((size_t)Y * W + X) * 4 + 3];
+            if (a == 255) continue;
+            float best = 0;  // the most opaque pixel of the cell within r
+            for (int j = std::max(0, Y - R); j <= std::min(H - 1, Y + R); ++j)
+                for (int i = std::max(0, X - R); i <= std::min(W - 1, X + R); ++i) {
+                    const uint8_t v = px[((size_t)j * W + i) * 4 + 3];
+                    if (v > best && cellOf(i, j) == cellOf(X, Y))
+                        best = std::max(best, v * std::min(1.0f, r + 0.5f - hypotf((float)(i - X), (float)(j - Y))));
+                }
+            edge[(size_t)Y * W + X] = (uint8_t)((255 - a) * best / 255);
+        }
+    for (int Y = 0; Y < H; ++Y)
+        for (int X = 0; X < W; ++X) {
+            const float* c = &rim[(size_t)cellOf(X, Y) * 4];
+            uint8_t* o = &px[((size_t)Y * W + X) * 4];
+            for (int e = 0; e < 4; ++e) o[e] = (uint8_t)std::min(255L, o[e] + lroundf(edge[(size_t)Y * W + X] / 255.0f * c[e]));
+        }
+}
+
 // Redraws src (p.w x p.h texels of 4 bytes, alpha last, premultiplied, rows not padded) at scale sc into px (W x H,
-// tr::Scaled). *err: the mean difference per channel (0..255) between src and the drawing at 1x.
+// tr::Scaled). *err: the mean difference per channel (0..255) between src and the drawing at 1x (without its edge, Rim).
 static bool Draw(const Pic& p, const uint8_t* src, float sc, std::vector<uint8_t>& px, float* err) {
     const Shapes s = Parse(p.shapes);
     const int cw = p.w / p.nx, ch = p.h / p.ny, np = (int)s.paint.size();
@@ -498,6 +530,7 @@ static bool Draw(const Pic& p, const uint8_t* src, float sc, std::vector<uint8_t
     }
     const int ns = (int)part.size();
     std::vector<std::vector<float>> back((size_t)p.nx * p.ny * ns);
+    std::vector<float> rim((size_t)p.nx * p.ny * 4);
     double diff = 0;
     std::vector<double> row(nu), A((size_t)nu * (nu + 3));
     auto terms = [&](int x, int y, const float* c) {  // one texel's equation (x, y relative to the cell, small numbers)
@@ -585,15 +618,23 @@ static bool Draw(const Pic& p, const uint8_t* src, float sc, std::vector<uint8_t
                     for (int e = 0; e < 4; ++e)
                         cl[(col[k] + u) * 4 + e] = vote[k] <= 0 ? 0.0f : e == 3 ? (u ? 0.0f : 255.0f) : (float)A[(size_t)(col[k] + u) * (nu + 3) + nu + e];
         }
+        double left[4] = {}, open = 0;  // what the shapes leave of opaque texels they cover in part or not
         for (int y = 0; y < ch; ++y)
             for (int x = 0; x < cw; ++x) {
+                const uint8_t* t = &src[((size_t)(oy + y) * p.w + ox + x) * 4];
                 terms(x, y, &cov[((size_t)y * cw + x) * (np + 1)]);
+                double d[4];
                 for (int e = 0; e < 4; ++e) {
                     double v = shown(cell, x, y, e);
                     for (int i = 0; i < nu; ++i) v += row[i] * cl[i * 4 + e];
-                    diff += fabs(v - src[((size_t)(oy + y) * p.w + ox + x) * 4 + e]);
+                    d[e] = t[e] - v;
+                    diff += fabs(d[e]);
                 }
+                if (!t[3] || d[3] < 50) continue;
+                for (int e = 0; e < 4; ++e) left[e] += d[3] / 255 * d[e];
+                open += d[3] / 255 * d[3] / 255;
             }
+        for (int e = 0; open > 0 && e < 4; ++e) rim[(size_t)cell * 4 + e] = (float)std::min(255.0, std::max(0.0, left[e] / open));
     }
     if (err) *err = (float)(diff / ((double)p.w * p.h * 4));
     // the drawing: F x F samples per output texel
@@ -648,6 +689,7 @@ static bool Draw(const Pic& p, const uint8_t* src, float sc, std::vector<uint8_t
         }
         for (uint32_t i = 0; i < W * 4; ++i) px[(size_t)Y * W * 4 + i] = (uint8_t)lroundf(acc[i] / (F * F));
     }
+    if (s.edge) Rim(p, sc, rim, px, (int)W, (int)H);
     return true;
 }
 

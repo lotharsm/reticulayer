@@ -163,6 +163,16 @@ static bool PictureCheck(const wchar_t* farPath, const wchar_t* bin, const wchar
         ok = ok && pr::Draw(p, up.data(), 3, px, &err) && px.size() == (size_t)p.w * p.h * 36 && err < limit;
         const ULONGLONG ms = GetTickCount64() - t0;
         ok = ok && pr::Draw(p, up.data(), 2.8125f, frac, &err2) && frac.size() == (size_t)tr::Scaled(p.w, 2.8125f) * tr::Scaled(p.h, 2.8125f) * 4;
+        if (const char* mark = strchr(p.shapes, '#')) {  // its thin edge: every button state covers more with it
+            const std::string bare(p.shapes, mark);
+            pr::Pic q = p;
+            q.shapes = bare.c_str();
+            std::vector<uint8_t> without;
+            std::vector<long long> more(p.nx);
+            ok = ok && pr::Draw(q, up.data(), 3, without, &err2);
+            for (size_t t = 0; ok && t < px.size() / 4; ++t) more[t % (p.w * 3) / (p.w / p.nx * 3)] += px[t * 4 + 3] - without[t * 4 + 3];
+            for (long long m : more) ok = ok && m > 0;
+        }
         // premultiplied: no channel above the alpha
         for (size_t t = 0; ok && t < px.size(); t += 4) ok = px[t] <= px[t + 3] && px[t + 1] <= px[t + 3] && px[t + 2] <= px[t + 3];
         printf("pictures: %s %ux%u: %.1f of 255 from the file at 1x, %llu ms at 3x -> %s\n", p.name, p.w, p.h, err, (unsigned long long)ms,

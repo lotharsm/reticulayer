@@ -228,6 +228,9 @@ itself (least squares, so that the drawing averaged per texel gives the picture)
 its own. For the shaded parts (`PanelBack`, the bars, and the piece of the bar that each of its buttons contains) only
 the outline is a shape: the shading is the picture itself, smoothly enlarged, with its dithering averaged out along the
 row. The Vacation Island logo keeps the soft shading inside its shapes the same way, each shape from its own texels.
+57 buttons (`#` in their shapes) get a thin edge half a texel wide: in the originals the outermost texels are blended
+with the panel the button was painted on, which reads as a dark outline on anything lighter, most visibly around
+disabled buttons.
 
 The logo's letters have no shapes of their own (only the English ™ has): the game's setup screens (`Other\setup.bmp` and
 its language versions in the same archive) show it ten times as large, so the layer reads the letters' outlines from
