@@ -209,8 +209,22 @@ if that fails, an installed Comic Sans MS is used. `text_redraw_simoleon` draws 
 
 ### UI pictures (`ui_redraw`)
 
-Key `ui_redraw`; `ui_redraw=0` turns it off. 279 pictures are drawn again from shapes at the UI scale, and the speech
-bubbles (below):
+Key `ui_redraw`; `ui_redraw=0` turns it off. No file of the game is changed, and none of its pictures are shipped: the
+layer replaces a picture only in graphics memory, while the game runs.
+
+1. **Shapes.** `uipictures.h` describes each known picture as outlines, like a vector drawing, without any colours, plus
+   the hash of the game file it was made for.
+2. **Recognize.** When the game uploads an image that has the size of a known picture, the layer compares its texels
+   with the picture in the game's files. If they do not match, the image is left alone.
+3. **Draw.** The layer draws the shapes at the UI scale (3x at 4K, for example) and takes their colours from the
+   uploaded image. The result goes into a second, larger texture, the twin; the game's own texture stays as it is.
+4. **Swap.** When the game draws the picture magnified, the layer binds a copy of the descriptor set that points to the
+   twin. The game's shader, position and size stay the same, so only the sharpness changes.
+
+The rest of this section has the details. The code is in `picredraw.h` (recognizing and drawing) and `rl_text.h` (the
+twins, shared with the UI text above).
+
+279 pictures are drawn again this way, and the speech bubbles (below):
 
 - the control panel in live mode: its buttons, the six tabs and the mood tab, the frame, the arm, the mood bars and the
   panel's background `PanelBack` (33);
