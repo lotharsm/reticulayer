@@ -210,8 +210,11 @@ static bool ParsePath(Parser& in, std::vector<std::vector<Pt>>& out) {
         } else if (cmd == 'C' && !out.empty()) {
             const float c = in.Num(), d = in.Num(), e = in.Num(), f = in.Num();
             const Pt s = out.back().back();
-            for (int i = 1; i <= 16; ++i) {
-                const float t = i / 16.0f, u = 1 - t;
+            // as many straight pieces as keep the corners between them invisible (within 0.01 texels of the curve)
+            const float bend = std::max(hypotf(s.x - 2 * a + c, s.y - 2 * b + d), hypotf(a - 2 * c + e, b - 2 * d + f));
+            const int n = std::min(96, std::max(16, (int)ceilf(sqrtf(75 * bend))));
+            for (int i = 1; i <= n; ++i) {
+                const float t = (float)i / n, u = 1 - t;
                 out.back().push_back(Pt{u * u * u * s.x + 3 * u * u * t * a + 3 * u * t * t * c + t * t * t * e,
                                         u * u * u * s.y + 3 * u * u * t * b + 3 * u * t * t * d + t * t * t * f});
             }
