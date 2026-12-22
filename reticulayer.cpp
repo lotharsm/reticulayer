@@ -254,19 +254,21 @@ static VkPipeline OnDraw(DeviceData* dd, VkCommandBuffer cb, VkPipeline* restore
     // text_redraw=: an atlas outside the size rule (a big font) whose font was matched (copy: any twin) is text too; one not matched
     // yet asks for a twin (the match) when drawn magnified, and keeps its look until then
     // ui_redraw=: a known picture reads its twin the same way (premultiplied: not where straight alpha is blended)
-    bool bigFont = false, bigMaybe = false, picture = false, picFiltered = false;
+    // (known: whatever its shape, the bars are as wide as an atlas)
+    bool bigFont = false, bigMaybe = false, known = false, picture = false, picFiltered = false;
     const bool textShape = s.texW >= g_textMinW && s.texW >= g_textAspect * s.texH;
-    if (!twinPipe && g_ovOn && g_redraw && s.altBound && s.texImg >= 0 && !s.texRT && s.texHandle && !textShape) {
+    if (!twinPipe && g_ovOn && g_redraw && s.altBound && s.texImg >= 0 && !s.texRT && s.texHandle) {
         auto ait = g_atlasSrc.find(s.texHandle);
-        if (ait != g_atlasSrc.end() && ait->second.pic) {
+        known = ait != g_atlasSrc.end() && ait->second.pic;
+        if (known) {
             auto pit = g_pipes.find(s.pipe);
             picture = bigMaybe = pit != g_pipes.end() && !pit->second.straight;
             picFiltered = true;  // until it reads its twin or proves not magnified
-        } else if (ait != g_atlasSrc.end() && !ait->second.failed) {
+        } else if (!textShape && ait != g_atlasSrc.end() && !ait->second.failed) {
             (ait->second.font ? bigFont : bigMaybe) = true;
         }
     }
-    if (!twinPipe && g_ovOn && s.altBound && s.texImg >= 0 && !s.texRT && (textShape || bigFont)) {
+    if (!twinPipe && g_ovOn && s.altBound && s.texImg >= 0 && !s.texRT && !known && (textShape || bigFont)) {
         // text: a font atlas drawn by an upscale= shader (the pipeline stays the bound upscale twin unless a twin is read);
         // an image of that shape no font matched (the 512x8 strips, the 800x52 menu bar) is a picture, not text
         auto pit = g_pipes.find(s.pipe);

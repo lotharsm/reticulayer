@@ -2302,15 +2302,16 @@ int main(int argc, char** argv) {
                        bad ? "FAIL" : "ok");
             }
         }
-        // ui_redraw=1: a UI picture from the game's archive (picture.bin, trtest writes it), drawn at 3x: the target
-        // rows must be exactly its redrawn twin (made at the start of a command buffer after the first draw)
-        {
+        // ui_redraw=1: UI pictures from the game's archive (picture.bin and picture.bin2, trtest writes them), drawn at
+        // 3x: the target rows must be exactly the redrawn twin (made at the start of a command buffer after the first
+        // draw)
+        for (const char* name : {"picture.bin", "picture.bin2"}) {
             char fn[MAX_PATH];
-            snprintf(fn, sizeof fn, "%s\\picture.bin", argv[1]);
+            snprintf(fn, sizeof fn, "%s\\%s", argv[1], name);
             FILE* f = nullptr;
             if (!fopen_s(&f, fn, "rb") && f) {
                 uint32_t wh[2] = {};
-                bool ok = fread(wh, 4, 2, f) == 2 && wh[0] && wh[0] < 512 && wh[1] && wh[1] < 512;
+                bool ok = fread(wh, 4, 2, f) == 2 && wh[0] && wh[0] < 1024 && wh[1] && wh[1] < 512;
                 const int w = (int)wh[0], h = (int)wh[1];
                 std::vector<uint8_t> up((size_t)w * h * 4), big(up.size() * 9);
                 ok = ok && fread(up.data(), 1, up.size(), f) == up.size() && fread(big.data(), 1, big.size(), f) == big.size();

@@ -293,10 +293,11 @@ static std::string MakeTwin(DeviceData* dd, VkCommandBuffer cb, VkBuffer buf, Vk
     if (ii == g_images.end()) return "";
     BuryTwin((uint64_t)img);  // any upload replaces the twins
     const ImageInfo& im = ii->second;
-    // font atlases and the wider candidates (big fonts), and images with the size of a known picture
+    // font atlases and the wider candidates (big fonts), and images with the size of a known picture (some are both)
     const bool atlas = im.w >= (std::min)(g_textMinW, kRedrawMinW) && im.w >= (std::min)(g_textAspect, g_redrawAspect) * im.h &&
                        im.h <= kRedrawMaxH;
-    if (!Is32BitColour(im.fmt) || (!atlas && !(g_picRedraw && pr::HasSize(im.w, im.h)))) return "";
+    const bool pic = g_picRedraw && pr::HasSize(im.w, im.h);
+    if (!Is32BitColour(im.fmt) || (!atlas && !pic)) return "";
     char b[200];
     const VkBufferImageCopy& r = rg[0];
     if (n != 1 || r.imageOffset.x || r.imageOffset.y || r.imageExtent.width != im.w || r.imageExtent.height != im.h ||
@@ -320,11 +321,11 @@ static std::string MakeTwin(DeviceData* dd, VkCommandBuffer cb, VkBuffer buf, Vk
     as.w = im.w, as.h = im.h, as.fmt = im.fmt, as.id = im.id;
     as.px.resize((size_t)im.w * im.h * 4);
     for (uint32_t y = 0; y < im.h; ++y) memcpy(&as.px[(size_t)y * im.w * 4], &src[(size_t)y * rl * 4], (size_t)im.w * 4);
-    if (!atlas) {
+    if (pic) {
         std::string why;
         const bool bgr = im.fmt == VK_FORMAT_B8G8R8A8_UNORM || im.fmt == VK_FORMAT_B8G8R8A8_SRGB;
         as.pic = pr::Find(g_dllDir + L"\\UIGraphics\\UIGraphics.far", as.px.data(), im.w, im.h, bgr, why);
-        if (!as.pic) {
+        if (!as.pic && !atlas) {
             static std::set<uint64_t> told;  // once per size
             if (!told.insert((uint64_t)im.w << 32 | im.h).second) return "";
             snprintf(b, sizeof b, "WARNING UI redraw: I%d %ux%u keeps its look (", im.id, im.w, im.h);

@@ -444,7 +444,7 @@ call :has "vkCreateShaderModule:" "verbose log: no object lines"
 
 echo === text redraw self-test (needs the game's UIGraphics\UIGraphics.far one folder up; skipped without it)
 if exist "..\UIGraphics\UIGraphics.far" (out\trtest.exe "..\UIGraphics\UIGraphics.far" selftest || set FAIL=1) else echo skipped: no UIGraphics.far
-echo === ui_redraw: every picture of uipictures.h found and redrawn, then one drawn through the layer (needs UIGraphics.far too)
+echo === ui_redraw: every picture of uipictures.h found and redrawn, then two drawn through the layer (needs UIGraphics.far too)
 if not exist "..\UIGraphics\UIGraphics.far" (echo skipped: no UIGraphics.far& goto nopics)
 out\trtest.exe "..\UIGraphics\UIGraphics.far" pictures "%M%\picture.bin" || set FAIL=1
 if not exist "%M%\UIGraphics" mkdir "%M%\UIGraphics"
@@ -453,10 +453,11 @@ mklink /h "%M%\UIGraphics\UIGraphics.far" "..\UIGraphics\UIGraphics.far" >nul 2>
 call :run upscale "upscale=15" "upscale_sharp=1" "text_redraw=1" "ui_redraw=1"
 call :has "UI redraw: known UI pictures drawn from shapes" "ui_redraw config text"
 call :has "44x15 at 3x made, 132x45 (picture cpanel\Buttons\Speed1.bmp" "no picture twin"
-rem three frames of two draws: the first frame before the twin is made, then never the filter
-call :sum "picture draws through a twin 4, through the filter instead 2" "picture draws filtered once the twin is there"
+call :has "800x52 at 3x made, 2400x156 (picture NghUI\banner_neighborhood.bmp" "no twin of a picture as wide as a font atlas"
+rem each: three frames of two draws: the first frame before the twin is made, then never the filter
+call :sum "picture draws through a twin 8, through the filter instead 4" "picture draws filtered once the twin is there"
 call :clean
-del /q "%M%\picture.bin" "%M%\UIGraphics\UIGraphics.far"
+del /q "%M%\picture.bin" "%M%\picture.bin2" "%M%\UIGraphics\UIGraphics.far"
 rmdir "%M%\UIGraphics"
 :nopics
 echo === the Simoleon with the installed Comic Sans MS (no U+E000 there: the game's sign must be left alone)

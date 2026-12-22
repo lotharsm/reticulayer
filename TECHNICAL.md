@@ -209,17 +209,19 @@ if that fails, an installed Comic Sans MS is used. `text_redraw_simoleon` draws 
 
 ### UI pictures (`ui_redraw`)
 
-Key `ui_redraw`; `ui_redraw=0` turns it off. 64 pictures are drawn again from shapes at the UI scale:
+Key `ui_redraw`; `ui_redraw=0` turns it off. 70 pictures are drawn again from shapes at the UI scale:
 
-- the live-mode control panel: its buttons, the six tabs and the mood tab, the frame, the arm and the mood bars (32);
+- the live-mode control panel: its buttons, the six tabs and the mood tab, the frame, the arm, the mood bars and the
+  panel's background `PanelBack` (33);
 - the neighborhood screens: the round buttons of the bar with the versions of Downtown, Vacation Island, Studio Town and
-  Magic Town, the 13 filter buttons, the arrows, the internet button and the picture of the number 1 (32).
+  Magic Town, the 13 filter buttons, the arrows, the internet button, the picture of the number 1, and the five bars
+  behind the buttons (37).
 
 `uipictures.h` holds the shapes as paths in texels, without colours: each shape's colour is solved from the picture
 itself (least squares, so that the drawing averaged per texel gives the picture), which also gives every button state
-its own.
-The neighborhood bar's buttons include a piece of the shaded bar: it is taken from the picture, smoothly enlarged, so it
-continues the bar beside it.
+its own. For the shaded parts (`PanelBack`, the bars, and the piece of the bar that each of its buttons contains) only
+the outline is a shape: the shading is the picture itself, smoothly enlarged, with its dithering averaged out along the
+row.
 
 When the game uploads an image with the size of such a picture, the layer compares it with the BMP in the game's
 `UIGraphics.far`. Only if that file is the one the shapes were made for, and the image shows it (each colour within 8 of
@@ -227,8 +229,10 @@ When the game uploads an image with the size of such a picture, the layer compar
 so neither the upscale filter nor the sharpening runs on a redrawn picture (only in frames drawn before its twin is
 ready; the summary counts such draws). Anything else (other pictures, changed graphics) keeps the upscale filter, and
 the log says once per size how the nearest picture differed. Pipelines that blend straight alpha are left out, since the
-twin is premultiplied. The shaded backgrounds (`PanelBack`, `UniversalBack`, the neighborhood bars), the logos and the
-map are not redrawn.
+twin is premultiplied. Some bars are as wide as a font atlas: a known picture is
+never taken for text (a changed bar gets the log line of an atlas without a font instead).
+
+Not redrawn: `UniversalBack` (the upscale filter already shows it smooth, as its edges are soft), the logos and the map.
 
 ### UI panels (`panel_scale`)
 

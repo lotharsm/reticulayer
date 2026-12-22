@@ -170,10 +170,12 @@ static bool PictureCheck(const wchar_t* farPath, const wchar_t* bin, const wchar
             CLSID png;
             if (!PngClsid(&png) || bm.Save((fn + L".png").c_str(), &png) != Gdiplus::Ok) printf("pictures: %ls.png not written\n", fn.c_str());
         }
-        if (ok && !strcmp(p.name, "cpanel\\Buttons\\Speed1.bmp")) {
+        const bool bar = !strcmp(p.name, "NghUI\\banner_neighborhood.bmp");  // a second one, as wide as a font atlas
+        if (ok && (bar || !strcmp(p.name, "cpanel\\Buttons\\Speed1.bmp"))) {
             FILE* f = nullptr;
             const uint32_t wh[2] = {p.w, p.h};
-            if (_wfopen_s(&f, bin, L"wb") || !f) return printf("pictures: %ls not written -> FAIL\n", bin), false;
+            const std::wstring fn = std::wstring(bin) + (bar ? L"2" : L"");
+            if (_wfopen_s(&f, fn.c_str(), L"wb") || !f) return printf("pictures: %ls not written -> FAIL\n", fn.c_str()), false;
             fwrite(wh, 4, 2, f);
             fwrite(up.data(), 1, up.size(), f);
             fwrite(px.data(), 1, px.size(), f);

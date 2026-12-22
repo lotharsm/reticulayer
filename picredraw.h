@@ -12,8 +12,8 @@
 //   X=<expr>   names an expression: a name, then any of |Y (and Y), &Y (inside Y only), /Y (without Y); each name may
 //              be moved: Y+dx dy
 //   <expr>     paints it, over what is there; ~<expr>: with a colour that changes linearly over the shape;
-//              ^<expr>: with the picture itself, smoothly enlarged (soft shading), as if the other shapes were not
-//              there;
+//              ^<expr>: with the picture itself, smoothly enlarged and without its dithering (soft shading), as if
+//              the other shapes were not there;
 //              !<expr>: with the colour of its brightest texels (thin light lines, blurred in the picture)
 #pragma once
 #include "textredraw.h"
@@ -225,7 +225,14 @@ static bool Row(const Shapes& s, const std::vector<Term>& e, float dx, float dy,
         }
         if (t.op == '|') any |= some;
         if (t.op == '&' && !some) any = false, std::fill(in.begin(), in.end(), (uint8_t)0);
-        for (size_t i = 0; some && i < in.size(); ++i) in[i] = t.op == '&' ? in[i] & one[i] : t.op == '/' ? in[i] & (one[i] ^ 1) : in[i] | one[i];
+        if (!some) continue;
+        uint8_t* o = in.data();
+        const uint8_t* q = one.data();
+        const size_t n = in.size();
+        // (a loop each, which the compiler turns into 16 samples at a time)
+        if (t.op == '|') for (size_t i = 0; i < n; ++i) o[i] |= q[i];
+        else if (t.op == '&') for (size_t i = 0; i < n; ++i) o[i] &= q[i];
+        else for (size_t i = 0; i < n; ++i) o[i] &= q[i] ^ 1;
     }
     return any;
 }
@@ -241,9 +248,46 @@ static void Top(const Shapes& s, float y, float x0, float rate, std::vector<uint
     }
 }
 
+// Takes the dithering out of b (cw x ch texels, 3 floats each): each texel becomes the mean of the texels around it
+// (mostly along the row, as the bars' colours change slowly there) that have nearly its colour. Edges and highlights
+// stay, and so does a gradient: a texel counts only together with the one opposite.
+static void Degrain(std::vector<float>& b, int cw, int ch) {
+    const int R = 10, V = 2;
+    const float range = 14;
+    std::vector<float> guide(b.size()), out(b.size());  // guide: the mean of 5 in the row, so that no single grain decides
+    for (int y = 0; y < ch; ++y)
+        for (int x = 0; x < cw; ++x) {
+            const int a = std::max(0, x - 2), z = std::min(cw - 1, x + 2);
+            for (int i = a; i <= z; ++i)
+                for (int e = 0; e < 3; ++e) guide[((size_t)y * cw + x) * 3 + e] += b[((size_t)y * cw + i) * 3 + e] / (z - a + 1);
+        }
+    float bell[V + 1][2 * R + 1];
+    for (int j = 0; j <= V; ++j)
+        for (int i = -R; i <= R; ++i) bell[j][i + R] = expf(-i * i / (R * R * 0.35f) - j * j / (V * V * 0.7f));
+    for (int y = 0; y < ch; ++y)
+        for (int x = 0; x < cw; ++x) {
+            const int r = std::min(R, std::min(x, cw - 1 - x)), v = std::min(V, std::min(y, ch - 1 - y));
+            const size_t p = ((size_t)y * cw + x) * 3;
+            float sum[3] = {}, n = 0;
+            for (int j = 0; j <= v; ++j)
+                for (int i = j ? -r : 0; i <= r; ++i) {
+                    const size_t q = ((size_t)(y + j) * cw + x + i) * 3, o = ((size_t)(y - j) * cw + x - i) * 3;
+                    float d = 0;
+                    for (int e = 0; e < 3; ++e)
+                        d = std::max(d, std::max(fabsf(guide[q + e] - guide[p + e]), fabsf(guide[o + e] - guide[p + e])));
+                    if (d >= range) continue;
+                    const float w = (1 - d / range) * bell[j][i + R] * (i || j ? 1 : 0.5f);
+                    n += 2 * w;
+                    for (int e = 0; e < 3; ++e) sum[e] += w * (b[q + e] + b[o + e]);
+                }
+            for (int e = 0; e < 3; ++e) out[p + e] = sum[e] / n;
+        }
+    b.swap(out);
+}
+
 // The part of a cell (cw x ch texels at t, rows of w) that ^ paints show: its texels where no other paint is near (cov:
-// the shares, see Draw), carried on over short gaps in a row (the bars' stripes), then spread into the rest. 3 floats
-// per texel
+// the shares, see Draw), carried on over short gaps in a row (the bars' stripes), then spread into the rest, without its
+// dithering. 3 floats per texel
 static std::vector<float> Backdrop(const Shapes& s, const std::vector<float>& cov, const uint8_t* t, int w, int cw, int ch) {
     const int np = (int)s.paint.size();
     std::vector<float> b((size_t)cw * ch * 3);
@@ -291,6 +335,7 @@ static std::vector<float> Backdrop(const Shapes& s, const std::vector<float>& co
             }
         known = next;
     }
+    Degrain(b, cw, ch);
     return b;
 }
 
