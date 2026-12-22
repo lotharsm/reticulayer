@@ -144,7 +144,7 @@ static bool PictureCheck(const wchar_t* farPath, const wchar_t* bin, const wchar
         for (uint32_t c : all[i])
             for (int e = 0; e < 4; ++e) up.push_back(c == 0xff00ff ? 0 : e == 3 ? 255 : (uint8_t)(c >> (8 * e)));
         std::string note;
-        bool ok = pr::Find(farPath, up.data(), p.w, p.h, true, note) == &p && pr::RowFits(farPath, &up[(size_t)(p.h / 2) * p.w * 4], p.w, p.h, true);
+        bool ok = pr::Find(farPath, up.data(), p.w, p.h, true, note) == &p && pr::RowFits(farPath, &up[(size_t)(p.h / 4) * p.w * 4], p.w, p.h, true);
         ok = ok && !pr::RowFits(farPath, std::vector<uint8_t>(p.w * 4, 0x55).data(), p.w, p.h, true);  // some other image
         std::vector<uint8_t> five = up, other = up;  // colours cut to 5 bits: still it; one texel changed: not it
         for (size_t t = 0; t < five.size(); ++t)
@@ -152,9 +152,21 @@ static bool PictureCheck(const wchar_t* farPath, const wchar_t* bin, const wchar
         ok = ok && pr::Find(farPath, five.data(), p.w, p.h, true, note) == &p;
         other[other.size() / 2] ^= 0x40;
         ok = ok && !pr::Find(farPath, other.data(), p.w, p.h, true, note) && !note.empty();
+        int id = 0, size = 0;
+        std::vector<uint8_t> square = up;  // a sprite in a square image, the rows below it empty: still it; not empty: not it
+        if (pr::IsSprite(p, id, size)) {
+            square.resize((size_t)p.w * p.w * 4);
+            ok = ok && pr::HasSize(p.w, p.w) && pr::RowFits(farPath, &square[(size_t)(p.w / 4) * p.w * 4], p.w, p.w, true) &&
+                 pr::Find(farPath, square.data(), p.w, p.w, true, note) == &p;
+            std::vector<uint8_t> full = square;
+            full.back() = 255;
+            ok = ok && (p.h == p.w || !pr::Find(farPath, full.data(), p.w, p.w, true, note));
+        }
         // the mean difference includes the outline of keyed pictures (hard in the file, smooth here): a wide limit; the
-        // logos leave out the piece of the bar around them
-        const float limit = strstr(p.name, "TheSimsLogo") ? 25.0f : 15.0f;
+        // logos leave out the piece of the bar around them, and small symbols are mostly outline; so are the thin line
+        // drawings of the message boxes
+        const bool box = strstr(p.name, ".iff\\") || strstr(p.name, "Popup") || strstr(p.name, "Dialog");
+        const float limit = strstr(p.name, "TheSimsLogo") || p.h <= 26 || box ? 28.0f : 15.0f;
         float err = 0, err2 = 0;
         const ULONGLONG t0 = GetTickCount64();
         ok = ok && pr::Draw(p, up.data(), 3, px, &err) && px.size() == (size_t)p.w * p.h * 36 && err < limit;
@@ -183,13 +195,15 @@ static bool PictureCheck(const wchar_t* farPath, const wchar_t* bin, const wchar
             if (!PngClsid(&png) || bm.Save((fn + L".png").c_str(), &png) != Gdiplus::Ok) printf("pictures: %ls.png not written\n", fn.c_str());
         }
         const bool bar = !strcmp(p.name, "NghUI\\banner_neighborhood.bmp");  // a second one, as wide as a font atlas
-        if (ok && (bar || !strcmp(p.name, "cpanel\\Buttons\\Speed1.bmp"))) {
+        const bool bubble = !strcmp(p.name, "Sprites.iff\\102-0");           // a third, less high than its image
+        if (ok && (bar || bubble || !strcmp(p.name, "cpanel\\Buttons\\Speed1.bmp"))) {
             FILE* f = nullptr;
-            const uint32_t wh[2] = {p.w, p.h};
-            const std::wstring fn = std::wstring(bin) + (bar ? L"2" : L"");
+            const uint32_t wh[2] = {p.w, bubble ? p.w : p.h};
+            const std::wstring fn = std::wstring(bin) + (bar ? L"2" : bubble ? L"3" : L"");
+            px.resize(square.size() * 9);
             if (_wfopen_s(&f, fn.c_str(), L"wb") || !f) return printf("pictures: %ls not written -> FAIL\n", fn.c_str()), false;
             fwrite(wh, 4, 2, f);
-            fwrite(up.data(), 1, up.size(), f);
+            fwrite(square.data(), 1, square.size(), f);
             fwrite(px.data(), 1, px.size(), f);
             fclose(f);
         }

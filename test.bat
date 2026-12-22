@@ -444,21 +444,37 @@ call :has "vkCreateShaderModule:" "verbose log: no object lines"
 
 echo === text redraw self-test (needs the game's UIGraphics\UIGraphics.far one folder up; skipped without it)
 if exist "..\UIGraphics\UIGraphics.far" (out\trtest.exe "..\UIGraphics\UIGraphics.far" selftest || set FAIL=1) else echo skipped: no UIGraphics.far
-echo === ui_redraw: every picture of uipictures.h found and redrawn, then two drawn through the layer (needs UIGraphics.far too)
+echo === ui_redraw: every picture of uipictures.h found and redrawn, then two and a speech bubble drawn through the layer (needs UIGraphics.far and Sprites.iff too)
 if not exist "..\UIGraphics\UIGraphics.far" (echo skipped: no UIGraphics.far& goto nopics)
 out\trtest.exe "..\UIGraphics\UIGraphics.far" pictures "%M%\picture.bin" || set FAIL=1
 if not exist "%M%\UIGraphics" mkdir "%M%\UIGraphics"
 rem a hard link where the folders share a drive (the archive is 55 MB)
 mklink /h "%M%\UIGraphics\UIGraphics.far" "..\UIGraphics\UIGraphics.far" >nul 2>nul || copy /y "..\UIGraphics\UIGraphics.far" "%M%\UIGraphics\" >nul
+if not exist "%M%\GameData" mkdir "%M%\GameData"
+copy /y "..\GameData\Sprites.iff" "%M%\GameData\" >nul
+set OBJ=GameData\Objects ExpansionShared ExpansionPack4 ExpansionPack6
+for %%d in (%OBJ%) do (
+    if not exist "%M%\%%d" mkdir "%M%\%%d"
+    mklink /h "%M%\%%d\%%~nd.far" "..\%%d\%%~nd.far" >nul 2>nul || copy /y "..\%%d\%%~nd.far" "%M%\%%d\" >nul
+)
 call :run upscale "upscale=15" "upscale_sharp=1" "text_redraw=1" "ui_redraw=1"
 call :has "UI redraw: known UI pictures drawn from shapes" "ui_redraw config text"
 call :has "44x15 at 3x made, 132x45 (picture cpanel\Buttons\Speed1.bmp" "no picture twin"
 call :has "800x52 at 3x made, 2400x156 (picture NghUI\banner_neighborhood.bmp" "no twin of a picture as wide as a font atlas"
-rem each: three frames of two draws: the first frame before the twin is made, then never the filter
-call :sum "picture draws through a twin 8, through the filter instead 4" "picture draws filtered once the twin is there"
+rem each: four frames of two draws: the first frame before the twin is made, then never the filter (the last one stretched)
+call :sum "picture draws through a twin 12, through the filter instead 4" "picture draws filtered once the twin is there"
+call :hasnot "known pictures are not in the game" "a known picture not found"
 call :clean
-del /q "%M%\picture.bin" "%M%\picture.bin2" "%M%\UIGraphics\UIGraphics.far"
-rmdir "%M%\UIGraphics"
+call :run fsr "%SM8%" "outline=%L8%" "fsr=%L8%" "text_redraw=1" "ui_redraw=1"
+call :has "64x64 at 3x made, 192x192 (picture Sprites.iff\102-0" "no speech bubble twin"
+call :sum "picture draws through a twin 6, through the filter instead 3" "speech bubble filtered once the twin is there"
+call :clean
+del /q "%M%\picture.bin" "%M%\picture.bin2" "%M%\picture.bin3" "%M%\UIGraphics\UIGraphics.far" "%M%\GameData\Sprites.iff"
+for %%d in (%OBJ%) do (
+    del /q "%M%\%%d\%%~nd.far"
+    rmdir "%M%\%%d"
+)
+rmdir "%M%\UIGraphics" "%M%\GameData"
 :nopics
 echo === the Simoleon with the installed Comic Sans MS (the sign has its own outline: drawn there too)
 if exist "..\UIGraphics\UIGraphics.far" (out\trtest.exe "..\UIGraphics\UIGraphics.far" simoleon-installed || set FAIL=1) else echo skipped: no UIGraphics.far

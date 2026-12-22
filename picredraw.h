@@ -1,16 +1,18 @@
-// picredraw.h: redraws the game's small UI pictures from shapes at a larger scale (ui_redraw=).
+// picredraw.h: redraws the game's small UI pictures and its speech bubbles from shapes at a larger scale (ui_redraw=).
 //
-// uipictures.h lists the pictures: their name in UIGraphics\UIGraphics.far, their grid of cells (button states: the
-// same shapes in other colours) and their shapes, in texels of one cell. No colour is stored: Draw() finds each shape's
-// colour from the picture itself (least squares: the shapes, painted and averaged per texel, must give the picture;
-// texels far from that count little), so every state gets its own. A picture is redrawn only if its file in the archive
-// is the one the shapes were made for and the upload shows that file (Find); anything else is left alone.
+// uipictures.h lists the pictures: their name in UIGraphics\UIGraphics.far (the bubbles: Sprites.iff\<sprite>-<size>,
+// from GameData\Sprites.iff; those of the message boxes: <object file>.iff\<number>.bmp, from the archives of
+// kObjectFars), their grid of cells (button states: the same shapes in other colours) and their shapes, in texels of
+// one cell. No colour is stored: Draw() finds each shape's colour from the picture itself (least squares: the shapes,
+// painted and averaged per texel, must give the picture; texels far from that count little), so every state gets its
+// own. A picture is redrawn only if its file in the archive is the one the shapes were made for and the upload shows
+// that file (Find); anything else is left alone.
 //
 // Shapes, separated by ';':
 //   X:<path>   names a path: M x y / L x y ... / C x1 y1 x2 y2 x y ... / Z, E cx cy rx ry (ellipse),
 //              R x0 y0 x1 y1 r (rounded rectangle), T n x0 y0 x1 y1 X0 Y0 X1 Y1 (the letters of the large logo n
 //              of kLogos whose middle lies in the box x0 y0 x1 y1 of that file, made to fill X0 Y0 X1 Y1);
-//              subpaths inside each other are holes (even-odd)
+//              subpaths inside each other are holes (even-odd), but those after a | only add to the ones before it
 //   X=<expr>   names an expression: a name, then any of |Y (and Y), &Y (inside Y only), /Y (without Y); each name may
 //              be moved: Y+dx dy
 //   <expr>     paints it, over what is there; ~<expr>: with a colour that changes linearly over the shape;
@@ -22,14 +24,15 @@
 #pragma once
 #include "textredraw.h"
 #include <map>
+#include <share.h>
 
 namespace pr {
 
 struct Pic {
-    const char* name;  // in UIGraphics.far
+    const char* name;  // in UIGraphics.far, or Sprites.iff\<sprite>-<size>, or <object file>.iff\<number>.bmp
     uint16_t w, h;
     uint8_t nx, ny;     // cells
-    uint64_t hash;      // FNV-1a of the file
+    uint64_t hash;      // FNV-1a of the file (the bubbles: of the sprite)
     const char* shapes;
 };
 #include "uipictures.h"
@@ -156,8 +159,13 @@ struct Term {
     char op, name;  // op: '|', '&', '/'; the first is '|'
     float dx, dy;
 };
+struct Edge {
+    Pt a, b;
+    int group;  // which | group of its path
+};
 struct Shapes {
     std::map<char, std::vector<std::vector<Pt>>> paths;
+    std::map<char, std::map<int, std::vector<Edge>>> rows;  // per path, per whole y: the edges that reach it
     std::map<char, std::vector<Term>> exprs;
     struct Paint { std::vector<Term> e; bool grad, pic, own, bright; };  // ~ ^ * !
     std::vector<Paint> paint;
@@ -189,7 +197,8 @@ static bool ParsePath(Parser& in, std::vector<std::vector<Pt>>& out) {
     for (in.Skip(); *in.p && *in.p != ';'; in.Skip()) {
         if (!in.More()) {
             cmd = *in.p++;
-            if (cmd == 'Z') continue;
+            if (cmd == '|') out.emplace_back();  // (Row ends a group of subpaths at an empty one)
+            if (cmd == 'Z' || cmd == '|') continue;
         }
         if (!in.More()) return false;
         const float a = in.Num(), b = in.Num();
@@ -263,6 +272,15 @@ static Shapes Parse(const char* text) {
         if (at[0] && at[1] == ':') {
             in.p += 2;
             s.ok = ParsePath(in, s.paths[at[0]]);
+            int group = 0;
+            auto& rows = s.rows[at[0]];
+            for (auto& poly : s.paths[at[0]]) {
+                group += poly.empty();
+                for (size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++)
+                    if (poly[i].y != poly[j].y)
+                        for (int y = (int)floorf(std::min(poly[i].y, poly[j].y)); y <= (int)floorf(std::max(poly[i].y, poly[j].y)); ++y)
+                            rows[y].push_back(Edge{poly[i], poly[j], group});
+            }
         } else if (at[0] && at[1] == '=') {
             in.p += 2;
             auto e = expr();
@@ -296,19 +314,27 @@ static bool Row(const Shapes& s, const std::vector<Term>& e, float dx, float dy,
         if (sub != s.exprs.end()) {
             some = Row(s, sub->second, ox, oy, y, x0, rate, one);
         } else {
-            xs.clear();
             const float yy = y - oy;
-            for (auto& poly : s.paths.at(t.name))
-                for (size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++)
-                    if ((poly[i].y > yy) != (poly[j].y > yy))
-                        xs.push_back(poly[i].x + (yy - poly[i].y) * (poly[j].x - poly[i].x) / (poly[j].y - poly[i].y) + ox);
-            std::sort(xs.begin(), xs.end());
-            std::fill(one.begin(), one.end(), (uint8_t)0);
             const int n = (int)one.size();
-            for (size_t i = 0; i + 1 < xs.size(); i += 2) {
-                const int a = std::max(0, (int)ceilf((xs[i] - x0) * rate - 0.5f)), b = std::min(n, (int)ceilf((xs[i + 1] - x0) * rate - 0.5f));
-                if (b > a) memset(&one[a], 1, b - a), some = true;
-            }
+            auto fill = [&]() {  // what the subpaths since the last | cross here
+                std::sort(xs.begin(), xs.end());
+                for (size_t i = 0; i + 1 < xs.size(); i += 2) {
+                    const int a = std::max(0, (int)ceilf((xs[i] - x0) * rate - 0.5f)), b = std::min(n, (int)ceilf((xs[i + 1] - x0) * rate - 0.5f));
+                    if (b <= a) continue;
+                    if (!some) std::fill(one.begin(), one.end(), (uint8_t)0);
+                    memset(&one[a], 1, b - a), some = true;
+                }
+                xs.clear();
+            };
+            const auto& rows = s.rows.at(t.name);
+            const auto row = rows.find((int)floorf(yy));
+            int group = 0;
+            if (row != rows.end())
+                for (const Edge& g : row->second) {
+                    if (g.group != group) fill(), group = g.group;
+                    if ((g.a.y > yy) != (g.b.y > yy)) xs.push_back(g.a.x + (yy - g.a.y) * (g.b.x - g.a.x) / (g.b.y - g.a.y) + ox);
+                }
+            fill();
         }
         if (t.op == '|') any |= some;
         if (t.op == '&' && !some) any = false, std::fill(in.begin(), in.end(), (uint8_t)0);
@@ -447,7 +473,20 @@ static std::vector<float> Own(const std::vector<float>& cov, int np, int k, cons
             known[(size_t)y * cw + x] = 1;
             for (int e = 0; e < 3; ++e) b[((size_t)y * cw + x) * 3 + e] = q[e];
         }
+    const auto own = known;
+    auto edge = [&](int x, int y) { const uint8_t* q = &own[(size_t)y * cw + x]; return !(q[0] && q[-1] && q[1] && q[-cw] && q[cw]); };
     Spread(b, known, cw, ch);
+    for (int n = 0; n < 2; ++n) {  // evens out the steps of a slanted edge, which would show as dots along it
+        const auto from = b;
+        for (int y = 1; y + 1 < ch; ++y)
+            for (int x = 1; x + 1 < cw; ++x)
+                for (int e = 0; edge(x, y) && e < 3; ++e) {
+                    float sum = 0;
+                    for (int j = -1; j <= 1; ++j)
+                        for (int i = -1; i <= 1; ++i) sum += from[((size_t)(y + j) * cw + x + i) * 3 + e];
+                    b[((size_t)y * cw + x) * 3 + e] = sum / 9;
+                }
+    }
     return b;
 }
 
@@ -693,6 +732,108 @@ static bool Draw(const Pic& p, const uint8_t* src, float sc, std::vector<uint8_t
     return true;
 }
 
+// whether p is a size of a sprite (which one) in GameData\Sprites.iff
+static bool IsSprite(const Pic& p, int& id, int& size) { return sscanf_s(p.name, "Sprites.iff\\%d-%d", &id, &size) == 2; }
+
+static uint32_t U32(const uint8_t* p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
+
+// The chunks of an .iff file, each given to got(type, id, data): 64 bytes, then per chunk a 76-byte header (type, u32
+// size with it, u16 id) and its data, big-endian.
+template <class Got>
+static void Chunks(const std::vector<uint8_t>& b, Got got) {
+    for (size_t p = 64; p + 76 <= b.size();) {
+        const size_t n = U32(&b[p + 4]);
+        if (n < 76 || n > b.size() - p) break;
+        got((const char*)&b[p], b[p + 8] << 8 | b[p + 9], std::vector<uint8_t>(b.begin() + p + 76, b.begin() + p + n));
+        p += n;
+    }
+}
+
+// The sprites of kPics from the game's Sprites.iff, checked by hash, into all (as Originals).
+static void ReadSprites(const std::wstring& path, std::vector<std::vector<uint32_t>>& all) {
+    FILE* f = _wfsopen(path.c_str(), L"rb", _SH_DENYNO);  // (the game may have it open)
+    if (!f) return;
+    std::vector<uint8_t> b;
+    fseek(f, 0, SEEK_END);
+    const long len = ftell(f);
+    if (len > 0 && len < (16 << 20)) {
+        b.resize(len);
+        fseek(f, 0, SEEK_SET);
+        if (fread(b.data(), 1, b.size(), f) != b.size()) b.clear();
+    }
+    fclose(f);
+    std::map<uint32_t, std::vector<uint8_t>> sprites, palettes;
+    Chunks(b, [&](const char* type, int id, std::vector<uint8_t>&& data) {
+        if (!memcmp(type, "SPR#", 4)) sprites[id] = std::move(data);
+        else if (!memcmp(type, "PALT", 4)) palettes[id] = std::move(data);
+    });
+    for (size_t i = 0; i < all.size(); ++i) {
+        const Pic& p = kPics[i];
+        int id, size;
+        if (!IsSprite(p, id, size)) continue;
+        const std::vector<uint8_t>& s = sprites[id];
+        if (s.empty() || Fnv(s) != p.hash) continue;
+        // (the sprite is the known one from here on: its offsets and counts are right)
+        const std::vector<uint8_t>& pal = palettes[U32(&s[8])];  // 16 bytes, then 256 x r, g, b
+        if (pal.size() < 16 + 768) continue;
+        all[i].assign((size_t)p.w * p.h, 0xff00ff);
+        const uint8_t* q = &s[U32(&s[12 + 4 * size]) + 8];
+        for (int y = 0; *q != 5; q += 2) {  // 5: end
+            if (*q == 9) y += q[1];         // empty rows
+            if (*q != 4) continue;
+            int x = 0;  // a row: 1 = nothing, 2 = one colour n times (and a filler byte), 3 = n colours (to an even count)
+            const uint8_t* const end = q + q[1];
+            auto put = [&](uint8_t c) { all[i][(size_t)y * p.w + x++] = pal[16 + c * 3] << 16 | pal[17 + c * 3] << 8 | pal[18 + c * 3]; };
+            for (q += 2; q < end;) {
+                const int op = q[0], n = q[1];
+                q += 2;
+                if (op == 1) x += n;
+                for (int k = 0; op > 1 && k < n; ++k) put(q[op == 2 ? 0 : k]);
+                q += op == 1 ? 0 : op == 2 ? 2 : n + (n & 1);
+            }
+            q = end - 2, ++y;
+        }
+    }
+}
+
+// whether an image of w x h texels can hold p: its size, or for a sprite up to a square (the rows below it empty)
+static bool Holds(const Pic& p, uint32_t w, uint32_t h) {
+    int id, size;
+    return p.w == w && (p.h == h || (p.h < h && h <= w && IsSprite(p, id, size)));
+}
+
+static bool HasSize(uint32_t w, uint32_t h) {
+    for (auto& p : kPics)
+        if (Holds(p, w, h)) return true;
+    return false;
+}
+
+// Where the objects are that show pictures of kPics in the message boxes
+static const wchar_t* const kObjectFars[] = {
+    L"GameData\\Objects\\Objects.far", L"ExpansionShared\\ExpansionShared.far", L"ExpansionPack4\\ExpansionPack4.far",
+    L"ExpansionPack6\\ExpansionPack6.far"};
+
+// The pictures of the objects' files (BMP_ chunks, each a BMP file), by hash, into all (as Originals): the number in the
+// name is only for the reader, as the translations of a picture share it.
+static void ReadObjects(const std::wstring& game, std::vector<std::vector<uint32_t>>& all) {
+    std::string err;
+    for (const wchar_t* archive : kObjectFars)
+        tr::ReadFar(game + archive, [&](const std::string& name) {
+            for (auto& p : kPics)
+                if (!_strnicmp(p.name, name.c_str(), name.size()) && p.name[name.size()] == '\\') return true;
+            return false;
+        }, [&](const std::string&, std::vector<uint8_t>&& raw) {
+            Chunks(raw, [&](const char* type, int, std::vector<uint8_t>&& bmp) {
+                if (memcmp(type, "BMP_", 4) || bmp.size() < 54 || !HasSize(bmp[18] | bmp[19] << 8, bmp[22] | bmp[23] << 8)) return;
+                const uint64_t hash = Fnv(bmp);
+                for (size_t i = 0; i < all.size(); ++i) {
+                    uint32_t w, h;
+                    if (kPics[i].hash == hash && (!ReadBmp(bmp, w, h, all[i]) || w != kPics[i].w || h != kPics[i].h)) all[i].clear();
+                }
+            });
+        }, err);
+}
+
 // The archive's files for the pictures of kPics, checked by hash (texels empty: not the file the shapes were made for,
 // or a large logo they need is not)
 static const std::vector<std::vector<uint32_t>>& Originals(const std::wstring& farPath) {
@@ -720,16 +861,15 @@ static const std::vector<std::vector<uint32_t>>& Originals(const std::wstring& f
                     all[i].clear();
             }
         }, err);
+        const size_t up = farPath.rfind(L"UIGraphics\\");  // (the folder: the game's, with GameData next to it)
+        if (up != std::wstring::npos) {
+            ReadSprites(farPath.substr(0, up) + L"GameData\\Sprites.iff", all);
+            ReadObjects(farPath.substr(0, up), all);
+        }
         for (size_t i = 0; i < all.size(); ++i)  // a logo without its large one
-            if (!Parse(kPics[i].shapes).ok) all[i].clear();
+            if (strstr(kPics[i].shapes, ":T ") && !Parse(kPics[i].shapes).ok) all[i].clear();
     }
     return all;
-}
-
-static bool HasSize(uint32_t w, uint32_t h) {
-    for (auto& p : kPics)
-        if (p.w == w && p.h == h) return true;
-    return false;
 }
 
 // whether an uploaded texel q (4 bytes, alpha last; bgr: blue first) shows the archive's colour c: within 8 (the game
@@ -739,28 +879,35 @@ static bool Same(uint32_t c, const uint8_t* q, bool bgr) {
     return q[3] == 255 && abs(q[bgr ? 2 : 0] - (int)(c >> 16)) <= 8 && abs(q[1] - (int)(c >> 8 & 255)) <= 8 && abs(q[bgr ? 0 : 2] - (int)(c & 255)) <= 8;
 }
 
-// a quick look before Find, as other images have these sizes too: whether the middle row of an upload (row h / 2) shows
-// at least half of a picture's
+// a quick look before Find, as other images have these sizes too: whether one row of an upload (h / 4) shows at
+// least half of a picture's texels there
 static bool RowFits(const std::wstring& farPath, const uint8_t* row, uint32_t w, uint32_t h, bool bgr) {
     const auto& all = Originals(farPath);
     for (size_t i = 0; i < all.size(); ++i) {
-        if (kPics[i].w != w || kPics[i].h != h || all[i].empty()) continue;
-        uint32_t same = 0;
-        for (uint32_t x = 0; x < w; ++x) same += Same(all[i][(size_t)(h / 2) * w + x], &row[x * 4], bgr);
-        if (same * 2 >= w) return true;
+        if (!Holds(kPics[i], w, h) || all[i].empty()) continue;
+        uint32_t same = 0, n = 0, empty = 0;  // n: the texels the picture has there (some rows have none)
+        for (uint32_t x = 0; x < w; ++x) {
+            const uint32_t c = all[i][(size_t)(h / 4) * w + x];
+            const bool is = Same(c, &row[x * 4], bgr);
+            if (c == 0xff00ff) empty += is;
+            else ++n, same += is;
+        }
+        if (n ? same * 2 >= n : empty == w) return true;
     }
     return false;
 }
 
 // which picture an upload shows (src: its texels); nullptr = none; note then says how near the best of that size came
+// (empty: not near, some other image)
 static const Pic* Find(const std::wstring& farPath, const uint8_t* src, uint32_t w, uint32_t h, bool bgr, std::string& note) {
     const auto& all = Originals(farPath);
     size_t best = SIZE_MAX;
     for (size_t i = 0; i < all.size(); ++i) {
-        if (kPics[i].w != w || kPics[i].h != h || all[i].empty()) continue;
+        if (!Holds(kPics[i], w, h) || all[i].empty()) continue;
         size_t bad = 0, first = 0;
-        for (size_t t = 0; t < all[i].size(); ++t) {
-            const uint32_t c = all[i][t];
+        auto at = [&](size_t t) { return t < all[i].size() ? all[i][t] : 0xff00ffu; };
+        for (size_t t = 0; t < (size_t)w * h; ++t) {
+            const uint32_t c = at(t);
             if (!Same(c, &src[t * 4], bgr) && !bad++) first = t;
         }
         if (!bad) return &kPics[i];
@@ -769,11 +916,12 @@ static const Pic* Find(const std::wstring& farPath, const uint8_t* src, uint32_t
             char b[200];
             const uint8_t* q = &src[first * 4];
             snprintf(b, sizeof b, "nearest %s: %u texels differ, the first at %u,%u: file %06X, upload %02X %02X %02X %02X", kPics[i].name,
-                     (unsigned)bad, (unsigned)(first % w), (unsigned)(first / w), all[i][first], q[0], q[1], q[2], q[3]);
+                     (unsigned)bad, (unsigned)(first % w), (unsigned)(first / w), at(first), q[0], q[1], q[2], q[3]);
             note = b;
         }
     }
-    if (best == SIZE_MAX) note = "UIGraphics.far has none of the known pictures of this size";
+    if (best == SIZE_MAX) note = "the game's files have none of the known pictures of this size";
+    else if (best * 2 > (size_t)w * h) note.clear();
     return nullptr;
 }
 

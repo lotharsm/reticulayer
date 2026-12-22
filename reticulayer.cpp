@@ -295,6 +295,11 @@ static VkPipeline OnDraw(DeviceData* dd, VkCommandBuffer cb, VkPipeline* restore
                 const bool even = !(mx > 0 && my > 0 && fabsf(mx - my) >= 0.01f * m);
                 const uint32_t q = even ? ScaleQ(m) : 0;
                 twinQ = q;
+                // a button is drawn in three parts, the middle stretched to the length of its text: a picture's stretched
+                // part reads the twin of its even ones if one axis has their scale
+                static uint32_t picQ = 0;
+                if (picture && q) picQ = q;
+                else if (picture && !even && (ScaleQ(mx) == picQ || ScaleQ(my) == picQ)) twinQ = picQ;
                 if (m < kMinScale) picFiltered = false;
                 // the UI scale is taken only from text drawn straight into a full-size target: text inside a panel
                 // twin (panel_scale=) is magnified by the twin's own scale and would only confirm it. An atlas not

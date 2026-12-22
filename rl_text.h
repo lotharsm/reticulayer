@@ -1,4 +1,4 @@
-// rl_text.h: text_redraw= (font atlas twins), ui_redraw= (twins of known UI pictures).
+// rl_text.h: text_redraw= (font atlas twins), ui_redraw= (twins of known UI pictures and speech bubbles).
 // Part of reticulayer.cpp's one translation unit, included there only.
 #pragma once
 
@@ -140,17 +140,16 @@ static std::string BuildTwin(DeviceData* dd, VkCommandBuffer cb, uint64_t img, u
     if (!as.pic) MakeTwinPixels(as.px.data(), as.w, as.h, q, px);  // a picture is drawn whole, without the game's texels
     std::string note;
     if (as.pic) {
-        // the drawings at the last scale: some take 0.2 s, and the game may upload a picture again as a new image
-        static std::map<const pr::Pic*, std::vector<uint8_t>> drawn;
-        static uint32_t drawnQ = 0;
-        if (drawnQ != q) drawn.clear(), drawnQ = q;
-        std::vector<uint8_t>& d = drawn[as.pic];
+        // the drawings, kept: some take 0.2 s, and the game may upload a picture again as a new image
+        static std::map<std::pair<const pr::Pic*, uint32_t>, std::vector<uint8_t>> drawn;
+        std::vector<uint8_t>& d = drawn[{as.pic, q}];
         const ULONGLONG t0 = GetTickCount64();
         if (d.empty() && !pr::Draw(*as.pic, as.px.data(), QS(q), d, nullptr)) {
             as.pic = nullptr, as.failed = true;
             return "WARNING UI redraw: shapes not readable";
         }
         px = d;
+        px.resize((size_t)W * H * 4);  // (a bubble may be less high than its image)
         snprintf(b, sizeof b, "picture %s, drawn in %llu ms", as.pic->name, (unsigned long long)(GetTickCount64() - t0));
         note = b;
     } else if (g_redraw == kRedrawFonts) {
@@ -315,9 +314,20 @@ static std::string MakeTwin(DeviceData* dd, VkCommandBuffer cb, VkBuffer buf, Vk
     const uint8_t* const up = mapped ? mi->second.ptr + (at - mi->second.off) : nullptr;
     const std::wstring farPath = g_dllDir + L"\\UIGraphics\\UIGraphics.far";
     const bool bgr = im.fmt == VK_FORMAT_B8G8R8A8_UNORM || im.fmt == VK_FORMAT_B8G8R8A8_SRGB;
+    static bool counted = false;
+    if (pic && !counted) {
+        counted = true;
+        size_t gone = 0;
+        for (auto& o : pr::Originals(farPath)) gone += o.empty();
+        if (gone) {
+            snprintf(b, sizeof b, "WARNING UI redraw: %u of the %u known pictures are not in the game's files, or changed: they keep their look",
+                     (unsigned)gone, (unsigned)pr::Originals(farPath).size());
+            g_deferLog.push_back(b);
+        }
+    }
     std::vector<uint8_t> src(im.w * 4);
     // (this memory is slow to read: other images of a picture's size are told by one row)
-    if (mapped && !atlas && SafeCopy(src.data(), up + (size_t)rl * (im.h / 2) * 4, src.size()) &&
+    if (mapped && !atlas && SafeCopy(src.data(), up + (size_t)rl * (im.h / 4) * 4, src.size()) &&
         !pr::RowFits(farPath, src.data(), im.w, im.h, bgr))
         return "";
     src.resize((size_t)need);
@@ -333,6 +343,7 @@ static std::string MakeTwin(DeviceData* dd, VkCommandBuffer cb, VkBuffer buf, Vk
         std::string why;
         as.pic = pr::Find(farPath, as.px.data(), im.w, im.h, bgr, why);
         if (!as.pic && !atlas) {
+            if (why.empty()) return "";
             static std::set<uint64_t> told;  // once per size
             if (!told.insert((uint64_t)im.w << 32 | im.h).second) return "";
             snprintf(b, sizeof b, "WARNING UI redraw: I%d %ux%u keeps its look (", im.id, im.w, im.h);

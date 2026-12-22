@@ -1550,6 +1550,67 @@ int main(int argc, char** argv) {
         if ((r = vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE))) return r;
         return vkDeviceWaitIdle(dev);
     };
+    // ui_redraw=1: a picture from the game's files (picture.bin, .bin2, .bin3: trtest writes them, the image as the game
+    // uploads it and its drawing), drawn at 3x by pipe: the target rows must be exactly the redrawn twin (made at the
+    // start of a command buffer after the first draw). gain: what the shader multiplies red and blue, and green, by.
+    // rowPtr (rowVbs' vertices, struct V): then twice as wide too, as the middle part of a button: the same twin.
+    // Without the file: nothing.
+    auto pictureCheck = [&](const char* name, const char* tag, VkPipeline pipe, VkPipeline other, VkPipelineLayout layout, VkBuffer vb,
+                            const VkBuffer* rowVbs, float gainRB, float gainG, void* const* rowPtr = nullptr) -> int {
+        char fn[MAX_PATH];
+        snprintf(fn, sizeof fn, "%s\\%s", argv[1], name);
+        FILE* f = nullptr;
+        if (fopen_s(&f, fn, "rb") || !f) return 0;
+        uint32_t wh[2] = {};
+        bool ok = fread(wh, 4, 2, f) == 2 && wh[0] && wh[0] < 1024 && wh[1] && wh[1] < 512;
+        const int w = (int)wh[0], h = (int)wh[1];
+        std::vector<uint8_t> up((size_t)w * h * 4), big(up.size() * 9);
+        ok = ok && fread(up.data(), 1, up.size(), f) == up.size() && fread(big.data(), 1, big.size(), f) == big.size();
+        fclose(f);
+        // the file is blue first, the test's images red first
+        for (auto* v : {&up, &big})
+            for (size_t i = 0; i < v->size(); i += 4) std::swap((*v)[i], (*v)[i + 2]);
+        VkImage ip;
+        VkImageView vp;
+        CHECK(makeImage(w, h, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, &ip, &vp));
+        CHECK(upload(ip, up, w, h));
+        float mat[16];
+        memcpy(mat, identity, sizeof mat);
+        mat[0] = 3.0f * w / W;
+        cur = Draw{pipe, other, layout, &set, 1, vb, VK_SHADER_STAGE_VERTEX_BIT, 64, mat, rowVbs};
+        writeSet(vp);
+        for (int rep = 0; rep < 3; ++rep) CHECK(render(img));
+        // each row's quad one texel and three target rows high, so that the layer can measure 3x on that axis
+        auto spread = [&](float half) {
+            for (int row = 0; row < 3; ++row)
+                for (int k = 0; k < 6; ++k) ((V*)rowPtr[row])[k].uv[1] = rowV[row] + (quad[k].pos[1] < 0 ? -half : half);
+        };
+        for (int stretch = 1; stretch <= (rowPtr ? 2 : 1); ++stretch) {
+            mat[0] = 3.0f * w * stretch / W;
+            if (stretch > 1) {
+                mat[5] = 3;
+                spread(0.5f / h);
+                CHECK(render(img));
+                spread(0);
+            }
+            const float x0 = W / 2.0f - w * 1.5f * stretch;
+            int bad = 0;
+            for (uint32_t row = 0; row < H; row += 2)
+                for (uint32_t x = 0; x < W; ++x) {
+                    const int tx = (int)floorf((x + 0.5f - x0) / stretch), ty = (int)floorf(rowV[row] * h * 3);
+                    for (int ch = 0; ch < 4; ++ch) {
+                        const float v = tx < 0 || tx >= w * 3 ? 0 : big[((size_t)ty * w * 3 + tx) * 4 + ch] * (ch == 3 ? 1 : ch == 1 ? gainG : gainRB);
+                        bad += abs(img[(row * W + x) * 4 + ch] - (int)lroundf(std::min(v, 255.0f))) > 1;
+                    }
+                }
+            ok = ok && !bad;
+            printf("%-15s %dx%d at %dx3: target rows exactly the redrawn picture (%d channels off) -> %s\n", tag, w, h, 3 * stretch, bad, bad ? "FAIL" : "ok");
+        }
+        cur.push = identity;
+        failures += !ok;
+        return 0;
+    };
+
     // spcache: the #26 copies through the layer. Sprites are drawn with the game's #30/#26 (premultiplied blend, depth
     // test and write, a depth range per vertex) into a 3840x720 colour and D32 depth target, three times with the same
     // draws: frame A on the patched twin (no copies yet: they are asked for), frames B and C reading the copies where a
@@ -2030,12 +2091,12 @@ int main(int argc, char** argv) {
         CHECK(makeImage(128, 1, su2, &t128, &v128));
         CHECK(upload(t128, l128, 128, 1));
         VkBuffer rowVbU[3];
+        void* rowVbUPtr[3];
         for (int row = 0; row < 3; ++row) {
             V qv[6];
             for (int k = 0; k < 6; ++k) qv[k] = V{{quad[k].pos[0], quad[k].pos[1], 0}, {1, 1, 1, 1}, {quad[k].uv[0], rowV[row]}};
-            void* ptr;
-            CHECK(makeBuffer(sizeof qv, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &rowVbU[row], &ptr));
-            memcpy(ptr, qv, sizeof qv);
+            CHECK(makeBuffer(sizeof qv, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &rowVbU[row], &rowVbUPtr[row]));
+            memcpy(rowVbUPtr[row], qv, sizeof qv);
         }
         CHECK(vkResetDescriptorPool(dev, pool, 0));
         CHECK(allocSet());
@@ -2302,48 +2363,8 @@ int main(int argc, char** argv) {
                        bad ? "FAIL" : "ok");
             }
         }
-        // ui_redraw=1: UI pictures from the game's archive (picture.bin and picture.bin2, trtest writes them), drawn at
-        // 3x: the target rows must be exactly the redrawn twin (made at the start of a command buffer after the first
-        // draw)
-        for (const char* name : {"picture.bin", "picture.bin2"}) {
-            char fn[MAX_PATH];
-            snprintf(fn, sizeof fn, "%s\\%s", argv[1], name);
-            FILE* f = nullptr;
-            if (!fopen_s(&f, fn, "rb") && f) {
-                uint32_t wh[2] = {};
-                bool ok = fread(wh, 4, 2, f) == 2 && wh[0] && wh[0] < 1024 && wh[1] && wh[1] < 512;
-                const int w = (int)wh[0], h = (int)wh[1];
-                std::vector<uint8_t> up((size_t)w * h * 4), big(up.size() * 9);
-                ok = ok && fread(up.data(), 1, up.size(), f) == up.size() && fread(big.data(), 1, big.size(), f) == big.size();
-                fclose(f);
-                // the file is blue first, the test's images red first
-                for (auto* v : {&up, &big})
-                    for (size_t i = 0; i < v->size(); i += 4) std::swap((*v)[i], (*v)[i + 2]);
-                VkImage ip;
-                VkImageView vp;
-                CHECK(makeImage(w, h, su2, &ip, &vp));
-                CHECK(upload(ip, up, w, h));
-                float mat[16];
-                memcpy(mat, identity, sizeof mat);
-                mat[0] = 3.0f * w / W;
-                cur = Draw{pipeTarget, pipeOther, pl, &set, 1, vbuf, VK_SHADER_STAGE_VERTEX_BIT, 64, mat, rowVbU};
-                writeSet(vp);
-                for (int rep = 0; rep < 3; ++rep) CHECK(render(img));
-                cur.push = identity;
-                const float x0 = W / 2.0f - w * 1.5f;
-                int bad = 0;
-                for (uint32_t row = 0; row < H; row += 2)
-                    for (uint32_t x = 0; x < W; ++x) {
-                        const int tx = (int)floorf(x + 0.5f - x0), ty = (int)floorf(rowV[row] * h * 3);
-                        for (int ch = 0; ch < 4; ++ch)
-                            bad += abs(img[(row * W + x) * 4 + ch] - (tx < 0 || tx >= w * 3 ? 0 : big[((size_t)ty * w * 3 + tx) * 4 + ch])) > 1;
-                    }
-                ok = ok && !bad;
-                failures += !ok;
-                printf("%-15s %dx%d at 3x: target rows exactly the redrawn picture (%d channels off) -> %s\n", "21 picture", w, h, bad,
-                       ok ? "ok" : "FAIL");
-            }
-        }
+        for (const char* name : {"picture.bin", "picture.bin2"})
+            if (pictureCheck(name, "21 picture", pipeTarget, pipeOther, pl, vbuf, rowVbU, 1, 1, rowVbUPtr)) return 1;
         for (int s = 0; s < 2; ++s) {
             const bool straight = s == 1;
             const VkPipeline tgt = straight ? pipeTargetS : pipeTarget, oth = straight ? pipeOtherS : pipeOther;
@@ -3797,6 +3818,16 @@ int main(int argc, char** argv) {
                 VkPipeline p23;
                 CHECK(vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &gpci, nullptr, &p23));
                 printf("game pipeline #30/#23 created\n");
+                if (fsrMode) {  // a redrawn speech bubble instead of its filter
+                    VkBuffer rows[3];
+                    for (int row = 0; row < 3; ++row) {
+                        for (int k = 0; k < 6; ++k) q[k].uv[1] = rowV[row] + 0.001f;  // (at a row boundary of the drawing otherwise)
+                        void* ptr;
+                        CHECK(makeBuffer(sizeof q, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &rows[row], &ptr));
+                        memcpy(ptr, q, sizeof q);
+                    }
+                    if (pictureCheck("picture.bin3", "23 bubble", p23, p23, pl26, vb26, rows, 263 / 255.0f, 259 / 255.0f)) return 1;  // (as #23 does)
+                }
             }
 
             // Pass 11: the game's #32/#31 (terrain). Colour in set 0, R8_UINT in set 1: a texel is discarded

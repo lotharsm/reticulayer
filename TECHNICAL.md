@@ -209,10 +209,14 @@ if that fails, an installed Comic Sans MS is used. `text_redraw_simoleon` draws 
 
 ### UI pictures (`ui_redraw`)
 
-Key `ui_redraw`; `ui_redraw=0` turns it off. 124 pictures are drawn again from shapes at the UI scale:
+Key `ui_redraw`; `ui_redraw=0` turns it off. 279 pictures are drawn again from shapes at the UI scale, and the speech
+bubbles (below):
 
 - the control panel in live mode: its buttons, the six tabs and the mood tab, the frame, the arm, the mood bars and the
   panel's background `PanelBack` (33);
+- what the live mode panels show (48): the 19 interests, the sort buttons, the symbols of the 22 careers and of fame,
+  the smileys and hearts, the skill, interest, relationship, job, fame and house bars, and the red cross of the action
+  queue;
 - the control panel in the other modes (48): the arms of Buy, Build, Camera and Options, the thin lines between the
   panel's parts, the build tools with undo and redo, the terrain, pool, water and roof tools and the empty frame around
   a roof pattern, the options symbols with the check box, the round choice button and the slider, and the two scroll
@@ -221,33 +225,60 @@ Key `ui_redraw`; `ui_redraw=0` turns it off. 124 pictures are drawn again from s
   Magic Town, the 13 filter buttons, the arrows, the internet button, the picture of the number 1, the five bars
   behind the buttons, the logo in English, German, French and Spanish, and the Vacation Island badge that pulses over a
   house (42);
-- the Vacation Island logo in message boxes (1).
+- the Vacation Island logo in message boxes (1);
+- the other pictures in message boxes and help texts (100): the large symbols of the 22 careers and of fame (2), the
+  options (18), the build tools (9), four of the neighborhood and of the game's end, and 67 that belong to objects: the
+  help system (34), the tutorial with its five logos (26), the phone (2), the hotel (1), Studio Town (1), Magic Town
+  (1) and the neighborhood's help (2);
+- the parts that message boxes and lists are made of (7): the button `WinBtn`, the check box `WinChk`, the scroll bar
+  `WinScrol`, the close box, the family list's scroll bar, the neighborhood's large button and the slanted OK button.
 
-`uipictures.h` holds the shapes as paths in texels, without colours: each shape's colour is solved from the picture
-itself (least squares, so that the drawing averaged per texel gives the picture), which also gives every button state
-its own. For the shaded parts (`PanelBack`, the bars, and the piece of the bar that each of its buttons contains) only
-the outline is a shape: the shading is the picture itself, smoothly enlarged, with its dithering averaged out along the
-row. The Vacation Island logo keeps the soft shading inside its shapes the same way, each shape from its own texels.
-57 buttons (`#` in their shapes) get a thin edge half a texel wide: in the originals the outermost texels are blended
-with the panel the button was painted on, which reads as a dark outline on anything lighter, most visibly around
-disabled buttons.
+The pictures of objects are not in `UIGraphics.far`: each is a `BMP_` chunk (a whole BMP file) in the object's `.iff`
+file. The layer reads the seven files it needs from `GameData\Objects\Objects.far`, `ExpansionShared.far`,
+`ExpansionPack4.far` and `ExpansionPack6.far` and takes the chunks whose hash is known; `uipictures.h` calls them
+`<file>.iff\<number>.bmp` (the five languages of the tutorial's logo share a number). Copies of the same picture in
+other objects are found too, as an upload is compared by its colours.
+
+`uipictures.h` holds the shapes as paths in texels (`picredraw.h` explains how they are written), without colours: each
+shape's colour is solved from the picture itself (least squares, so that the drawing averaged per texel gives the
+picture), which also gives every button state its own. For the shaded parts (`PanelBack`, the bars, and the piece of the
+bar that each of its buttons contains) only the outline is a shape: the shading is the picture itself, smoothly
+enlarged, with its dithering averaged out along the row. The Vacation Island logo keeps the soft shading inside its
+shapes the same way, each shape from its own texels. 85 pictures (`#` in their shapes) get a thin edge half a texel
+wide: in the originals the outermost texels are blended with the panel the picture was painted on, which reads as a dark
+outline on anything lighter, most visibly around disabled buttons.
 
 The logo's letters have no shapes of their own (only the English ™ has): the game's setup screens (`Other\setup.bmp` and
 its language versions in the same archive) show it ten times as large, so the layer reads the letters' outlines from
-there (the mostly white areas ringed in red) and places them as in the small picture. If that file is missing or
-changed, the logo keeps the upscale filter.
+there (the mostly white areas ringed in red) and places them as in the small picture. The tutorial's logos do the same.
+If that file is missing or changed, the logo keeps the upscale filter.
 
 When the game uploads an image with the size of such a picture, the layer compares it with the BMP in the game's
-`UIGraphics.far`. Only if that file is the one the shapes were made for, and the image shows it (each colour within 8 of
+files. Only if that file is the one the shapes were made for, and the image shows it (each colour within 8 of
 255), does the image get a twin with the drawing; draws read it as text draws read theirs: with the game's own shader,
 so neither the upscale filter nor the sharpening runs on a redrawn picture (only in frames drawn before its twin is
 ready; the summary counts such draws). Anything else (other pictures, changed graphics) keeps the upscale filter, and
 the log says once per size how a picture that nearly fits differed (other images of such a size are told by one row).
+The game draws a button in three parts and stretches the middle one, a single column of texels, to the length of the
+text: such a part, stretched along one axis, reads the twin that the picture's even parts read.
 Pipelines that blend straight alpha are left out, since the twin is premultiplied. Some bars are as wide as a font
 atlas: a known picture is never taken for text (a changed bar gets the log line of an atlas without a font instead).
 
-Not redrawn: the symbols of the Buy catalog, `UniversalBack` (the upscale filter already shows it smooth, as its edges
-are soft), the Japanese logo (no large version of it exists) and the map.
+The speech, thought and scream bubble and the red cross over a symbol ("not") are done the same way, each at the closest
+and the middle zoom (8 pictures). They come from `GameData\Sprites.iff` (sprites 100 to 103, checked by hash), are drawn
+on the lot with `#23`, and get their twin at the scale measured there. Their uploads may be padded with empty rows up to
+a square. `#23` then multiplies red and blue by 263/255 and green by 259/255, since the game uploads sprites with
+colours cut to 5 and 6 bits. What a bubble shows is drawn separately and keeps its filter. The world copy's edge
+smoothing still runs over the bubbles.
+
+Reading the files takes about 0.2 seconds, once, when the first such image is uploaded. Drawing a picture takes up to
+0.4 seconds at 3x (the sheet with the large career symbols; most take under 0.1), once per upload.
+
+Not redrawn: the symbols of the Buy catalog, the frames of message boxes (soft already) and photo-like pictures of
+objects in them (the trolley bus, the limousine, the aquarium and others), the game's grey default sliders, drop-down
+list and dialog edge (nothing found that shows them), the family and Create-a-Sim screens, the camera and album, the red
+crosshair `TrackingTarget`, `UniversalBack` (the upscale filter already shows it smooth, as its edges are soft), the
+Japanese logo (no large version of it exists) and the map.
 
 ### UI panels (`panel_scale`)
 
@@ -351,7 +382,7 @@ the values the proxy writes as the second line of `reticulayer_proxy.log`, plus 
 
 | Part | Relies on | Build A | Build B |
 |---|---|---|---|
-| `res_1080_15x` (proxy) | the import `EnumDisplayMonitors` and the mode list its callback fills | the game's list function, run on its own, gave a list in which only 1920x1080 was changed (2026-12-22); not yet run in game in this form; the earlier code patch: the 1.5x UI at 1920x1080 (2026-12-10) | not yet run in game in this form; the earlier code patch was applied (log, 2026-12-19) |
+| `res_1080_15x` (proxy) | the import `EnumDisplayMonitors` and the mode list its callback fills | in game under Proton: the 1.5x UI at 1920x1080, confirmed working (2026-12-22); not yet run in game on Windows in this form; the game's list function, run on its own, gave a list in which only 1920x1080 was changed (2026-12-22); the earlier code patch: the 1.5x UI at 1920x1080 (2026-12-10) | not yet run in game in this form; the earlier code patch was applied (log, 2026-12-19) |
 | `fast_sprites` (proxy) | the sprite conversion, the colour-key test and its thunk (`.text`) | in game: 0 pixels differ from the game's conversion (2026-12-13, again 2026-12-17) | in game: 0 pixels differ (2026-12-19) |
 | `native_res` (proxy) | the default mode name (`.rdata`) and the fallback that gives it (`.text`) | in game under Proton: the first start at the screen's resolution (2026-12-18); both found once, at VA 0x97EDAC and 0x4325E0 (2026-12-18) | in game on Windows: the first start at the screen's 1920x1080, confirmed working (2026-12-19) |
 | SimsModLoader call (proxy) | a `ret` byte in `.text`, the `winmm` import `timeGetTime` | in game with SimsModLoader 1.4.7: every mod loads (2026-12-12) | not tested |
@@ -431,7 +462,7 @@ game's bytes. Measured 2026-12-13 at 4K on the Mayer lot (zooming across all lev
 | Key | Read by | Effect of `0` |
 |---|---|---|
 | `enabled` | the layer, when the game creates its device | the filters start off (Ctrl+F11 still turns them on), and `panel_scale` is off |
-| `ui_redraw` | the layer, when the game creates its device | the control panel's and the neighborhood screens' pictures go through the upscale filter |
+| `ui_redraw` | the layer, when the game creates its device | the pictures of the control panel, the neighborhood screens and the message boxes go through the upscale filter, the speech bubbles through the one of `#23` |
 | `res_1080_15x` | the proxy, at start | the 1920x1080 setting keeps the game's small 1x UI |
 | `native_res` | the proxy, at start | with no resolution saved, the game starts at 1024x768 |
 | `fast_sprites` | the proxy, at start | the game converts its sprite pixels itself |
@@ -470,7 +501,7 @@ the feature's full value (shader lists, strengths, fixed values); a missing key 
 | `upscale_branch` | skip the filter where not magnified | `upscale` |
 | `text_redraw` | UI text from the font outline | `upscale` (its twin is what the draws bind) |
 | `text_redraw_simoleon` | the Simoleon from its own outline | `text_redraw` |
-| `ui_redraw` | known UI pictures from shapes | `text_redraw` |
+| `ui_redraw` | known UI pictures and speech bubbles from shapes | `text_redraw`; the bubbles also `smooth` for `#23` |
 | `panel_scale` | small UI targets at the UI scale | |
 | `edge_aa` | edge smoothing on the world copy | |
 | `edge_aa_energy` | energy-weighted tensor | `edge_aa` |
@@ -584,7 +615,8 @@ script also checks the layer's log for the expected lines. The setups cover:
 
 `trtest.exe selftest` then redraws the game's fonts at whole and fractional scales and checks the Simoleon; it needs the
 game's `UIGraphics\UIGraphics.far` one folder up and is skipped without it. The same goes for `trtest.exe pictures`,
-which finds and redraws every picture of `uipictures.h` and hands one to `ovtest` to draw through the layer.
+which finds and redraws every picture of `uipictures.h` and hands three (one of them a speech
+bubble) to `ovtest` to draw through the layer; it also needs `GameData\Sprites.iff` and the four object archives.
 `ratest.exe` runs the proxy's `fast_sprites` check against a stand-in for the game's conversion, the code search on
 made-up code, `res_1080_15x` on a made-up mode list, and `native_res`: its names for a few screen sizes, and both its steps on
 `ratest.exe` itself (a copy of the game's fallback function). The run ends with `ALL TESTS PASSED`.
