@@ -90,7 +90,8 @@ Enlarged three times.
 - **Sharper pictures.** Objects, the neighborhood, buttons and icons stay sharp when they are made bigger.
 - **Clean speech bubbles.** Speech and thought bubbles and the little pictures in them are drawn fresh with smooth
   outlines.
-- **Crisp text.** Every letter is drawn fresh at the right size for your screen, in the game's own font.
+- **Crisp text.** Every letter is drawn fresh at the right size for your screen, in a font that closely matches the
+  game's.
 - **A sharper interface.** The buttons and symbols of the control panel (with the Buy catalog, the camera and the
   album), of the neighborhood and family screens and of message boxes are drawn fresh with smooth lines. Photos and
   painted pictures stay as they are. Small panels such as the clock and the needs are sharp too.

@@ -204,9 +204,10 @@ static bool StartGdiplus() {
     return state == 1;
 }
 
-// The outline font: the vendored comic.ttf, from memory (SetFontMemory: reticulayer.dll carries it as a resource) or from a
-// file (SetFontFile: trtest), loaded privately (not installed in Windows), else Comic Sans MS as installed. Set one
-// before the first Redraw; the memory wins.
+// The outline font: the vendored Comic Relief (made to the metrics of Comic Sans MS, the font of the bitmaps), from
+// memory (SetFontMemory: reticulayer.dll carries it as a resource) or from a file (SetFontFile: trtest), loaded
+// privately (not installed in Windows), else Comic Sans MS as installed. Set one before the first Redraw; the memory
+// wins.
 static std::wstring& FontFile() {
     static std::wstring path;
     return path;
@@ -229,11 +230,11 @@ static const Gdiplus::FontFamily* OutlineFamily(std::string& src) {
         static Gdiplus::FontFamily vendored;
         std::string why;
         const bool mem = FontMemory().first && FontMemory().second;
-        const char* what = mem ? "embedded comic.ttf" : "vendored comic.ttf";
+        const char* what = mem ? "embedded Comic Relief" : "vendored Comic Relief";
         if (!mem && FontFile().empty()) {
             why = "no vendored font set";
         } else if (!mem && GetFileAttributesW(FontFile().c_str()) == INVALID_FILE_ATTRIBUTES) {
-            why = "vendored comic.ttf not found";
+            why = "vendored Comic Relief not found";
         } else {
             pfc = new Gdiplus::PrivateFontCollection;
             INT found = 0;
@@ -245,8 +246,8 @@ static const Gdiplus::FontFamily* OutlineFamily(std::string& src) {
             } else {
                 WCHAR name[LF_FACESIZE] = {};
                 vendored.GetFamilyName(name);
-                if (wcscmp(name, L"Comic Sans MS") || !vendored.IsStyleAvailable(Gdiplus::FontStyleRegular))
-                    why = std::string(what) + " is not Comic Sans MS regular";
+                if (wcscmp(name, L"Comic Relief") || !vendored.IsStyleAvailable(Gdiplus::FontStyleRegular))
+                    why = std::string(what) + " is not Comic Relief regular";
                 else
                     fam = &vendored, from = what;
             }
@@ -264,9 +265,9 @@ static const Gdiplus::FontFamily* OutlineFamily(std::string& src) {
 }
 
 // The game's Simoleon sign: code 0x24 ('$') in the Western and Polish fonts is an S with a closed oval in the middle,
-// not a dollar sign (the Russian fonts have a real '$' there). Comic Sans has no such glyph: RenderChar draws kSimoleon
-// from this outline (modelled on the game's bitmaps, text_redraw_simoleon=1), in 1/2048 em, y up from the baseline. Two
-// closed curves, the S and its hole: a start point, then a control point and an end point per piece.
+// not a dollar sign (the Russian fonts have a real '$' there). The outline font has no such glyph: RenderChar draws
+// kSimoleon from this outline (modelled on the game's bitmaps, text_redraw_simoleon=1), in 1/2048 em, y up from the
+// baseline. Two closed curves, the S and its hole: a start point, then a control point and an end point per piece.
 static const wchar_t kSimoleon = 0xE000;  // (a code no font uses)
 static const int kSimoleonS = 143;        // the points of the S; the rest: the hole
 static const short kSimoleonOutline[][2] = {
@@ -477,7 +478,7 @@ static void SmoothCellFrac(const Font& f, const Glyph& g, uint32_t cx, uint32_t 
 // game shows only the cell, so that ink would be cut off flat. The render is made on a canvas with a margin; where the
 // ink (subsample rows / columns with any visible coverage, 0.03 or more: a higher cut leaves the soft edge outside, a
 // flat rim on round tops) passes a cell edge by at most maxOver, it is mapped back inside: per axis, the ink's extent is
-// stretched linearly onto its part inside the cell (a squeeze of a few percent).
+// stretched linearly onto its part inside the cell (a squeeze of up to about 15 percent).
 struct CellFit {
     float ax = 1, bx = 0, ay = 1, by = 0;  // canvas source = a * destination + b, per axis (subsample units)
     bool squeezed = false;
@@ -536,9 +537,10 @@ struct Report {    std::string font;
 
 // px: the atlas at scale sc (Scaled(w, sc) x Scaled(h, sc) texels), already holding the nearest copy; redrawn cells are
 // overwritten (fractional scales: see FracAcc). gate: largest mean
-// fit error for a glyph to be redrawn. simoleon: code 0x24 may be drawn as kSimoleon (when its
-// fit is under the gate and better than the '$' outline's; its y is searched within 1 px of the font's baseline, as the
-// sign's height is the game's, not a Comic Sans metric).
+// fit error for a glyph to be redrawn; 1.5 times that in a font whose letters fit well (Comic Relief's C, E, Q and R
+// differ a little from the bitmaps', while the bold and shadowed fonts miss as a whole). simoleon: code 0x24 may be
+// drawn as kSimoleon (when its fit is under the gate and better than the '$' outline's; its y is searched within 1 px
+// of the font's baseline, as the sign's height is the game's, not a Comic Sans metric).
 static bool Redraw(const std::vector<Font>& fonts, const uint8_t* src, uint32_t rl, uint32_t w, uint32_t h, float sc,
                    float gate, std::vector<uint8_t>& px, Report& rep, std::string& err, bool simoleon = false) {
     LARGE_INTEGER t0, t1, fq;
@@ -568,13 +570,13 @@ static bool Redraw(const std::vector<Font>& fonts, const uint8_t* src, uint32_t 
         return false;
     }
     const Gdiplus::FontFamily& fam = *famp;
-    // priors for the origin (px from the box's top left plus the bearing / top offset): Comic Sans MS at this em
+    // priors for the origin (px from the box's top left plus the bearing / top offset): the outline font at this em
     const float A0 = 0.04f * f.em, B0 = -0.246f * f.em;
     std::vector<Fit8> fits(place.size());
     std::vector<wchar_t> uni(place.size());
     const int R = (std::max)(12, (int)lroundf(f.em * 0.4f));  // search: +-1.5 px, +-5% of the em for big fonts
     // pass 1: letters give the font's baseline (median); x per glyph
-    std::vector<float> As, Bs;
+    std::vector<float> As, Bs, Es;
     for (size_t i = 0; i < place.size(); ++i) {
         const Glyph& g = *place[i].g;
         uni[i] = Unicode(f, g.ch);
@@ -588,7 +590,7 @@ static bool Redraw(const std::vector<Font>& fonts, const uint8_t* src, uint32_t 
                 double e = fits[i].Err(f, g, dx, dy);
                 if (e < be) be = e, bx = dx, by = dy;
             }
-        As.push_back(A0 + bx / 8.0f), Bs.push_back(B0 + by / 8.0f);
+        As.push_back(A0 + bx / 8.0f), Bs.push_back(B0 + by / 8.0f), Es.push_back((float)be);
     }
     if (Bs.size() < 10) {
         err = "too few letters to place the glyphs";
@@ -596,6 +598,8 @@ static bool Redraw(const std::vector<Font>& fonts, const uint8_t* src, uint32_t 
     }
     std::sort(As.begin(), As.end());
     std::sort(Bs.begin(), Bs.end());
+    std::sort(Es.begin(), Es.end());
+    const float wide = Es[Es.size() / 2] <= gate * 2 / 3 ? gate * 1.5f : gate;
     rep.A = As[As.size() / 2], rep.B = Bs[Bs.size() / 2];
     const int dyB = (int)lroundf((rep.B - B0) * 8), dxA = (int)lroundf((rep.A - A0) * 8);
     // pass 2: every glyph on the font's baseline, x fitted; the gate; the render at the scale. Whole scales
@@ -605,6 +609,7 @@ static bool Redraw(const std::vector<Font>& fonts, const uint8_t* src, uint32_t 
     const uint32_t W = Scaled(w, sc);
     FracAcc acc(whole ? 0 : W, whole ? 0 : Scaled(h, sc), sc);
     const int SS = FracAcc::SS;  // supersampling of the final render (FracAcc samples the same grid)
+    const float over = (std::max)(2.5f, 0.1f * f.em);  // CellFit's limit, px (Comic Relief's t: 8% taller)
     std::vector<float> cov;
     for (size_t i = 0; i < place.size(); ++i) {
         const Glyph& g = *place[i].g;
@@ -641,7 +646,8 @@ static bool Redraw(const std::vector<Font>& fonts, const uint8_t* src, uint32_t 
             }
             rep.simoleon = sb;
         }
-        if (be > gate) {
+        // $: the Simoleon's bitmap is near a dollar sign. Period, colon: only dots, up to 1 px off in Comic Relief
+        if (be > (g.ch == '$' ? gate : (g.ch == '.' || g.ch == ':') && wide > gate ? 1 : wide)) {
             char hx[16];
             snprintf(hx, sizeof hx, g.ch >= 0x21 && g.ch < 0x7f ? "%c" : "<%02X>", g.ch);
             rep.kept += hx;
@@ -666,21 +672,22 @@ static bool Redraw(const std::vector<Font>& fonts, const uint8_t* src, uint32_t 
         if (!whole) {
             const FracAcc::Box b = acc.Cell(place[i].x, place[i].y, g.w, g.h);
             const int CW = (b.x1 - b.x0) * SS, CH = (b.y1 - b.y0) * SS;
-            const int MG = 2 * (int)ceilf(sc) * SS, Wc = CW + 2 * MG, Hc = CH + 2 * MG;
+            const int MG = ((int)over + 2) * (int)ceilf(sc) * SS, Wc = CW + 2 * MG, Hc = CH + 2 * MG;
             RenderChar(fam, uni[i], f.em * sc * SS, (ox * sc + b.X0 - b.x0) * SS + MG, (oy * sc + b.Y0 - b.y0) * SS + MG, Wc, Hc,
                        cov);
             const CellFit fit = CellFit::Make(cov, Wc, Hc, MG + (b.X0 - b.x0) * SS, MG + (b.Y0 - b.y0) * SS, MG + (b.X1 - b.x0) * SS,
-                                              MG + (b.Y1 - b.y0) * SS, sc * SS);
-            noteFit(fit, sc * SS, sc * SS);
+                                              MG + (b.Y1 - b.y0) * SS, over * sc * SS);
+            noteFit(fit, sc * SS, over * sc * SS);
             acc.Add(b, [&](int sx, int sy, float, float) { return fit.At(cov, Wc, Hc, MG + sx, MG + sy); });
             ++rep.redrawn;
             continue;
         }
         const int CW = g.w * k * SS, CH = g.h * k * SS;
-        const int MG = 2 * (int)k * SS, Wc = CW + 2 * MG, Hc = CH + 2 * MG;
+        const int MG = ((int)over + 2) * (int)k * SS, Wc = CW + 2 * MG, Hc = CH + 2 * MG;
         RenderChar(fam, uni[i], f.em * k * SS, ox * k * SS + MG, oy * k * SS + MG, Wc, Hc, cov);
-        const CellFit fit = CellFit::Make(cov, Wc, Hc, (float)MG, (float)MG, (float)(MG + CW), (float)(MG + CH), (float)(k * SS));
-        noteFit(fit, (float)(k * SS), (float)(k * SS));
+        const CellFit fit = CellFit::Make(cov, Wc, Hc, (float)MG, (float)MG, (float)(MG + CW), (float)(MG + CH),
+                                          over * k * SS);
+        noteFit(fit, (float)(k * SS), over * k * SS);
         for (uint32_t y = 0; y < g.h * k; ++y)
             for (uint32_t x = 0; x < g.w * k; ++x) {
                 float s = 0;

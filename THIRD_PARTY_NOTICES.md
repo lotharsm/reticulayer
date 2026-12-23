@@ -40,10 +40,11 @@ Vulkan loader ("Vulkan Runtime" 1.3.250.0, Copyright (C) 2015-2023, https://gith
 is unchanged: the same signed file that graphics card drivers install on Windows. Its licence is the Apache License 2.0;
 the full text is in `vendor/vulkan-loader/LICENSE.txt`. Both are included in `reticulayer-wine-addon.dll`.
 
-## Comic Sans MS
+## Comic Relief
 
-`fonts/comic.ttf` is the font Comic Sans MS, Copyright Microsoft Corporation, unchanged. The font does
-not belong to this project; Microsoft's terms apply to it.
+`fonts/ComicRelief-Regular.ttf` is the font Comic Relief 1.200, Copyright 2013 The Comic Relief Project Authors
+(https://github.com/loudifier/Comic-Relief), unchanged, as published by Google Fonts. It is included in
+`reticulayer.dll`. Its licence is the SIL Open Font License 1.1; the full text is in `fonts/OFL.txt`.
 
 ## The Sims Legacy Collection
 

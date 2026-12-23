@@ -244,12 +244,12 @@ static bool PictureCheck(const wchar_t* farPath, const wchar_t* bin, const wchar
 }
 
 int wmain(int argc, wchar_t** argv) {
-    {  // the vendored outline font: <this exe's folder>\..\fonts\comic.ttf (the source folder's fonts\ when run from out\)
+    {  // the vendored outline font: <this exe's folder>\..\fonts\ (the source folder's when run from out\)
         wchar_t exe[MAX_PATH] = {};
         GetModuleFileNameW(nullptr, exe, MAX_PATH);
         std::wstring dir = exe;
         dir.resize(dir.find_last_of(L"\\/") + 1);
-        tr::SetFontFile(dir + L"..\\fonts\\comic.ttf");
+        tr::SetFontFile(dir + L"..\\fonts\\ComicRelief-Regular.ttf");
     }
     if ((argc == 3 || argc == 4) && !wcscmp(argv[2], L"selftest")) {
         std::vector<tr::Font> fonts;
@@ -288,10 +288,10 @@ int wmain(int argc, wchar_t** argv) {
             }
             const double ink = InkPerTexel(px, s);
             if (s == 3.0f) ink3 = ink;
-            // the outline must come from the vendored file, not from the font installed in Windows
+            // the outline must come from the vendored file, not from the font installed in Windows; no letter cut off
             bool ok = rep.font == f->name && rep.matched == (int)f->g.size() &&
                       rep.redrawn >= (f->g.size() > 100 ? 200 : (int)f->g.size()) &&
-                      rep.outline == "vendored comic.ttf";
+                      rep.outline == "vendored Comic Relief" && rep.clipped.empty();
             char inkNote[64] = "";
             if (s != 3.0f) {
                 ok = ok && ink3 > 0 && fabs(ink / ink3 - 1) < (s < 3.0f ? 0.06 : 0.01);
@@ -310,7 +310,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         }
         // text_redraw_simoleon: the Simoleon replaces the game's '$' bitmap in the Western and
-        // Polish fonts (whole and fractional scales); the Russian fonts' real '$' stays the Comic Sans '$'
+        // Polish fonts (whole and fractional scales); the Russian fonts' real '$' stays a '$'
         const wchar_t* dir = argc == 4 ? argv[3] : nullptr;
         for (const char* name : {"Fonts\\variablesans_07.ffn", "Fonts\\variablesans_08.ffn", "Fonts\\variablesans_12.ffn",
                                  "Fonts\\variablesans_16.ffn", "Fonts\\variablesans_20.ffn", "Fonts\\Polish\\variablesans_18.ffn"})

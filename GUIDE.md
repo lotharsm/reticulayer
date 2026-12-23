@@ -195,8 +195,9 @@ Not on a computer with a gaming graphics card. On a 4K screen, the game even run
 Reticulayer (60 instead of often only 30 pictures per second). On a computer without a separate graphics card, as in
 many laptops, the game can become slower. To compare, press Ctrl+F11 while you play.
 
-**Why Comic Sans?**
-Because it is the font the game itself uses. Reticulayer shows the same letters, just sharper. The font comes with
+**Which font does Reticulayer use?**
+The game's own letters are drawn in Comic Sans. Reticulayer draws them with Comic Relief, a free font that looks almost
+the same and takes up the same space. Some letters differ slightly, for example the C and the E. The font comes with
 Reticulayer, so you don't have to install it.
 
 **Does it work with the expansion packs?**
