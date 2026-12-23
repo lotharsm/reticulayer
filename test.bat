@@ -375,7 +375,7 @@ echo === sprite_cache (built in: #26 copies per texture; the built-in setup: fra
 call :fresh
 > "%INI%" (echo [test]& echo enabled=1& echo sprite_cache=1)
 %OVT% spcache %GAME% || set FAIL=1
-call :has "sprite cache: #26 copies per texture (16-bit colour)" "sprite_cache not in the log"
+call :has "sprite cache: #21 #22 #26 copies per texture (16-bit colour)" "sprite_cache not in the log"
 call :clean
 
 echo === picture_cache (built in: #15 pictures enlarged once; frames B and C read the copies, they must match frame A on the twin)
@@ -398,16 +398,28 @@ echo === spritebig (floors and walls at 1280x720, timed; sprite_quick= must give
 set OVTEST_SIZE=1280x720
 for %%q in (0 3) do (
   call :fresh
-  > "%INI%" (echo [test]& echo enabled=1& echo sprite_quick=%%q)
+  > "%INI%" (echo [test]& echo enabled=1& echo sprite_cache=0& echo sprite_quick=%%q)
   set OVTEST_DUMP=%M%\sq-%%q.bin
   %OVT% spritebig %GAME% || set FAIL=1
   call :clean
 )
-set OVTEST_SIZE=
 set OVTEST_DUMP=
 call :has ", short ways" "sprite_quick= not applied"
 fc /b "%M%\sq-0.bin" "%M%\sq-3.bin" >nul || (echo FAIL: sprite_quick= changes the image& set FAIL=1)
 del "%M%\sq-0.bin" "%M%\sq-3.bin"
+
+echo === spritebig (sprite_cache: floors and walls read from copies at 2x and 3x, against their first frame)
+set OVTEST_COPIES=5
+for %%k in (2 3) do (
+  call :fresh
+  > "%INI%" (echo [test]& echo enabled=1& echo sprite_cache=1)
+  set OVTEST_K=%%k
+  %OVT% spritebig %GAME% || set FAIL=1
+  call :clean
+)
+set OVTEST_COPIES=
+set OVTEST_K=
+set OVTEST_SIZE=
 
 echo === override off (enabled=0)
 > "%INI%" (echo [test]& echo defaults=0& echo enabled=0& echo smooth=15:0.0)
@@ -795,7 +807,7 @@ call :has ", and creases 1 (angle 0.17), depth flags from a compute pass, edge A
 call :has ", the depth copy recorded late (dropped when the world pass repeats), the depth copy and its passes left out while the override is off, and seams blended where two marked piece ends meet, and enclosed 1-2 pixel holes filled;" "built-in defaults, part 7a missing"
 call :has "holes filled; text redraw: Comic Relief at the UI scale (1.25-8x, measured per draw)" "built-in defaults, part 7b missing"
 call :has "edge_skip_1x: the world edge filters are skipped where the game draws at 1x" "built-in defaults, edge_skip_1x missing"
-call :has "sprite cache: #26 copies per texture (16-bit colour)" "built-in defaults, sprite_cache missing"
+call :has "sprite cache: #21 #22 #26 copies per texture (16-bit colour)" "built-in defaults, sprite_cache missing"
 call :has "drawn from shapes; panel scale: small UI targets rendered at the UI scale (reticulayer.ini, Ctrl+F11 toggles)" "built-in defaults, part 8 of 8 missing"
 call :has "upscale: #15 from 1.25x: premultiplied created" "no upscale twin"
 call :has "world: #15 patched, module created (edge AA 1, energy-weighted;" "no world edge AA module"

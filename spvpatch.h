@@ -206,9 +206,11 @@ struct Rule {
     float holeGate = 2.62f;
     // sprite_cache= (spBake, with outline and the colour store in one block): the bake variant that makes a sprite's copy.
     // Its colour store writes the block's result (the patched sample, before the shader's vertex colour) to Location 0,
-    // and a second output at Location 1 (no Index) gets vec4(the mask / depth texel at R (.r), the alpha an opaque pixel
-    // would store (its seam mark, else its hole mark, else 1), 0, 1). The shader's own discards stay (discarded pixels
-    // keep the copy's clear value 0); its FragDepth store is left (the bake has no depth attachment).
+    // and a second output at Location 1 (no Index) gets vec4(the mask / depth texel at R (.r), g, 0, 1). g: of an
+    // opaque pixel the alpha it would store (its seam mark, else its hole mark, else 1); else 0, with soften the ramp
+    // times kSoftTop (the read's depth bias needs it). Without a mask texture there is one output, and g is its alpha
+    // (not opaque: the alpha, at most kSoftTop). The shader's own discards stay (discarded pixels keep the copy's clear
+    // value 0); its FragDepth store is left (the bake has no depth attachment).
     bool spBake = false;
     // sprite_cache=, corner_alpha=: an opaque pixel (the marks: seam_blend, hole_fill) is one whose alpha is at least
     // kOpaqueTol = 254.5 / 255 (it stores 255) instead of 1. The alpha of a pixel whose kept corners are all opaque
@@ -231,6 +233,8 @@ struct Rule {
 };
 static const uint32_t kSeamR = 254, kSeamL = 253;  // seam_blend: the marks, as 8-bit alpha of the world image
 static const uint32_t kHole = 252;                 // hole_fill: the mark of a magnified opaque sprite pixel
+static const float kSoftTop = 251.0f / 255.0f;    // sprite_cache: a copy's .g / alpha of a pixel that is not opaque ends here,
+static const float kMarkMin = 251.5f / 255.0f;    // ... the marks (252..254) start above this
 static const float kOpaqueTol = 254.5f / 255.0f;   // Rule::opaqueTol: the opaque test's limit (255 minus half a level)
 
 enum : uint32_t {
@@ -302,6 +306,93 @@ enum ExtraDone : unsigned {
     kExSpBake = 1u << 25,        // spBake: the sprite_cache bake variant
     kExGauss = 1u << 26,         // outlineGauss (wall_gauss=)
 };
+
+// where a shader's FragDepth comes from: its single store, after instruction `after`, of a value loaded from an input
+// (perhaps a member: the load can be repeated in the entry block, where derivatives are defined)
+struct DepthSrc {
+    bool ok = false;
+    size_t store = 0;                 // index into ins of the store
+    uint32_t val = 0, ptrType = 0, base = 0;
+    std::vector<uint32_t> idx;        // access chain indices (empty: loaded from base itself)
+};
+static inline DepthSrc FindDepthSrc(const std::vector<uint32_t>& code, const std::vector<Insn>& ins, size_t after, uint32_t tFloat) {
+    DepthSrc d;
+    uint32_t fd = 0, ptr = 0;
+    for (const Insn& i : ins)
+        if (i.op == OpDecorate && i.wc == 4 && code[i.pos + 2] == DecBuiltIn && code[i.pos + 3] == BuiltInFragDepth) fd = code[i.pos + 1];
+    int stores = 0;
+    for (size_t k = 0; fd && k < ins.size(); ++k)
+        if (ins[k].op == OpStore && code[ins[k].pos + 1] == fd) ++stores, d.store = k, d.val = code[ins[k].pos + 2];
+    if (stores != 1 || d.store <= after) return d;
+    for (const Insn& i : ins)
+        if (i.op == OpLoad && i.wc == 4 && code[i.pos + 2] == d.val && code[i.pos + 1] == tFloat) ptr = code[i.pos + 3];
+    auto isInputVar = [&](uint32_t v) {
+        for (const Insn& i : ins)
+            if (i.op == OpVariable && code[i.pos + 2] == v) return code[i.pos + 3] == 1 /*Input*/;
+        return false;
+    };
+    auto isConstant = [&](uint32_t v) {
+        for (const Insn& i : ins)
+            if (i.op == OpConstant && code[i.pos + 2] == v) return true;
+        return false;
+    };
+    if (!ptr) return d;
+    if (isInputVar(ptr)) {
+        d.base = ptr, d.ok = true;
+        return d;
+    }
+    for (const Insn& i : ins)
+        if (i.op == OpAccessChain && code[i.pos + 2] == ptr && isInputVar(code[i.pos + 3])) {
+            d.ptrType = code[i.pos + 1], d.base = code[i.pos + 3], d.ok = true;
+            for (uint32_t w = 4; w < i.wc; ++w) {
+                d.idx.push_back(code[i.pos + w]);
+                d.ok &= isConstant(code[i.pos + w]);
+            }
+        }
+    return d;
+}
+template <class Id, class Emit>
+static inline uint32_t EmitDepthLoad(std::vector<uint32_t>& o, Id id, Emit emit, uint32_t tFloat, const DepthSrc& d) {
+    uint32_t p = d.base;
+    if (!d.idx.empty()) {
+        o.push_back(((uint32_t)(d.idx.size() + 4) << 16) | OpAccessChain);
+        o.insert(o.end(), {d.ptrType, p = id(), d.base});
+        o.insert(o.end(), d.idx.begin(), d.idx.end());
+    }
+    const uint32_t z = id();
+    emit(o, OpLoad, {tFloat, z, p});
+    return z;
+}
+// end_bias= (Rule::endBiasPx, endBiasAbs): this pixel's bias. 0 but on the end column whose depth is nearer (z grows
+// along u: the u = 0 end)
+template <class Id, class Emit>
+static inline uint32_t EmitEndBias(std::vector<uint32_t>& o, Id id, Emit emit, uint32_t glsl, uint32_t tFloat, uint32_t tBool, uint32_t cF0,
+                                   uint32_t cF1, uint32_t coord, const DepthSrc& d, uint32_t cPx, uint32_t cAbs) {
+    const uint32_t z = EmitDepthLoad(o, id, emit, tFloat, d);
+    uint32_t ex = id(), edx = id(), eadx = id(), zdx = id(), fz = id(), prod = id(), up = id(), fUp = id(), oUp = id(), isF = id(), isL = id(),
+             oneM = id(), fF = id(), fL = id(), n1 = id(), n2 = id(), sel = id(), bpx = id(), bsum = id(), r = id();
+    emit(o, OpCompositeExtract, {tFloat, ex, coord, 0});
+    emit(o, OpDPdx, {tFloat, edx, ex});
+    emit(o, OpExtInst, {tFloat, eadx, glsl, GlslFAbs, edx});
+    emit(o, OpDPdx, {tFloat, zdx, z});
+    emit(o, OpFwidth, {tFloat, fz, z});
+    emit(o, OpFMul, {tFloat, prod, zdx, edx});
+    emit(o, OpFOrdGreaterThan, {tBool, up, prod, cF0});
+    emit(o, OpSelect, {tFloat, fUp, up, cF1, cF0});
+    emit(o, OpFSub, {tFloat, oUp, cF1, fUp});
+    emit(o, OpFOrdLessThan, {tBool, isF, ex, eadx});
+    emit(o, OpFSub, {tFloat, oneM, cF1, eadx});
+    emit(o, OpFOrdGreaterThan, {tBool, isL, ex, oneM});
+    emit(o, OpSelect, {tFloat, fF, isF, cF1, cF0});
+    emit(o, OpSelect, {tFloat, fL, isL, cF1, cF0});
+    emit(o, OpFMul, {tFloat, n1, fF, fUp});
+    emit(o, OpFMul, {tFloat, n2, fL, oUp});
+    emit(o, OpFAdd, {tFloat, sel, n1, n2});
+    emit(o, OpFMul, {tFloat, bpx, fz, cPx});
+    emit(o, OpFAdd, {tFloat, bsum, bpx, cAbs});
+    emit(o, OpFMul, {tFloat, r, bsum, sel});
+    return r;
+}
 
 // Patches the reads of (set, binding) in `code`. Returns the number of rewritten reads (0 = unchanged).
 // With rule.outline, *outlineDone says whether the outline variant could be applied (it needs exactly one
@@ -709,68 +800,19 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
     // Depth bias for soft edges: the shader must store gl_FragDepth exactly once, after the texture reads,
     // from a float loaded from an Input variable (directly or through an access chain with constant
     // indices), so that load can be repeated in the entry block, where fwidth is well defined.
-    size_t dStore = 0;          // index into ins of the FragDepth store
-    uint32_t dVal = 0, dPtrType = 0, dBase = 0, cBiasPx = 0, cBiasAbs = 0, biasK = 0;
-    std::vector<uint32_t> dIdx;  // access chain indices (empty: the value is loaded from dBase itself)
+    DepthSrc depth;
+    uint32_t cBiasPx = 0, cBiasAbs = 0, biasK = 0;
     bool depthBias = false;
     const bool wantBias = outline && rule.soften && (rule.softBiasPx > 0 || rule.softBiasAbs > 0);
     const bool wantEnd = outline && (rule.endBiasPx > 0 || rule.endBiasAbs > 0);
     bool depthEnd = false;
     uint32_t cEndPx = 0, cEndAbs = 0, endK = 0;  // end_bias=: constants and the bias of this pixel
     if (wantBias || wantEnd) {
-        uint32_t fd = 0;
-        for (const Insn& i : ins)
-            if (i.op == OpDecorate && i.wc == 4 && code[i.pos + 2] == DecBuiltIn && code[i.pos + 3] == BuiltInFragDepth)
-                fd = code[i.pos + 1];
-        int stores = 0;
-        for (size_t k = 0; fd && k < ins.size(); ++k)
-            if (ins[k].op == OpStore && code[ins[k].pos + 1] == fd) {
-                ++stores;
-                dStore = k;
-                dVal = code[ins[k].pos + 2];
-            }
         size_t lastSite = sites[0].idx;
         for (const Site& m : msites) lastSite = m.idx > lastSite ? m.idx : lastSite;
-        uint32_t ptr = 0;
-        bool ok = stores == 1 && dStore > lastSite;
-        if (ok) {
-            ok = false;
-            for (const Insn& i : ins)
-                if (i.op == OpLoad && i.wc == 4 && code[i.pos + 2] == dVal && code[i.pos + 1] == tFloat) {
-                    ptr = code[i.pos + 3];
-                    ok = true;
-                }
-        }
-        auto isInputVar = [&](uint32_t v) {
-            for (const Insn& i : ins)
-                if (i.op == OpVariable && code[i.pos + 2] == v) return code[i.pos + 3] == 1 /*Input*/;
-            return false;
-        };
-        auto isConstant = [&](uint32_t v) {
-            for (const Insn& i : ins)
-                if (i.op == OpConstant && code[i.pos + 2] == v) return true;
-            return false;
-        };
-        if (ok) {
-            ok = false;
-            if (isInputVar(ptr)) {
-                dBase = ptr;
-                ok = true;
-            } else {
-                for (const Insn& i : ins)
-                    if (i.op == OpAccessChain && code[i.pos + 2] == ptr && isInputVar(code[i.pos + 3])) {
-                        dPtrType = code[i.pos + 1];
-                        dBase = code[i.pos + 3];
-                        ok = true;
-                        for (uint32_t w = 4; w < i.wc; ++w) {
-                            dIdx.push_back(code[i.pos + w]);
-                            ok &= isConstant(code[i.pos + w]);
-                        }
-                    }
-            }
-        }
-        depthBias = ok && wantBias;
-        depthEnd = ok && wantEnd;
+        depth = FindDepthSrc(code, ins, lastSite, tFloat);
+        depthBias = depth.ok && wantBias;
+        depthEnd = depth.ok && wantEnd;
         if (depthEnd) {
             emit(globals, OpConstant, {tFloat, cEndPx = id(), FloatBits(rule.endBiasPx)});
             emit(globals, OpConstant, {tFloat, cEndAbs = id(), FloatBits(rule.endBiasAbs)});
@@ -788,6 +830,7 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
     bool seamOk = false;
     size_t cStore = 0;
     uint32_t cVal = 0, cOutVar = 0, cOutPtr = 0, cOutVec = 0, seamOut1 = 0, cSmR = 0, cSmL = 0, seamCode = 0, seamHas = 0;
+    uint32_t cSoftTop = 0;
     uint32_t cHoG = 0, cHoMk = 0, cHoE = 0, holeMag = 0;  // hole_fill: 1 / holeGate, kHole / 255, 3 / 255; the gate
     if (wantSeam) {
         uint32_t loc0 = 0;
@@ -825,7 +868,8 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
         if (rule.spBake && cOutVec != sites[0].resType) seamOk = false;  // the bake stores the sample's own vec4
         if (seamOk) {
             cOutVar = loc0;
-            emit(globals, OpVariable, {cOutPtr, seamOut1 = id(), 3 /*Output*/});
+            if (rule.spBake) emit(globals, OpConstant, {tFloat, cSoftTop = id(), FloatBits(kSoftTop)});
+            if (!rule.spBake || maskVar) emit(globals, OpVariable, {cOutPtr, seamOut1 = id(), 3 /*Output*/});
             if (rule.seamMark) {
                 emit(globals, OpConstant, {tFloat, cSmR = id(), FloatBits((float)kSeamR / 255.0f)});
                 emit(globals, OpConstant, {tFloat, cSmL = id(), FloatBits((float)kSeamL / 255.0f)});
@@ -862,7 +906,7 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
         const Site& cs = sites[0];
         const bool maskFirst = maskVar && msites[0].idx < cs.idx;
         const uint32_t V4 = cs.resType;
-        uint32_t cImg = 0, cMax = 0, mImg = 0, mMax = 0, bi = 0, colRes = 0;
+        uint32_t cImg = 0, cMax = 0, mImg = 0, mMax = 0, bi = 0, colRes = 0, ramp1 = 0;  // ramp1: kp
         uint32_t bwK[4] = {};  // the 2x2 corners' bilinear weights
         // upscale_branch: the function must be one block (its label is the phi's other parent; no phi refers to it)
         uint32_t entryLab = 0, brMag = 0, brFilt = 0, brMerge = 0;
@@ -913,38 +957,7 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
             uint32_t sizef = id(), uvs = id(), p = id(), fl = id(), fr = id(), i0 = id(), i1 = id();
             const uint32_t coord = fs.coord;
             if (depthEnd) {
-                // end_bias: near = 1 on the end column whose depth is nearer (z grows along u: the u = 0 end)
-                uint32_t ex = id(), edx = id(), eadx = id(), dp = dBase, z = id(), zdx = id(), fz = id(), prod = id(),
-                         up = id(), fUp = id(), oUp = id(), isF = id(), isL = id(), oneM = id(), fF = id(), fL = id(),
-                         n1 = id(), n2 = id(), sel = id(), bpx = id(), bsum = id();
-                emit(o, OpCompositeExtract, {tFloat, ex, coord, 0});
-                emit(o, OpDPdx, {tFloat, edx, ex});
-                emit(o, OpExtInst, {tFloat, eadx, glsl, GlslFAbs, edx});
-                if (!dIdx.empty()) {
-                    dp = id();
-                    std::vector<uint32_t> ac = {dPtrType, dp, dBase};
-                    ac.insert(ac.end(), dIdx.begin(), dIdx.end());
-                    o.push_back(((uint32_t)(ac.size() + 1) << 16) | OpAccessChain);
-                    o.insert(o.end(), ac.begin(), ac.end());
-                }
-                emit(o, OpLoad, {tFloat, z, dp});
-                emit(o, OpDPdx, {tFloat, zdx, z});
-                emit(o, OpFwidth, {tFloat, fz, z});
-                emit(o, OpFMul, {tFloat, prod, zdx, edx});
-                emit(o, OpFOrdGreaterThan, {tBool, up, prod, cF0});
-                emit(o, OpSelect, {tFloat, fUp, up, cF1, cF0});
-                emit(o, OpFSub, {tFloat, oUp, cF1, fUp});
-                emit(o, OpFOrdLessThan, {tBool, isF, ex, eadx});
-                emit(o, OpFSub, {tFloat, oneM, cF1, eadx});
-                emit(o, OpFOrdGreaterThan, {tBool, isL, ex, oneM});
-                emit(o, OpSelect, {tFloat, fF, isF, cF1, cF0});
-                emit(o, OpSelect, {tFloat, fL, isL, cF1, cF0});
-                emit(o, OpFMul, {tFloat, n1, fF, fUp});
-                emit(o, OpFMul, {tFloat, n2, fL, oUp});
-                emit(o, OpFAdd, {tFloat, sel, n1, n2});
-                emit(o, OpFMul, {tFloat, bpx, fz, cEndPx});
-                emit(o, OpFAdd, {tFloat, bsum, bpx, cEndAbs});
-                emit(o, OpFMul, {tFloat, endK = id(), bsum, sel});
+                endK = EmitEndBias(o, id, emit, glsl, tFloat, tBool, cF0, cF1, coord, depth, cEndPx, cEndAbs);
             }
             emit(o, OpConvertSToF, {tVec2, sizef, gridSize});
             emit(o, OpFMul, {tVec2, uvs, coord, sizef});
@@ -1280,16 +1293,8 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                 emit(o, OpFMul, {tFloat, kp, ramp, any});
                 if (depthBias) {
                     // bias = (1 - kp) * (px * fwidth(depth) + abs): 0 inside, largest where the ramp is faintest
-                    uint32_t dp = dBase, dz = id(), fz = id(), bpx = id(), bsum = id(), om = id();
-                    if (!dIdx.empty()) {
-                        dp = id();
-                        std::vector<uint32_t> ac = {dPtrType, dp, dBase};
-                        ac.insert(ac.end(), dIdx.begin(), dIdx.end());
-                        o.push_back(((uint32_t)(ac.size() + 1) << 16) | OpAccessChain);
-                        o.insert(o.end(), ac.begin(), ac.end());
-                    }
-                    emit(o, OpLoad, {tFloat, dz, dp});
-                    emit(o, OpFwidth, {tFloat, fz, dz});
+                    uint32_t fz = id(), bpx = id(), bsum = id(), om = id();
+                    emit(o, OpFwidth, {tFloat, fz, EmitDepthLoad(o, id, emit, tFloat, depth)});
                     emit(o, OpFMul, {tFloat, bpx, fz, cBiasPx});
                     emit(o, OpFAdd, {tFloat, bsum, bpx, cBiasAbs});
                     emit(o, OpFSub, {tFloat, om, cF1, kp});
@@ -1299,6 +1304,7 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                 emit(o, OpFOrdGreaterThanEqual, {tBool, ge, cut, cHalf});
                 emit(o, OpSelect, {tFloat, kp, ge, cF1, cF0});
             }
+            ramp1 = kp;
             bi = id();
             emit(o, OpConvertFToS, {tIvec2, bi, bc});
             uint32_t a01 = id(), a23 = id(), acc = id(), sum = id(), den = id(), ra = id(), rak = id(), inv = id(),
@@ -1646,14 +1652,14 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
         }
         // the FragDepth store (depth + bias instead) and the colour store (seam_blend: the mark in its alpha), in order
         std::vector<std::pair<size_t, int>> fixes;
-        if ((depthBias && biasK) || endK) fixes.push_back({dStore, 0});
+        if ((depthBias && biasK) || endK) fixes.push_back({depth.store, 0});
         if (seamHas || holeMag || (rule.spBake && seamOk)) fixes.push_back({cStore, 1});
         if (fixes.size() == 2 && fixes[1].first < fixes[0].first) std::swap(fixes[0], fixes[1]);
         for (const auto& fx : fixes) {
             size_t at = ins[fx.first].pos;
             out.insert(out.end(), code.begin() + from, code.begin() + at);
             if (fx.second == 0) {
-                uint32_t nd = dVal;
+                uint32_t nd = depth.val;
                 if (depthBias && biasK) {
                     uint32_t t = id();
                     emit(out, OpFAdd, {tFloat, t, nd, biasK});
@@ -1666,34 +1672,33 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                 }
                 emit(out, OpStore, {code[at + 1], nd});
             } else if (rule.spBake) {
-                // sprite_cache: the copy. Location 0 the block's result; Location 1 the depth texel at R and the alpha an
-                // opaque pixel stores (seam mark, else hole mark, else 1; 0 where the alpha is below 1, which the copy
-                // may round up)
-                uint32_t oa = cF1, dr = cF0, aux = id();
+                // sprite_cache: the copy (see Rule::spBake). oa: an opaque pixel's mark, or 1
+                uint32_t oa = cF1, ba = id(), bop = id(), low = cF0, t = id();
                 if (holeMag) {
-                    uint32_t t = id();
-                    emit(out, OpSelect, {tFloat, t, holeMag, cHoMk, cF1});
-                    oa = t;
+                    const uint32_t h = id();
+                    emit(out, OpSelect, {tFloat, h, holeMag, cHoMk, oa});
+                    oa = h;
                 }
                 if (seamHas) {
-                    uint32_t t = id();
-                    emit(out, OpSelect, {tFloat, t, seamHas, seamCode, oa});
-                    oa = t;
+                    const uint32_t h = id();
+                    emit(out, OpSelect, {tFloat, h, seamHas, seamCode, oa});
+                    oa = h;
                 }
-                {
-                    uint32_t ba = id(), bop = id(), t = id();
-                    emit(out, OpCompositeExtract, {tFloat, ba, cs.result, 3});
-                    emit(out, OpFOrdGreaterThanEqual, {tBool, bop, ba, cOpq});
-                    emit(out, OpSelect, {tFloat, t, bop, oa, cF0});
-                    oa = t;
-                }
+                emit(out, OpCompositeExtract, {tFloat, ba, cs.result, 3});
+                emit(out, OpFOrdGreaterThanEqual, {tBool, bop, ba, cOpq});
+                if (!maskVar) emit(out, OpExtInst, {tFloat, low = id(), glsl, GlslFMin, ba, cSoftTop});
+                else if (rule.soften) emit(out, OpFMul, {tFloat, low = id(), ramp1, cSoftTop});
+                emit(out, OpSelect, {tFloat, t, bop, oa, low});
+                uint32_t col = cs.result;
                 if (maskVar) {
-                    dr = id();
+                    const uint32_t dr = id(), aux = id();
                     emit(out, OpCompositeExtract, {tFloat, dr, msites[0].result, 0});
+                    emit(out, OpCompositeConstruct, {cOutVec, aux, dr, t, cF0, cF1});
+                    emit(out, OpStore, {seamOut1, aux});
+                } else {
+                    emit(out, OpCompositeInsert, {cOutVec, col = id(), t, cs.result, 3});
                 }
-                emit(out, OpCompositeConstruct, {cOutVec, aux, dr, oa, cF0, cF1});
-                emit(out, OpStore, {seamOut1, aux});
-                emit(out, OpStore, {cOutVar, cs.result});
+                emit(out, OpStore, {cOutVar, col});
                 extra |= kExSpBake;
             } else if (holeMag) {
                 // hole_fill (and seam_blend): opaque pixels store the seam mark at a piece end, else the hole mark;
@@ -2799,29 +2804,33 @@ static inline void AddToEntryPoint(std::vector<uint32_t>& m, uint32_t var) {
         }
 }
 
-// sprite_cache= : the read variant of a sprite shader whose patched twin marks its pixels (seam_blend / hole_fill). The
-// game's own shader reads a copy that the spBake variant made, through nearest samplers: the colour copy in place of
-// the colour texture, the aux copy in place of the mask / depth texture at (maskSet, maskBinding) (.r = the texel at R,
-// .g = the alpha an opaque pixel stores). This adds the twin's mark tail at the colour store: an opaque pixel (alpha >=
-// kOpaqueTol, as the twin with Rule::opaqueTol) whose aux .g is above 0 and below 1 stores .g as its alpha; every other
-// pixel stores a + 3/255 (1 - a) (hole: as the twin does with hole marks) or a. The true alpha goes to a second output
-// at Location 0, Index 1 (dual-source blending, as the twin). Needs exactly one read of the mask texture (a vec4), a
-// single function, and the colour output's stores in one block after that read.
-// Returns false (code unchanged) otherwise.
-static inline bool PatchSpriteRead(std::vector<uint32_t>& code, uint32_t maskSet, uint32_t maskBinding, bool hole) {
+// sprite_cache= : the read variant of a sprite shader whose patched twin (Rule r) marks its pixels (seam_blend /
+// hole_fill). The game's own shader reads a copy that the spBake variant made, through nearest samplers: the colour
+// copy in place of the colour texture, the aux copy in place of the mask / depth texture at (r.maskSet, r.maskBinding).
+// g (see Rule::spBake) is the aux copy's .g; without a mask texture the colour copy's alpha, and the shader sees 1
+// where that is a mark. This adds the twin's mark tail at the colour store: an opaque pixel (alpha >= kOpaqueTol, as
+// the twin with Rule::opaqueTol) whose g is a mark stores it as its alpha; every other pixel stores a + 3/255 (1 - a)
+// (hole: as the twin does with hole marks) or a. The true alpha goes to a second output at Location 0, Index 1
+// (dual-source blending, as the twin). With a soft or end bias in r the depth store adds them as the twin does, the
+// ramp from g. Needs exactly one read of the texture g comes from (a vec4), a single function, and the colour output's
+// stores in one block after that read. Returns false (code unchanged) otherwise.
+static inline bool PatchSpriteRead(std::vector<uint32_t>& code, const Rule& r, bool hole) {
     if (code.size() < 5 || code[0] != 0x07230203) return false;
     std::vector<Insn> ins = Parse(code);
     if (ins.empty()) return false;
-    uint32_t bound = code[3], tFloat = 0, tBool = 0;
+    const bool masked = r.maskSet >= 0;
+    const uint32_t gSet = masked ? (uint32_t)r.maskSet : 0, gBinding = masked ? r.maskBinding : 0;
+    uint32_t bound = code[3], tFloat = 0, tBool = 0, glsl = 0;
     size_t firstFunction = 0;
     int funcs = 0;
     std::vector<uint32_t> setVars, bindVars;
     for (const Insn& i : ins) {
         const uint32_t* a = &code[i.pos];
+        if (i.op == OpExtInstImport && !strcmp(reinterpret_cast<const char*>(&a[2]), "GLSL.std.450")) glsl = a[1];
         if (i.op == OpTypeFloat && a[2] == 32) tFloat = a[1];
         if (i.op == OpTypeBool) tBool = a[1];
-        if (i.op == OpDecorate && i.wc >= 4 && a[2] == DecDescriptorSet && a[3] == maskSet) setVars.push_back(a[1]);
-        if (i.op == OpDecorate && i.wc >= 4 && a[2] == DecBinding && a[3] == maskBinding) bindVars.push_back(a[1]);
+        if (i.op == OpDecorate && i.wc >= 4 && a[2] == DecDescriptorSet && a[3] == gSet) setVars.push_back(a[1]);
+        if (i.op == OpDecorate && i.wc >= 4 && a[2] == DecBinding && a[3] == gBinding) bindVars.push_back(a[1]);
         if (i.op == OpFunction) {
             if (!firstFunction) firstFunction = i.pos;
             ++funcs;
@@ -2883,6 +2892,15 @@ static inline bool PatchSpriteRead(std::vector<uint32_t>& code, uint32_t maskSet
     bool oneBlock = stores > 0;
     for (size_t k = firstStore; oneBlock && k < cStore; ++k) oneBlock = ins[k].op != OpLabel;
     if (loc0n != 1 || builtin || hasIndex || !vec4f || !mvec4 || !oneBlock || firstStore <= msite) return false;
+    // the depth biases of the twin; their derivatives need the entry block, so the read must be in it
+    const bool soft = masked && r.soften && (r.softBiasPx > 0 || r.softBiasAbs > 0), end = r.endBiasPx > 0 || r.endBiasAbs > 0;
+    DepthSrc depth;
+    if (soft || end) {
+        int labels = 0;
+        for (size_t k = 0; k < msite; ++k) labels += ins[k].op == OpLabel;
+        depth = FindDepthSrc(code, ins, msite, tFloat);
+        if (!glsl || !depth.ok || labels != 1) return false;
+    }
     auto id = [&]() { return bound++; };
     auto emit = [](std::vector<uint32_t>& o, uint32_t op, std::initializer_list<uint32_t> ops) {
         o.push_back(((uint32_t)(ops.size() + 1) << 16) | op);
@@ -2890,40 +2908,102 @@ static inline bool PatchSpriteRead(std::vector<uint32_t>& code, uint32_t maskSet
     };
     std::vector<uint32_t> g;
     if (!tBool) emit(g, OpTypeBool, {tBool = id()});
-    const uint32_t c1 = id(), c0 = id(), cE = id(), out1 = id();
-    emit(g, OpConstant, {tFloat, c1, FloatBits(1.0f)});
-    const uint32_t cOpq = id();
-    emit(g, OpConstant, {tFloat, cOpq, FloatBits(kOpaqueTol)});
-    emit(g, OpConstant, {tFloat, c0, FloatBits(0.0f)});
-    emit(g, OpConstant, {tFloat, cE, FloatBits(3.0f / 255.0f)});
+    auto constant = [&](float v) {
+        const uint32_t c = id();
+        emit(g, OpConstant, {tFloat, c, FloatBits(v)});
+        return c;
+    };
+    const uint32_t c1 = constant(1.0f), c0 = constant(0.0f), cOpq = constant(kOpaqueTol), cMin = constant(kMarkMin), out1 = id();
     emit(g, OpVariable, {outPtr, out1, 3 /*Output*/});
+    // code[at .. at + wc) becomes `c`, in the order of the module
+    struct Edit {
+        size_t at, wc;
+        std::vector<uint32_t> c;
+    };
+    std::vector<Edit> edits;
+    uint32_t gg = 0, softK = 0, endK = 0;
+    {
+        // the read: before it what the biases take from the depth; after it g
+        Edit e{ins[msite].pos, ins[msite].wc, {}};
+        if (soft) {
+            const uint32_t fz = id(), px = id();
+            emit(e.c, OpFwidth, {tFloat, fz, EmitDepthLoad(e.c, id, emit, tFloat, depth)});
+            emit(e.c, OpFMul, {tFloat, px, fz, constant(r.softBiasPx)});
+            emit(e.c, OpFAdd, {tFloat, softK = id(), px, constant(r.softBiasAbs)});
+        }
+        if (end)
+            endK = EmitEndBias(e.c, id, emit, glsl, tFloat, tBool, c0, c1, code[ins[msite].pos + 4], depth, constant(r.endBiasPx),
+                               constant(r.endBiasAbs));
+        e.c.insert(e.c.end(), code.begin() + e.at, code.begin() + e.at + e.wc);
+        if (masked) {
+            emit(e.c, OpCompositeExtract, {tFloat, gg = id(), mres, 1});
+        } else {
+            const uint32_t raw = id(), lo = id(), hi = id(), mk = id(), al = id();
+            e.c[e.c.size() - e.wc + 2] = raw;  // (the sample's result; the game's id is the value the shader goes on with)
+            emit(e.c, OpCompositeExtract, {tFloat, gg = id(), raw, 3});
+            emit(e.c, OpFOrdGreaterThan, {tBool, lo, gg, cMin});
+            emit(e.c, OpFOrdLessThan, {tBool, hi, gg, cOpq});
+            emit(e.c, OpLogicalAnd, {tBool, mk, lo, hi});
+            emit(e.c, OpSelect, {tFloat, al, mk, c1, gg});
+            emit(e.c, OpCompositeInsert, {mtype, mres, al, raw, 3});
+        }
+        edits.push_back(e);
+    }
+    {
+        Edit e{ins[cStore].pos, ins[cStore].wc, {}};
+        const uint32_t a = id(), op = id(), lt = id(), gt = id(), m0 = id(), m = id(), na = id(), nv = id(), av = id();
+        emit(e.c, OpCompositeExtract, {tFloat, a, cVal, 3});
+        emit(e.c, OpFOrdGreaterThanEqual, {tBool, op, a, cOpq});
+        emit(e.c, OpFOrdLessThan, {tBool, lt, gg, cOpq});
+        // g below the marks: the patched shader's alpha was below 1 there (the copy may have rounded it up): no mark
+        emit(e.c, OpFOrdGreaterThan, {tBool, gt, gg, cMin});
+        emit(e.c, OpLogicalAnd, {tBool, m0, op, lt});
+        emit(e.c, OpLogicalAnd, {tBool, m, m0, gt});
+        uint32_t tr = a;
+        if (hole) {
+            const uint32_t t1 = id(), t2 = id();
+            tr = id();
+            emit(e.c, OpFSub, {tFloat, t1, c1, a});
+            emit(e.c, OpFMul, {tFloat, t2, t1, constant(3.0f / 255.0f)});
+            emit(e.c, OpFAdd, {tFloat, tr, a, t2});
+        }
+        emit(e.c, OpSelect, {tFloat, na, m, gg, tr});
+        emit(e.c, OpCompositeInsert, {outVec, nv, na, cVal, 3});
+        emit(e.c, OpCompositeConstruct, {outVec, av, a, a, a, a});
+        emit(e.c, OpStore, {out1, av});
+        emit(e.c, OpStore, {loc0, nv});
+        edits.push_back(e);
+    }
+    if (soft || end) {
+        Edit e{ins[depth.store].pos, ins[depth.store].wc, {}};
+        uint32_t nd = depth.val;
+        if (soft) {  // (1 - ramp) * softK: g = ramp * kSoftTop, or 252/255 and more for an opaque pixel
+            const uint32_t q = id(), d = id(), om = id(), b = id(), t = id();
+            emit(e.c, OpFMul, {tFloat, q, gg, constant(1.0f / kSoftTop)});
+            emit(e.c, OpFSub, {tFloat, d, c1, q});
+            emit(e.c, OpExtInst, {tFloat, om, glsl, GlslFMax, d, c0});
+            emit(e.c, OpFMul, {tFloat, b, softK, om});
+            emit(e.c, OpFAdd, {tFloat, t, nd, b});
+            nd = t;
+        }
+        if (end) {
+            const uint32_t t = id();
+            emit(e.c, OpFAdd, {tFloat, t, nd, endK});
+            nd = t;
+        }
+        emit(e.c, OpStore, {code[e.at + 1], nd});
+        edits.push_back(e);
+        if (edits[2].at < edits[1].at) std::swap(edits[1], edits[2]);
+    }
     std::vector<uint32_t> out(code.begin(), code.begin() + firstFunction);
     out.insert(out.end(), g.begin(), g.end());
-    const size_t at = ins[cStore].pos;
-    out.insert(out.end(), code.begin() + firstFunction, code.begin() + at);
-    const uint32_t a = id(), op = id(), gg = id(), lt = id(), gt = id(), m0 = id(), m = id(), na = id(), nv = id(), av = id();
-    emit(out, OpCompositeExtract, {tFloat, a, cVal, 3});
-    emit(out, OpFOrdGreaterThanEqual, {tBool, op, a, cOpq});
-    emit(out, OpCompositeExtract, {tFloat, gg, mres, 1});
-    emit(out, OpFOrdLessThan, {tBool, lt, gg, c1});
-    // g 0: the patched shader's alpha was below 1 there (the copy may have rounded it up): no mark
-    emit(out, OpFOrdGreaterThan, {tBool, gt, gg, c0});
-    emit(out, OpLogicalAnd, {tBool, m0, op, lt});
-    emit(out, OpLogicalAnd, {tBool, m, m0, gt});
-    uint32_t tr = a;
-    if (hole) {
-        const uint32_t t1 = id(), t2 = id();
-        tr = id();
-        emit(out, OpFSub, {tFloat, t1, c1, a});
-        emit(out, OpFMul, {tFloat, t2, t1, cE});
-        emit(out, OpFAdd, {tFloat, tr, a, t2});
+    size_t from = firstFunction;
+    for (const Edit& e : edits) {
+        out.insert(out.end(), code.begin() + from, code.begin() + e.at);
+        out.insert(out.end(), e.c.begin(), e.c.end());
+        from = e.at + e.wc;
     }
-    emit(out, OpSelect, {tFloat, na, m, gg, tr});
-    emit(out, OpCompositeInsert, {outVec, nv, na, cVal, 3});
-    emit(out, OpCompositeConstruct, {outVec, av, a, a, a, a});
-    emit(out, OpStore, {out1, av});
-    emit(out, OpStore, {loc0, nv});
-    out.insert(out.end(), code.begin() + at + ins[cStore].wc, code.end());
+    out.insert(out.end(), code.begin() + from, code.end());
     out[3] = bound;
     // the second output's Location 0 / Index 1 after the last annotation, and its place in the entry point's interface
     std::vector<Insn> oi = Parse(out);

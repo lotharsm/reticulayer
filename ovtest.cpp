@@ -2405,7 +2405,8 @@ int main(int argc, char** argv) {
     }
     // spritebig: floors and walls as on a lot (3840x2160, or OVTEST_SIZE=<w>x<h>), at 2x with the game's #29/#21 and #29/#22: the
     // screen full of 128x64 floor diamonds in four textures, 90 slanted 64x200 wall pieces with a window hole over them.
-    // Colour and depth of the last run go to OVTEST_DUMP. Prints the GPU time of the floors and of the walls, the best
+    // The last run must match the first (sprite_cache=: read from copies). Colour and depth of the last run go to
+    // OVTEST_DUMP; OVTEST_K=<scale>. Prints the GPU time of the floors and of the walls, the best
     // of OVTEST_RUNS (6).
     if (!strcmp(argv[4], "spritebig")) {
         if (argc < 10) return printf("FAIL spritebig needs the #29/#21/#22 shaders\n"), 1;
@@ -2418,7 +2419,7 @@ int main(int argc, char** argv) {
         vkGetPhysicalDeviceProperties(pd, &pp);
         uint32_t BW = 3840, BH = 2160;
         if (const char* z = getenv("OVTEST_SIZE")) sscanf(z, "%ux%u", &BW, &BH);
-        const float K = 2;
+        const float K = getenv("OVTEST_K") ? (float)atof(getenv("OVTEST_K")) : 2;
         VkShaderModule m29, m2[2];
         const int from[3] = {5, 6, 9};
         for (int k = 0; k < 3; ++k) {
@@ -2432,7 +2433,7 @@ int main(int argc, char** argv) {
         VkImageView iv[6];
         for (int t = 0; t < 6; ++t) {
             const int w = t < 4 ? 128 : 64, h = t < 4 ? 64 : 200;
-            std::vector<uint8_t> px((size_t)w * h * 4);
+            std::vector<uint8_t> px((size_t)w * h * (t == 5 ? 1 : 4));
             for (int y = 0; y < h; ++y)
                 for (int x = 0; x < w; ++x) {
                     const uint32_t n = hash(x + t * 131, y);
@@ -2440,30 +2441,30 @@ int main(int argc, char** argv) {
                     const bool in = t < 4 ? abs(2 * x - w + 1) + 2 * abs(2 * y - h + 1) <= w
                                           : y >= top && y < top + 168 && !(x > 20 && x < 44 && y > top + 40 && y < top + 100);
                     if (!in) continue;
+                    if (t == 5) { px[(size_t)y * w + x] = (uint8_t)(y % 24 < 16 ? 255 : 150 + n % 100); continue; }
                     uint8_t* o = &px[((size_t)y * w + x) * 4];
-                    if (t == 5) o[0] = o[1] = o[2] = (uint8_t)(150 + n % 100);
-                    else for (int c = 0; c < 3; ++c) o[c] = (uint8_t)(60 + t * 25 + c * 15 + n % 40 + ((x / 8 + y / 8) % 2) * 40);
-                    o[3] = 255;
+                    o[3] = t == 3 && x / 6 % 3 == 0 ? 128 : 255;
+                    for (int c = 0; c < 3; ++c) o[c] = (uint8_t)((60 + t * 25 + c * 15 + n % 40 + ((x / 8 + y / 8) % 2) * 40) * o[3] / 255);
                 }
-            CHECK(makeImage(w, h, su, &im[t], &iv[t]));
+            CHECK(makeImage(w, h, su, &im[t], &iv[t], t == 5 ? VK_FORMAT_R8_UNORM : VK_FORMAT_R8G8B8A8_UNORM));
             CHECK(upload(im[t], px, w, h));
         }
         struct V22 {
             float pos[3], wpos[3], amb[4], uv[2], z[2], l1[4], l2[4];
         };
         std::vector<V22> vb[5];
-        auto rect = [&](int t, float x, float y, float w, float h, float z) {
+        auto rect = [&](int t, float x, float y, float w, float h, float z, float slope = 0) {  // slope: depth from left to right
             const float at[6][2] = {{0, 0}, {1, 0}, {1, 1}, {1, 1}, {0, 1}, {0, 0}};
             for (auto& q : at)
-                vb[t].push_back(V22{{(x + q[0] * w) * K * 2 / BW - 1, (y + q[1] * h) * K * 2 / BH - 1, 0}, {0, 0, 0}, {.9f, .9f, .9f, 1},
-                                    {q[0], q[1]}, {z, z}, {0, 0, 0, 0}, {0, 0, 0, 0}});
+                vb[t].push_back(V22{{(x + q[0] * w) * K * 2 / BW - 1, (y + q[1] * h) * K * 2 / BH - 1, 0}, {0, 0, 0}, {.9f, .9f - q[0] * .3f, .9f, 1},
+                                    {q[0], q[1]}, {z + q[0] * slope, z}, {0, 0, 0, 0}, {0, 0, 0, 0}});
         };
         const int nx = (int)(BW / K) / 128 + 2, ny = (int)(BH / K) / 32 + 2;
         for (int j = -1; j < ny; ++j)
             for (int i = -1; i < nx; ++i) rect((int)(hash(i + 9, j + 9) % 4), i * 128.0f + (j & 1) * 64, j * 32.0f, 128, 64, 0.9f - j * 1e-3f);
         for (int i = 0; i < 90; ++i) {
             const int j = i / 15;
-            rect(4, (float)(i % 15 * 64 + 100), (float)(i % 15 * 32 + j * 110 - 200), 64, 200, 0.8f - j * 1e-3f);
+            rect(4, (float)(i % 15 * 64 + 100), (float)(i % 15 * 32 + j * 110 - 200), 64, 200, 0.8f - j * 1e-3f, i % 2 ? 4e-4f : -4e-4f);
         }
         VkImage tI, dI;
         VkImageView tV, dV;
@@ -2553,6 +2554,7 @@ int main(int argc, char** argv) {
         const float push[20] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 1, 0};
         const int runs = getenv("OVTEST_RUNS") ? atoi(getenv("OVTEST_RUNS")) : 6;
         double best[2] = {1e9, 1e9};
+        std::vector<uint8_t> first[2];  // run 0's colour and depth: no copies yet
         for (int run = 0; run < runs; ++run) {
             CHECK(vkBeginCommandBuffer(cb, &cbbi));
             vkCmdResetQueryPool(cb, qpool, 0, 3);
@@ -2577,7 +2579,7 @@ int main(int argc, char** argv) {
                 if (t >= 3) vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qpool, t - 2);
             }
             vkCmdEndRenderPass(cb);
-            for (int k = 0; k < 2 && run == runs - 1; ++k) {
+            for (int k = 0; k < 2 && (!run || run == runs - 1); ++k) {
                 VkBufferImageCopy bic{};
                 bic.imageSubresource = {(VkImageAspectFlags)(k ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT), 0, 0, 1};
                 bic.imageExtent = {BW, BH, 1};
@@ -2589,18 +2591,38 @@ int main(int argc, char** argv) {
             uint64_t t[3] = {};
             CHECK(vkGetQueryPoolResults(dev, qpool, 0, 3, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
             for (int k = 0; k < 2; ++k) best[k] = std::min(best[k], (t[k + 1] - t[k]) * pp.limits.timestampPeriod / 1e6);
+            for (int k = 0; k < 2 && !run; ++k) first[k].assign((uint8_t*)rbQ[k], (uint8_t*)rbQ[k] + (size_t)BW * BH * 4);
         }
         size_t holes = 0;  // (inside the floor every pixel is drawn)
         for (size_t i = 0; i < (size_t)BW * BH; ++i) holes += ((uint8_t*)rbQ[0])[i * 4] == 0;
+        // sprite_cache=: the last run (read from copies) against run 0 (worked out): colours within 2 levels (two
+        // blended layers, each within 1), marks (alpha 252..254) alike, depth within the soft edges' 8-bit ramp
+        size_t rgbD = 0, alphaD = 0, depthD = 0, marks = 0;
+        for (size_t i = 0; i < (size_t)BW * BH; ++i) {
+            const uint8_t *a = &first[0][i * 4], *b = (uint8_t*)rbQ[0] + i * 4;
+            const bool ma = a[3] >= 252 && a[3] < 255, mb = b[3] >= 252 && b[3] < 255;
+            rgbD += abs(a[0] - b[0]) > 2 || abs(a[1] - b[1]) > 2 || abs(a[2] - b[2]) > 2;
+            alphaD += (ma || mb) ? a[3] != b[3] : abs(a[3] - b[3]) > 1;
+            depthD += fabsf(((float*)first[1].data())[i] - ((float*)rbQ[1])[i]) > 1e-5f;
+            marks += ma;
+        }
         if (const char* dump = getenv("OVTEST_DUMP")) {
             FILE* f = fopen(dump, "wb");
             for (int k = 0; k < 2; ++k)
                 if (!f || fwrite(rbQ[k], 4, (size_t)BW * BH, f) != (size_t)BW * BH) return printf("FAIL OVTEST_DUMP\n"), 1;
             fclose(f);
         }
+        uint64_t cnt[4] = {};
+        if (auto spCnt = (void (*)(uint64_t*))GetProcAddress(GetModuleHandleW(L"reticulayer.dll"), "reticulayerTestSpriteCache")) spCnt(cnt);
+        const char* need = getenv("OVTEST_COPIES");  // the copies that must be there and read by every later run (0: none)
+        const bool same = !rgbD && !alphaD && !depthD && marks &&
+                          (!need || (cnt[1] == (uint64_t)atoi(need) && !cnt[3] && cnt[0] == cnt[1] * (runs - 1)));
+        printf("spritebig: %llu draws read copies, %llu copies made, %llu could not be made; last run against the first: colour %zu, "
+               "marks %zu (of %zu), depth %zu pixels differ -> %s\n", (unsigned long long)cnt[0], (unsigned long long)cnt[1], (unsigned long long)cnt[3],
+               rgbD, alphaD, marks, depthD, same ? "ok" : "FAIL");
         printf("spritebig %ux%u  GPU ms: floors %.3f, walls %.3f; %zu pixels not drawn -> %s\n", BW, BH, best[0], best[1], holes,
                holes ? "FAIL" : "ok");
-        if (holes) return 1;
+        if (holes || !same) return 1;
         printf("ALL TESTS PASSED\n");
         return 0;
     }

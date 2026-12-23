@@ -363,11 +363,12 @@ static VkPipeline OnDraw(DeviceData* dd, VkCommandBuffer cb, VkPipeline* restore
         }
     }
     if (picFiltered) ++g_picFiltered;
-    // sprite_cache=: a #26 draw into the world at a whole scale with phase 0 reads its copy (the read twin, our copies of
-    // sets 0 and 1); a copy not made yet is asked for, and the draw keeps the patched twin
+    // sprite_cache=: a sprite draw into the world at a whole scale with phase 0 reads its copy (the read twin, our
+    // copies of sets 0 and 1; floors: set 0); a copy not made yet is asked for, and the draw keeps the patched twin
     if (!twinPipe && g_ovOn && g_spCache && s.altBound && !s.rtQ && s.texHandle && s.texW && s.texH && s.tw >= 1280 && s.th >= 720) {
         auto pit = g_pipes.find(s.pipe);
-        auto rpit = pit != g_pipes.end() && pit->second.frag == 26 ? g_spReadPipe.find(s.pipe) : g_spReadPipe.end();
+        const int kind = pit != g_pipes.end() ? SpKindOf(pit->second.frag) : -1;
+        auto rpit = kind >= 0 ? g_spReadPipe.find(s.pipe) : g_spReadPipe.end();
         if (rpit != g_spReadPipe.end()) {
             const double t0 = SpNowMs();
             ++g_spDrawsN;
@@ -383,10 +384,11 @@ static VkPipeline OnDraw(DeviceData* dd, VkCommandBuffer cb, VkPipeline* restore
                 if (k || why == kSpPhase || why == kSpRange) ++g_spViewOk;
                 else if (why == kSpScale) ++g_spViewFail;
             }
-            uint64_t dep = k ? SpSetImage(s, 1) : 0;
-            if (k && !dep) why = kSpNoDepth;
-            if (SpCopy* c = dep ? SpFind(dd, cb, s, SpKey(s.texHandle, dep, k), &why) : nullptr) {
-                for (uint32_t si = 0; si < 2; ++si) BindSetAt(dd, cb, s, si, c->rdDs[si]);
+            const uint64_t dep = k && kind != kSpFloor ? SpSetImage(s, 1) : 0;
+            const bool go = k && (dep || kind == kSpFloor);
+            if (k && !go) why = kSpNoDepth;
+            if (SpCopy* c = go ? SpFind(dd, cb, s, SpKey(s.texHandle, dep, k, (SpKind)kind), &why) : nullptr) {
+                for (uint32_t si = 0; si < c->n; ++si) BindSetAt(dd, cb, s, si, c->rdDs[si]);
                 s.dirty = true;  // the next draw binds the game's sets again
                 twinPipe = rpit->second;
                 *restore = RestorePipe(s);  // (s.altBound holds here)
@@ -404,7 +406,7 @@ static VkPipeline OnDraw(DeviceData* dd, VkCommandBuffer cb, VkPipeline* restore
         const int frag = pit != g_pipes.end() ? pit->second.frag : -1;
         int why = 0;
         const uint32_t k = frag >= 0 && frag < 100 && g_upscale[frag] ? SpDrawScale(s, pit->second, first, count, &why) : 0;
-        if (SpCopy* c = k ? SpFind(dd, cb, s, SpKey(s.texHandle, pit->second.straight ? kSpStraight : kSpPremul, k), &why) : nullptr) {
+        if (SpCopy* c = k ? SpFind(dd, cb, s, SpKey(s.texHandle, 0, k, pit->second.straight ? kSpStraight : kSpPremul), &why) : nullptr) {
             BindSetAt(dd, cb, s, 0, c->rdDs[0]);
             s.dirty = true;  // the next draw binds the game's sets again
             twinPipe = (VkPipeline)s.pipe;
@@ -656,7 +658,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateShaderModule(VkDevice device
             rule.cornerAlpha = g_cornerAlpha[idx];
             rule.seamMark = g_seamMark[idx] && g_edgeDepth > 0 && g_dualSrc;
             rule.holeMark = g_holeMark[idx] && g_edgeDepth > 0 && g_dualSrc;
-            rule.tieBias = g_spCache && idx == 26;  // the twin, the bake and the read alike
+            rule.tieBias = g_spCache && SpKindOf(idx) >= 0;  // the twin, the bake and the read alike
             rule.opaqueTol = rule.tieBias || rule.cornerAlpha;
             rule.quick = g_quick;
             bool outlined = false, biased = false, endBiased = false, fsrDone = false;
@@ -664,7 +666,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateShaderModule(VkDevice device
             sites += spvpatch::PatchSmooth(code, t.set, t.binding, rule, &outlined, &biased, &endBiased, &fsrDone, &extra);
             // sprite_cache=: the bake variant (the same patch, writing the copy) and the read variant (the game's shader with
             // the mark tail where the twin marks)
-            if (g_spCache && idx == 26 && t.set == 0 && t.binding == 0) {
+            if (g_spCache && SpKindOf(idx) >= 0 && t.set == 0 && t.binding == 0) {
                 std::vector<uint32_t> bk(ci->pCode, ci->pCode + ci->codeSize / 4), rd = bk;
                 spvpatch::Rule br = rule;
                 br.spBake = true;
@@ -672,7 +674,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateShaderModule(VkDevice device
                 bool bo = false;
                 const int bn = spvpatch::PatchSmooth(bk, t.set, t.binding, br, &bo, nullptr, nullptr, nullptr, &bx);
                 const bool marks = (extra & (spvpatch::kExSeamMark | spvpatch::kExHoleMark)) != 0;
-                const bool rdOk = !marks || spvpatch::PatchSpriteRead(rd, 1, 0, (extra & spvpatch::kExHoleMark) != 0);
+                const bool rdOk = marks ? spvpatch::PatchSpriteRead(rd, rule, (extra & spvpatch::kExHoleMark) != 0) : !rule.soften;
                 const char* st = !outlined ? "NOT made (the twin has no outline)" : bn <= 0 || !bo || !(bx & spvpatch::kExSpBake) ? "NOT made (bake not patched)"
                                  : !rdOk ? "NOT made (read variant not patched)" : nullptr;
                 VkShaderModule bm = VK_NULL_HANDLE, rm = VK_NULL_HANDLE;
@@ -896,7 +898,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateGraphicsPipelines(VkDevice d
                     twinState = " (smooth twin FAILED)";
                 }
                 // picture_cache=: the bake, once per blending
-                if (g_picCache && alt && pi.frag >= 0 && pi.frag < 100 && g_upscale[pi.frag] && !g_spPicPipe[straightTwin]) {
+                if (g_picCache && alt && pi.frag >= 0 && pi.frag < 100 && g_upscale[pi.frag] && !g_spBakePipe[kSpPremul + straightTwin]) {
                     for (const auto& st : stages)
                         if (st.stage == VK_SHADER_STAGE_FRAGMENT_BIT)
                             Log("picture cache: bake pipeline%s %s", straightTwin ? " (straight alpha)" : "",
@@ -917,7 +919,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateGraphicsPipelines(VkDevice d
                             rdMarks = g_spReadMarks.count((uint64_t)rdM) != 0;
                         }
                     }
-                    if (bkM && !g_spBakeTried) bakeFirst = g_spBakeTried = true;
+                    if (bkM && !g_spBakeTried[SpKindOf(pi.frag)]) bakeFirst = g_spBakeTried[SpKindOf(pi.frag)] = true;
                 }
                 if (rdM) {
                     std::vector<VkPipelineShaderStageCreateInfo> rst(ci[i].pStages, ci[i].pStages + ci[i].stageCount);
@@ -935,7 +937,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateGraphicsPipelines(VkDevice d
                     }
                     Log("sprite cache: P%d read twin %s", pi.id, ok ? (rdMarks ? "created (dual-source blend)" : "created") : !blendOk ? "NOT made (no dual-source blend state)" : "FAILED");
                 }
-                if (bakeFirst) Log("sprite cache: bake pipeline %s", SpMakeBake(Dev(device), ci[i], bkM).c_str());
+                if (bakeFirst)
+                    Log("sprite cache: #%d bake pipeline %s", pi.frag, SpMakeBake(Dev(device), ci[i], bkM, (SpKind)SpKindOf(pi.frag)).c_str());
             }
             // the world twin: a twin with the world module (same state otherwise), bound per draw by OnDraw
             {
@@ -2562,18 +2565,18 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyDevice(VkDevice device, const V
         for (auto* tm : {&g_spBakeModule, &g_spReadModule})
             for (auto& kv : *tm) dd->DestroyShaderModule(device, kv.second, nullptr);
         g_spBakeModule.clear(), g_spReadModule.clear(), g_spReadMarks.clear();
-        if (g_spBakePipe) dd->DestroyPipeline(device, g_spBakePipe, nullptr);
         if (g_spBakeLayout) dd->DestroyPipelineLayout(device, g_spBakeLayout, nullptr);
         if (g_spBakeDsl) dd->DestroyDescriptorSetLayout(device, g_spBakeDsl, nullptr);
-        for (VkPipeline& p : g_spPicPipe)
+        for (VkPipeline& p : g_spBakePipe)
             if (p) dd->DestroyPipeline(device, p, nullptr), p = VK_NULL_HANDLE;
-        for (VkRenderPass rp : {g_spRp, g_spPicRp})
-            if (rp) dd->DestroyRenderPass(device, rp, nullptr);
+        for (VkRenderPass& rp : g_spRp)
+            if (rp) dd->DestroyRenderPass(device, rp, nullptr), rp = VK_NULL_HANDLE;
         if (g_spSampler) dd->DestroySampler(device, g_spSampler, nullptr);
         if (g_spVb) dd->DestroyBuffer(device, g_spVb, nullptr);
         if (g_spVbMem) dd->FreeMemory(device, g_spVbMem, nullptr);
-        g_spBakePipe = VK_NULL_HANDLE, g_spBakeLayout = VK_NULL_HANDLE, g_spBakeDsl = VK_NULL_HANDLE, g_spRp = g_spPicRp = VK_NULL_HANDLE;
-        g_spSampler = VK_NULL_HANDLE, g_spVb = VK_NULL_HANDLE, g_spVbMem = VK_NULL_HANDLE, g_spBakeTried = g_spVbReady = false;
+        g_spBakeLayout = VK_NULL_HANDLE, g_spBakeDsl = VK_NULL_HANDLE;
+        g_spSampler = VK_NULL_HANDLE, g_spVb = VK_NULL_HANDLE, g_spVbMem = VK_NULL_HANDLE, g_spVbReady = false;
+        for (bool& b : g_spBakeTried) b = false;
     }
     dd->DestroyDevice(device, a);
     {

@@ -113,14 +113,20 @@ add no colour.
 
 Seam and hole marks need dual-source blending on every device; without it they are left out and logged as not applied.
 
-### Sprite cache (`sprite_cache`, `#26`)
+### Sprite cache (`sprite_cache`, `#21`, `#22`, `#26`)
 
-When a `#26` object draw shows its texture at a whole scale, the patched shader computes the same result for the same
-texel over and over. When every quad of a draw shows its texture at a whole scale from 2 to 8, unflipped,
+When a floor, wall or object draw shows its texture at a whole scale, the patched shader computes the same result for the
+same texel over and over. When every quad of a draw shows its texture at a whole scale from 2 to 8, unflipped,
 axis-aligned, inside the texture and with its pixel centres exactly on the centres of a k-times copy, the draw reads a
 copy instead: the patched result for that texture pair, baked once into a 16-bit colour image plus a small image with
-the depth texel and the mark. The draw then runs the game's own shader with nearest sampling on the copy, plus the mark
-output.
+the depth or mask texel and the mark. The draw then runs the game's own shader with nearest sampling on the copy, plus
+the mark output.
+
+Floors have one texture and so one copy image; their marks are in its alpha. The walls' soft edges push the depth back by
+how faint they are, and the end bias depends on the slope of the wall on screen: the small image also holds the edge's
+strength, and the draw works both biases out again. A wall reads a copy only when its colour and mask textures have the
+same size. Against the filter, colours differ by at most 1 of 255 levels and wall depths by less than 0.00001. A screen
+full of floors with 90 wall pieces at 3840x2160 and 2x takes 1.5 ms instead of 5.7 ms (Radeon RX 580, test harness).
 
 The bake runs at the start of the next primary command buffer, after the asking draw's command buffer has been
 submitted. Every other draw keeps the twin. A copy is dropped when either texture is uploaded again or destroyed, and
@@ -625,7 +631,7 @@ the feature's full value (shader lists, strengths, fixed values); a missing key 
 | `corner_alpha` | corner alpha on objects | `outline` |
 | `seam_blend` | seam marks and seam blend | `outline`, `edge_depth`, dual-source blending |
 | `hole_fill` | hole marks and hole fill | `outline`, `edge_depth`, dual-source blending |
-| `sprite_cache` | `#26` copies per texture | `smooth`, `outline` |
+| `sprite_cache` | `#21`, `#22`, `#26` copies per texture | `smooth`, `outline` |
 | `picture_cache` | copies of enlarged pictures | `upscale` |
 | `upscale` | FSR 1 on magnified 2D draws | |
 | `upscale_sharp` | sharpen after EASU | `upscale` |

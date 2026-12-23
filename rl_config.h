@@ -175,13 +175,14 @@ static std::unordered_map<uint64_t, std::vector<VkAttachmentLoadOp>> g_rpLoad;  
 // override on/off), to measure what the filters cost.
 static bool g_frameStats = false;
 static int g_gpuTiming = 0;  // gpu_timing=N (debug): every N seconds one frame's GPU time per draw kind and layer pass
-// sprite_cache=1: the #26 objects' patched shader (outline, FSR, marks) worked out once per texture pair instead of per
-// pixel. A draw that passes SpDrawScale (whole scale 2-8, phase 0) reads a copy of the patched shader's result: the
-// game's own #26 with nearest samplers (set 0 the colour copy, set 1 the aux copy) plus the mark tail
-// (spvpatch::PatchSpriteRead). The copy is made by the bake variant (Rule::spBake) on a quad of the copy's size, at the
-// start of the next primary command buffer once the draw's command buffer has been submitted: colour before the vertex
-// colour (RGBA16 unorm), aux RG8 (the depth texel at R, the alpha an opaque pixel stores).
-// Every other draw keeps the patched twin. When copies go: SpTouch, SpPresent.
+// sprite_cache=1: the patched shader (outline, FSR, marks) of objects (#26), walls (#22) and floors (#21) worked out
+// once per texture (pair) instead of per pixel. A draw that passes SpDrawScale (whole scale 2-8, phase 0) reads a copy
+// of the patched shader's result: the game's own shader with nearest samplers (set 0 the colour copy, set 1 the aux
+// copy; floors have no set 1) plus the mark tail and the walls' depth biases (spvpatch::PatchSpriteRead). The copy is
+// made by the bake variant (Rule::spBake) on a quad of the copy's size, at the start of the next primary command buffer
+// once the draw's command buffer has been submitted: colour before the vertex colour (RGBA16 unorm), aux RG8 (the depth
+// / mask texel at R, the alpha an opaque pixel stores; see Rule::spBake). Every other draw keeps the patched twin. When
+// copies go: SpTouch, SpPresent.
 static bool g_spCache = false;
 // picture_cache=1: the same for pictures (upscale= shaders, #15) from kPicMin texels: the upscale twin's result per picture,
 // scale and blending, RGBA8. The draw reads it with the game's own pipeline. The neighbourhood's screen is some 100 such
@@ -192,11 +193,13 @@ static bool g_picCache = false;
 static int g_quick = 0;
 static const uint32_t kPicMin = 64 * 64;
 static uint64_t g_picCopyReads = 0;  // per report
-enum : uint64_t { kSpPremul = 1, kSpStraight = 2 };  // in place of a picture's depth texture: how it is blended
-static bool SpIsPicture(uint64_t dep) { return dep == kSpPremul || dep == kSpStraight; }
+// what a copy is of; pictures by how they are blended
+enum SpKind : uint32_t { kSpObject, kSpWall, kSpFloor, kSpPremul, kSpStraight, kSpKinds };
+static bool SpIsPicture(SpKind t) { return t >= kSpPremul; }
+static int SpKindOf(int frag) { return frag == 26 ? kSpObject : frag == 22 ? kSpWall : frag == 21 ? kSpFloor : -1; }  // -1: no sprite cache
 struct SpCopy {
-    uint64_t col = 0, dep = 0;   // the colour and depth textures (a picture: its blending)
-    uint32_t n = 2;              // images: 2, a picture 1
+    uint64_t col = 0, dep = 0;   // the colour and the depth / mask texture (0: a kind without one)
+    uint32_t n = 2;              // images: 2, without a depth / mask texture 1
     uint32_t k = 0, w = 0, h = 0;  // scale; the copy's size
     VkImage img[2] = {};           // the colour copy, the aux copy
     VkDeviceMemory mem[2] = {};
@@ -210,7 +213,7 @@ struct SpCopy {
     bool submitted = false;                   // that command buffer has been submitted: any later draw may read it
     uint64_t madeFrame = 0, lastUse = 0, bytes = 0;
 };
-typedef std::tuple<uint64_t, uint64_t, uint32_t> SpKey;  // (colour texture, depth texture, k)
+typedef std::tuple<uint64_t, uint64_t, uint32_t, SpKind> SpKey;  // (colour texture, depth / mask texture or 0, k, kind)
 static std::map<SpKey, SpCopy> g_spCopies;
 struct SpWant {
     SpKey key;
@@ -222,14 +225,14 @@ static std::vector<SpWant> g_spWant;
 static std::set<SpKey> g_spWanted, g_spFailed;
 static std::vector<std::pair<uint64_t, SpCopy>> g_spGrave;
 static std::unordered_map<uint64_t, std::pair<uint64_t, uint32_t>> g_spUp;  // texture -> (frame of its last upload, uploads)
-static std::unordered_map<uint64_t, VkShaderModule> g_spBakeModule, g_spReadModule;  // game #26 module -> variant
+static std::unordered_map<uint64_t, VkShaderModule> g_spBakeModule, g_spReadModule;  // game sprite module -> variant
 static std::unordered_set<uint64_t> g_spReadMarks;  // read modules with the mark tail (dual-source blending)
-static std::unordered_map<uint64_t, VkPipeline> g_spReadPipe;  // game #26 pipeline -> its read twin
-static VkPipeline g_spBakePipe = VK_NULL_HANDLE;
+static std::unordered_map<uint64_t, VkPipeline> g_spReadPipe;  // game sprite pipeline -> its read twin
+static VkPipeline g_spBakePipe[kSpKinds] = {};
 static VkPipelineLayout g_spBakeLayout = VK_NULL_HANDLE;
 static VkDescriptorSetLayout g_spBakeDsl = VK_NULL_HANDLE;
-static VkRenderPass g_spRp = VK_NULL_HANDLE, g_spPicRp = VK_NULL_HANDLE;
-static VkPipeline g_spPicPipe[2] = {};  // the pictures' bakes: premultiplied, straight
+static VkRenderPass g_spRp[3] = {};  // SpRp: objects and walls, floors, pictures
+static VkRenderPass& SpRp(SpKind t) { return g_spRp[SpIsPicture(t) ? 2 : t == kSpFloor ? 1 : 0]; }
 static VkSampler g_spSampler = VK_NULL_HANDLE;
 static VkBuffer g_spVb = VK_NULL_HANDLE;
 static VkDeviceMemory g_spVbMem = VK_NULL_HANDLE;
@@ -242,9 +245,9 @@ static uint32_t g_spSubPix = 8;  // the device's sub-pixel precision bits: posit
 // per report: draws that pass the shape, scale and phase checks, by their largest phase offset (copy texels): exactly 0,
 // below 1e-6, below 1e-5, up to the gate
 static uint64_t g_spOffN[4] = {};
-static bool g_spBakeTried = false;
+static bool g_spBakeTried[kSpKinds] = {};
 static uint64_t g_spBytes = 0;
-// per report: #26 draws seen, read from a copy, and why the others kept the twin
+// per report: sprite draws seen, read from a copy, and why the others kept the twin
 enum { kSpShape, kSpFlip, kSpScale, kSpPhase, kSpRange, kSpNoDepth, kSpBig, kSpRt, kSpWait, kSpVolatile, kSpFailedKey, kSpNoSet, kSpView, kSpN };
 static const char* const kSpWhy[kSpN] = {"shape", "flipped", "scale", "phase", "outside the texture", "no depth texture",
                                          "too big", "render target", "copy not ready", "uploaded often", "copy failed", "no read set", "view off scale (not read)"};
@@ -253,7 +256,7 @@ static uint64_t g_spReadsTotal = 0, g_spMadeTotal = 0;  // since the start (reti
 static int g_spFailLogged = 0;
 // reads of vertex memory: with streaming loads, with memcpy (no SSE4.1, or the mapping start not 16-byte aligned)
 static uint64_t g_spReadVN[2] = {};
-// the view check: in a frame whose first 8 measured #26 draws all fail on scale (and none passed), the rest of the
+// the view check: in a frame whose first 8 measured sprite draws all fail on scale (and none passed), the rest of the
 // frame is not read; a frame after such a frame reads only every 30th frame
 static uint64_t g_spViewFrame = ~0ull;
 static uint32_t g_spViewFail = 0, g_spViewOk = 0;
@@ -795,7 +798,7 @@ static void LoadConfig() {
         if (g_gpuTiming < 0 || g_gpuTiming > 600) g_gpuTiming = 0;
         if (g_gpuTiming) LogC("gpu timing: one frame every %d s (debug)", g_gpuTiming);
         g_spCache = ini.On(L"sprite_cache");
-        if (g_spCache) LogC("sprite cache: #26 copies per texture (16-bit colour)");
+        if (g_spCache) LogC("sprite cache: #21 #22 #26 copies per texture (16-bit colour)");
         if (g_spCache) LogC("sprite cache: tie bias %g %g texels", spvpatch::Rule{}.tieBiasX, spvpatch::Rule{}.tieBiasY);
         g_quick = ini.Dbg(L"sprite_quick", 3) & 3;
         if (g_quick) LogC("sprite shaders: short ways for%s%s pixels (debug)", g_quick & 1 ? " empty" : "", g_quick & 2 ? " opaque" : "");

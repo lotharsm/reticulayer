@@ -2,9 +2,9 @@
 // Part of reticulayer.cpp's one translation unit, included there only.
 #pragma once
 
-// the quad's vertex: the #30 input (position, colour, uv, depth range); #16 takes the first three
+// the quad's vertex: any other input of the game's vertex shader gets col (ones)
 struct SpV {
-    float pos[3], col[4], uv[2], zr[2];
+    float pos[3], col[4], uv[2];
 };
 
 // what every bake shares, made once: the sampler, set layout, pipeline layout and quad; "" = there (under g_st)
@@ -17,7 +17,7 @@ static std::string SpShared(DeviceData* dd) {
     lci.pBindings = &b;
     if (dd->CreateDescriptorSetLayout(dd->device, &lci, nullptr, &g_spBakeDsl) != VK_SUCCESS) return g_spBakeDsl = VK_NULL_HANDLE, "NOT made (set layout)";
     VkDescriptorSetLayout two[2] = {g_spBakeDsl, g_spBakeDsl};
-    VkPushConstantRange pcr{VK_SHADER_STAGE_VERTEX_BIT, 0, 64};
+    VkPushConstantRange pcr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 80};  // (#21, #22: lights at 64)
     VkPipelineLayoutCreateInfo plci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     plci.setLayoutCount = 2;
     plci.pSetLayouts = two;
@@ -30,7 +30,7 @@ static std::string SpShared(DeviceData* dd) {
     SpV q[6];
     for (int k = 0; k < 6; ++k) {
         const float* p = c[order[k]];
-        q[k] = SpV{{p[0], p[1], 0}, {1, 1, 1, 1}, {p[0], p[1]}, {0, 0}};
+        q[k] = SpV{{p[0], p[1], 0}, {1, 1, 1, 1}, {p[0], p[1]}};
     }
     VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bci.size = sizeof q;
@@ -98,12 +98,22 @@ static VkPipeline SpMakePipe(DeviceData* dd, const VkGraphicsPipelineCreateInfo&
     st[1].module = bake;
     st[1].pName = "main";
     VkVertexInputBindingDescription vib{0, sizeof(SpV), VK_VERTEX_INPUT_RATE_VERTEX};
-    VkVertexInputAttributeDescription via[4] = {{0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0}, {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 12},
-                                                {2, 0, VK_FORMAT_R32G32_SFLOAT, 28}, {3, 0, VK_FORMAT_R32G32_SFLOAT, 36}};
+    const VkPipelineVertexInputStateCreateInfo* gv = ci.pVertexInputState;  // the position first, the uv its first vec2 (FindPosUv)
+    if (!gv || gv->vertexAttributeDescriptionCount < 2 || gv->vertexAttributeDescriptionCount > 16) return VK_NULL_HANDLE;
+    VkVertexInputAttributeDescription via[16];
+    bool uv = false;
+    for (uint32_t a = 0; a < gv->vertexAttributeDescriptionCount; ++a) {
+        const auto& g = gv->pVertexAttributeDescriptions[a];
+        const bool isUv = a && !uv && g.format == VK_FORMAT_R32G32_SFLOAT;
+        uv |= isUv;
+        via[a] = {g.location, 0, !a ? VK_FORMAT_R32G32B32_SFLOAT : isUv ? VK_FORMAT_R32G32_SFLOAT : VK_FORMAT_R32G32B32A32_SFLOAT,
+                  (uint32_t)(!a ? offsetof(SpV, pos) : isUv ? offsetof(SpV, uv) : offsetof(SpV, col))};
+    }
+    if (!uv) return VK_NULL_HANDLE;
     VkPipelineVertexInputStateCreateInfo vis{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     vis.vertexBindingDescriptionCount = 1;
     vis.pVertexBindingDescriptions = &vib;
-    vis.vertexAttributeDescriptionCount = 4;
+    vis.vertexAttributeDescriptionCount = gv->vertexAttributeDescriptionCount;
     vis.pVertexAttributeDescriptions = via;
     VkPipelineInputAssemblyStateCreateInfo ias{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     ias.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
@@ -141,18 +151,17 @@ static VkPipeline SpMakePipe(DeviceData* dd, const VkGraphicsPipelineCreateInfo&
     return dd->CreateGraphicsPipelines(dd->device, VK_NULL_HANDLE, 1, &gp, nullptr, &p) == VK_SUCCESS ? p : VK_NULL_HANDLE;
 }
 
-// the bake of sprites (dep 0), or of pictures of blending `dep` (kSpPremul, kSpStraight); a log text
-static std::string SpMakeBake(DeviceData* dd, const VkGraphicsPipelineCreateInfo& ci, VkShaderModule bake, uint64_t dep = 0) {
+// the bake of kind `t`; a log text
+static std::string SpMakeBake(DeviceData* dd, const VkGraphicsPipelineCreateInfo& ci, VkShaderModule bake, SpKind t) {
     std::lock_guard<std::mutex> l(g_st);
     const std::string why = SpShared(dd);
     if (!why.empty()) return why;
-    VkRenderPass& rp = dep ? g_spPicRp : g_spRp;
-    const VkFormat fmt[2] = {dep ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R16G16B16A16_UNORM, VK_FORMAT_R8G8_UNORM};
-    if (!rp) rp = SpMakeRp(dd, fmt, dep ? 1 : 2);
-    if (!rp) return "NOT made (render pass)";
-    VkPipeline& pipe = dep ? g_spPicPipe[dep - 1] : g_spBakePipe;
-    pipe = SpMakePipe(dd, ci, bake, rp, dep ? 1 : 2);
-    return !pipe ? "FAILED" : dep ? "made (RGBA8)" : "made (colour RGBA16, aux RG8)";
+    const uint32_t n = t <= kSpWall ? 2 : 1;
+    const VkFormat fmt[2] = {SpIsPicture(t) ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R16G16B16A16_UNORM, VK_FORMAT_R8G8_UNORM};
+    if (!SpRp(t)) SpRp(t) = SpMakeRp(dd, fmt, n);
+    if (!SpRp(t)) return "NOT made (render pass)";
+    g_spBakePipe[t] = SpMakePipe(dd, ci, bake, SpRp(t), n);
+    return !g_spBakePipe[t] ? "FAILED" : SpIsPicture(t) ? "made (RGBA8)" : n == 2 ? "made (colour RGBA16, aux RG8)" : "made (colour RGBA16)";
 }
 
 static void SpFree(DeviceData* dd, SpCopy& c) {
@@ -207,17 +216,19 @@ static void SpTouch(uint64_t img, bool upload) {
 
 // makes the copy `key` and records its bake into `cb` (outside any render pass); "" = made (under g_st)
 static std::string SpMake(DeviceData* dd, VkCommandBuffer cb, const SpKey& key) {
-    auto ci = g_images.find(std::get<0>(key)), di = g_images.find(std::get<1>(key));
-    const bool pic = SpIsPicture(std::get<1>(key));
-    if (ci == g_images.end() || (!pic && di == g_images.end())) return "a texture is gone";
-    const ImageInfo &cii = ci->second, &dii = pic ? ci->second : di->second;
+    const SpKind t = std::get<3>(key);
+    const bool pic = SpIsPicture(t), two = t <= kSpWall;
+    auto ci = g_images.find(std::get<0>(key)), di = two ? g_images.find(std::get<1>(key)) : ci;
+    if (ci == g_images.end() || di == g_images.end()) return "a texture is gone";
+    const ImageInfo &cii = ci->second, &dii = di->second;
     if (cii.samples != VK_SAMPLE_COUNT_1_BIT || dii.samples != VK_SAMPLE_COUNT_1_BIT) return "multisampled texture";
-    if (!pic && dii.fmt != VK_FORMAT_R8_UNORM) return "depth texture not R8_UNORM";
-    if (pic && cii.fmt != VK_FORMAT_B8G8R8A8_UNORM && cii.fmt != VK_FORMAT_R8G8B8A8_UNORM) return "picture not 8-bit RGBA";
-    const VkPipeline pipe = pic ? g_spPicPipe[std::get<1>(key) - 1] : g_spBakePipe;
+    auto rgba8 = [](VkFormat f) { return f == VK_FORMAT_B8G8R8A8_UNORM || f == VK_FORMAT_R8G8B8A8_UNORM; };
+    if (two && dii.fmt != VK_FORMAT_R8_UNORM && !(t == kSpWall && rgba8(dii.fmt))) return "depth / mask texture not 8-bit";
+    if (pic && !rgba8(cii.fmt)) return "picture not 8-bit RGBA";
+    const VkPipeline pipe = g_spBakePipe[t];
     if (!pipe) return "no bake pipeline";
     SpCopy c;
-    c.n = pic ? 1 : 2;
+    c.n = two ? 2 : 1;
     c.col = std::get<0>(key), c.dep = std::get<1>(key), c.k = std::get<2>(key);
     c.w = cii.w * c.k, c.h = cii.h * c.k;
     const char* why = nullptr;
@@ -240,7 +251,7 @@ static std::string SpMake(DeviceData* dd, VkCommandBuffer cb, const SpKey& key) 
     }
     if (!why) {
         VkFramebufferCreateInfo fci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-        fci.renderPass = pic ? g_spPicRp : g_spRp;
+        fci.renderPass = SpRp(t);
         fci.attachmentCount = c.n;
         fci.pAttachments = c.view;
         fci.width = c.w;
@@ -269,7 +280,7 @@ static std::string SpMake(DeviceData* dd, VkCommandBuffer cb, const SpKey& key) 
     }
     VkClearValue cv[2] = {};
     VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-    rb.renderPass = pic ? g_spPicRp : g_spRp;
+    rb.renderPass = SpRp(t);
     rb.framebuffer = c.fb;
     rb.renderArea = {{0, 0}, {c.w, c.h}};
     rb.clearValueCount = c.n;
@@ -279,8 +290,8 @@ static std::string SpMake(DeviceData* dd, VkCommandBuffer cb, const SpKey& key) 
     dd->CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_spBakeLayout, 0, c.n, c.bakeDs, 0, nullptr);
     const VkDeviceSize off = 0;
     dd->CmdBindVertexBuffers(cb, 0, 1, &g_spVb, &off);
-    const float m[16] = {2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, -1, -1, 0, 1};
-    dd->CmdPushConstants(cb, g_spBakeLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, 64, m);
+    const float m[20] = {2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, -1, -1, 0, 1};
+    dd->CmdPushConstants(cb, g_spBakeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof m, m);
     const VkViewport vp{0, 0, (float)c.w, (float)c.h, 0, 1};
     const VkRect2D sc{{0, 0}, {c.w, c.h}};
     dd->CmdSetViewport(cb, 0, 1, &vp);
@@ -294,7 +305,8 @@ static std::string SpMake(DeviceData* dd, VkCommandBuffer cb, const SpKey& key) 
     return "";
 }
 
-// the read's descriptor sets of copy `c`: the game's sets 0 and 1 (a picture: set 0) of this draw, copied, binding 0 the copy (nearest)
+// the read's descriptor sets of copy `c`: the game's sets 0 and 1 (one image: set 0) of this draw, copied, binding 0
+// the copy (nearest)
 static bool SpReadSets(DeviceData* dd, SpCopy& c, const CbState& s) {
     if (c.rdDs[c.n - 1]) return true;
     if (c.rdFailed) return false;
@@ -352,7 +364,6 @@ static uint64_t SpSetImage(const CbState& s, uint32_t si) {
 static SpCopy* SpFind(DeviceData* dd, VkCommandBuffer cb, const CbState& s, const SpKey& key, int* why) {
     const uint64_t col = std::get<0>(key), dep = std::get<1>(key);
     const uint32_t k = std::get<2>(key);
-    const bool pic = SpIsPicture(dep);
     if (SpSetImage(s, 0) != col) return *why = kSpShape, nullptr;  // set 0's texture is not binding 0's
     if ((uint64_t)s.texW * k > 8192 || (uint64_t)s.texH * k > 8192 || (uint64_t)s.texW * s.texH * k * k > (16u << 20))
         return *why = kSpBig, nullptr;
@@ -362,7 +373,11 @@ static SpCopy* SpFind(DeviceData* dd, VkCommandBuffer cb, const CbState& s, cons
         auto i = g_images.find(img);
         return i != g_images.end() && !(i->second.usage & wr);
     };
-    if (!fixed(col) || (!pic && !fixed(dep))) return *why = kSpRt, nullptr;
+    if (!fixed(col) || (dep && !fixed(dep))) return *why = kSpRt, nullptr;
+    if (std::get<3>(key) == kSpWall) {  // #22 reads its colour at uv * mask size / colour size: one map only at equal sizes
+        const ImageInfo &a = g_images.find(col)->second, &b = g_images.find(dep)->second;
+        if (a.w != b.w || a.h != b.h) return *why = kSpShape, nullptr;
+    }
     auto cit = g_spCopies.find(key);
     if (cit == g_spCopies.end()) {
         auto often = [&](uint64_t img) {
@@ -474,7 +489,7 @@ static void SpPresent(DeviceData* dd, uint64_t frame) {
             why += b;
         }
     char b[600];
-    snprintf(b, sizeof b, "sprite cache: over %.0f s, %.0f frames: #26 draws %.1f/frame, %.1f read from copies (%.0f %%); the twin's (per frame): %s; "
+    snprintf(b, sizeof b, "sprite cache: over %.0f s, %.0f frames: draws %.1f/frame, %.1f read from copies (%.0f %%); the twin's (per frame): %s; "
              "copies %zu (%.0f MB), made %llu (%.1f M pixels), dropped %llu",
              (now - t0) / 1000.0, fr, g_spDrawsN / fr, g_spReads / fr, g_spDrawsN ? 100.0 * g_spReads / g_spDrawsN : 0.0,
              why.empty() ? "none" : why.c_str(), g_spCopies.size(), g_spBytes / 1048576.0, (unsigned long long)g_spMade,
@@ -499,12 +514,13 @@ static void SpPresent(DeviceData* dd, uint64_t frame) {
     for (auto& x : g_spSkip) x = 0;
 }
 
+static const uint32_t kSpStride = 96, kSpQuads = 1024;  // the largest vertex (#29: 88 bytes), the most quads per draw
 // sprite_cache=: streaming loads (FastCopy) over whole 16-byte blocks, those the range touches (within the mapping: its
 // start is 16-byte aligned and blocks do not cross pages)
 static bool SpStreamCopy(uint8_t* dst, const uint8_t* src, size_t n) {
     if (!HasSse41()) return false;
     const uintptr_t a = (uintptr_t)src & ~(uintptr_t)15, e = ((uintptr_t)src + n + 15) & ~(uintptr_t)15;
-    __declspec(align(16)) uint8_t tmp[96 * 64 + 32];
+    __declspec(align(16)) uint8_t tmp[96 * kSpStride + 32];
     if (e - a > sizeof tmp) return false;
     __try {
         for (uintptr_t p = a; p < e; p += 16) _mm_store_si128((__m128i*)(tmp + (p - a)), _mm_stream_load_si128((__m128i*)p));
@@ -515,16 +531,16 @@ static bool SpStreamCopy(uint8_t* dst, const uint8_t* src, size_t n) {
     return true;
 }
 
-// sprite_cache=: the whole scale k at which every quad of this draw (6 vertices each, at most 16) shows its texture,
-// unflipped and axis-aligned, with its pixel centres on the centres of a k-times copy (phase 0, within kSpGate of a
-// copy texel) and its corners inside the texture; 0 = none of that (*why: the first rule broken). Each quad's map from
-// its first three vertices, checked against all six.
+// sprite_cache=: the whole scale k at which every quad of this draw (6 vertices each, at most kSpQuads) shows its
+// texture, unflipped and axis-aligned, with its pixel centres on the centres of a k-times copy (phase 0, within kSpGate
+// of a copy texel) and its corners inside the texture; 0 = none of that (*why: the first rule broken). Each quad's map
+// from its first three vertices, checked against all six.
 static uint32_t SpDrawScale(const CbState& s, const PipeInfo& pi, uint32_t first, uint32_t count, int* why) {
     *why = kSpShape;
-    if (count < 6 || count % 6 || count > 96) return 0;
+    if (count < 6 || count % 6 || count > 6 * kSpQuads) return 0;
     int posA, uvA, posN;
     FindPosUv(pi, &posA, &uvA, &posN);
-    if (posA < 0 || uvA < 0 || !s.vb || !pi.vStride || pi.vStride > 64) return 0;
+    if (posA < 0 || uvA < 0 || !s.vb || !pi.vStride || pi.vStride > kSpStride) return 0;
     if (pi.vaOff[posA] + posN * 4 > pi.vStride || pi.vaOff[uvA] + 8 > pi.vStride) return 0;
     auto bi = g_bufMem.find(s.vb);
     if (bi == g_bufMem.end()) return 0;
@@ -532,23 +548,25 @@ static uint32_t SpDrawScale(const CbState& s, const PipeInfo& pi, uint32_t first
     if (mi == g_memMap.end()) return 0;
     const uint64_t at = bi->second.off + s.vbOff + (uint64_t)first * pi.vStride, need = (uint64_t)count * pi.vStride;
     if (at < mi->second.off || (mi->second.size != VK_WHOLE_SIZE && at + need > mi->second.off + mi->second.size)) return 0;
-    uint8_t v[96 * 64];
-    if (need > sizeof v) return 0;
+    uint8_t v[96 * kSpStride];  // 16 quads at a time
     const uint8_t* src = mi->second.ptr + (at - mi->second.off);
     const bool stream = ((uintptr_t)src & ~(uintptr_t)15) >= (uintptr_t)mi->second.ptr && HasSse41();
-    const double tr = SpNowMs();
-    const bool got = stream ? SpStreamCopy(v, src, (size_t)need) : SafeCopy(v, src, (size_t)need);
-    g_spCpuRead += SpNowMs() - tr, ++g_spReadVN[stream ? 0 : 1];
-    if (!got) return 0;
     const VkViewport vp = s.vpSet ? s.vp : pi.vp;
     uint32_t k0 = 0;
     double offMax = 0;
     for (uint32_t q = 0; q < count / 6; ++q) {
+        if (q % 16 == 0) {
+            const double tr = SpNowMs();
+            const size_t at0 = (size_t)q * 6 * pi.vStride, n = std::min((size_t)need - at0, (size_t)96 * pi.vStride);
+            const bool got = stream ? SpStreamCopy(v, src + at0, n) : SafeCopy(v, src + at0, n);
+            g_spCpuRead += SpNowMs() - tr, ++g_spReadVN[stream ? 0 : 1];
+            if (!got) return *why = kSpShape, 0;
+        }
         double X[6], Y[6], U[6], V[6];
         for (uint32_t i = 0; i < 6; ++i) {
             float p[3], t[2];
             double x, y;
-            if (!PosUv(v + (q * 6 + i) * pi.vStride, pi, posA, posN, uvA, p, t) || !ToPixels(s, vp, p, &x, &y)) return 0;
+            if (!PosUv(v + (q % 16 * 6 + i) * pi.vStride, pi, posA, posN, uvA, p, t) || !ToPixels(s, vp, p, &x, &y)) return 0;
             // snapped like the rasterizer snaps them: the float noise of the position matrix (about 4e-5 pixel) is gone on
             // the GPU and must not count against the phase gate
             const double sp = (double)(1u << std::min(g_spSubPix, 16u));
