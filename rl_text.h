@@ -60,7 +60,7 @@ static const AtlasTwin* UsableTwin(uint64_t img, uint32_t k, VkCommandBuffer cb)
     auto it = g_twins.find(img);
     if (it == g_twins.end()) return nullptr;
     for (auto& t : it->second)
-        if (t.q == k && t.view && (t.submitted || t.uploadCb == cb)) return &t;
+        if (t.q == k && t.view && (t.submitted || t.withImage || t.uploadCb == cb)) return &t;
     return nullptr;
 }
 
@@ -71,7 +71,7 @@ static VkDescriptorSet GetTwinShadow(DeviceData* dd, uint64_t setHandle, SetInfo
         auto tw = vit == g_views.end() ? g_twins.end() : g_twins.find(vit->second);
         if (tw == g_twins.end()) continue;
         for (auto& t : tw->second)
-            if (t.q == k && !t.submitted && t.uploadCb != cb) return VK_NULL_HANDLE;
+            if (t.q == k && !t.submitted && !t.withImage && t.uploadCb != cb) return VK_NULL_HANDLE;
     }
     auto existing = si.shadows.find(kTwinShadowKey | k);
     if (existing != si.shadows.end() && existing->second.ds && !existing->second.stale) return existing->second.ds;
@@ -125,7 +125,7 @@ static void MakeTwinPixels(const uint8_t* src, uint32_t w, uint32_t h, uint32_t 
 }
 
 // returns a log line ("" = nothing to report). Called under g_st.
-static std::string BuildTwin(DeviceData* dd, VkCommandBuffer cb, uint64_t img, uint32_t q) {
+static std::string BuildTwin(DeviceData* dd, VkCommandBuffer cb, uint64_t img, uint32_t q, bool withImage = false) {
     auto ait = g_atlasSrc.find(img);
     if (ait == g_atlasSrc.end() || ait->second.failed || q < kMinScale * kQ || q > kRedrawMaxScale * kQ) return "";
     AtlasSrc& as = ait->second;
@@ -217,7 +217,7 @@ static std::string BuildTwin(DeviceData* dd, VkCommandBuffer cb, uint64_t img, u
         as.font = true;  // copy (debug): every candidate counts as a font
     }
     AtlasTwin t;
-    t.w = W, t.h = H, t.q = q, t.id = as.id, t.uploadCb = cb, t.madeFrame = g_frames;
+    t.w = W, t.h = H, t.q = q, t.id = as.id, t.uploadCb = cb, t.withImage = withImage, t.madeFrame = g_frames;
     // staging buffer, filled now
     VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bci.size = px.size();
@@ -365,5 +365,5 @@ static std::string MakeTwin(DeviceData* dd, VkCommandBuffer cb, VkBuffer buf, Vk
                  im.w, im.h);
         return b;
     }
-    return BuildTwin(dd, cb, (uint64_t)img, q);
+    return BuildTwin(dd, cb, (uint64_t)img, q, true);
 }

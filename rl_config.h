@@ -53,6 +53,7 @@ struct AtlasTwin {
     int id = -1;  // the game image's id
     VkCommandBuffer uploadCb = VK_NULL_HANDLE;  // the command buffer its upload is recorded in
     bool submitted = false;  // that command buffer has been submitted: any later recorded draw may read it
+    bool withImage = false;  // uploaded right after the game's image, in its command buffer: ready whenever that image is
     uint64_t madeFrame = 0;
 };
 // the atlas texels as uploaded, kept for twins at scales first seen later

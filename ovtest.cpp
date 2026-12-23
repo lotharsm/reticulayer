@@ -870,6 +870,7 @@ int main(int argc, char** argv) {
     cbai.commandBufferCount = 1;
     VkCommandBuffer cb;
     CHECK(vkAllocateCommandBuffers(dev, &cbai, &cb));
+    VkCommandBuffer upFirst = VK_NULL_HANDLE;  // set: upload() only records into it, the next render submits it before its own
     VkCommandBufferBeginInfo cbbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
@@ -977,7 +978,11 @@ int main(int argc, char** argv) {
         bic.imageExtent = {W, H, 1};
         vkCmdCopyImageToBuffer(cb, target, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback, 1, &bic);
         if ((r = vkEndCommandBuffer(cb))) return r;
-        if ((r = vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE))) return r;
+        const VkCommandBuffer both[2] = {upFirst, cb};
+        VkSubmitInfo sub = si;
+        if (upFirst) sub.commandBufferCount = 2, sub.pCommandBuffers = both;
+        upFirst = VK_NULL_HANDLE;
+        if ((r = vkQueueSubmit(queue, 1, &sub, VK_NULL_HANDLE))) return r;
         if ((r = vkDeviceWaitIdle(dev))) return r;
         out.assign((uint8_t*)readPtr, (uint8_t*)readPtr + W * H * 4);
         if (seamAnyRun && !keepMarks)
@@ -1523,30 +1528,32 @@ int main(int argc, char** argv) {
                                                                   // discarded by depth / mask, alpha stays 255
     // upload w x h texels of any format (staging buffer, layout to SHADER_READ_ONLY_OPTIMAL)
     auto upload = [&](VkImage im, const std::vector<uint8_t>& data, uint32_t w, uint32_t h) -> VkResult {
+        const VkCommandBuffer to = upFirst ? upFirst : cb;
         VkBuffer sb;
         void* sp;
         VkResult r = makeBuffer(data.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &sb, &sp);
         if (r) return r;
         memcpy(sp, data.data(), data.size());
-        if ((r = vkBeginCommandBuffer(cb, &cbbi))) return r;
+        if ((r = vkBeginCommandBuffer(to, &cbbi))) return r;
         bar.image = im;
         bar.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         bar.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         bar.srcAccessMask = 0;
         bar.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+        vkCmdPipelineBarrier(to, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
                              nullptr, 1, &bar);
         VkBufferImageCopy bic{};
         bic.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         bic.imageExtent = {w, h, 1};
-        vkCmdCopyBufferToImage(cb, sb, im, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bic);
+        vkCmdCopyBufferToImage(to, sb, im, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bic);
         bar.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         bar.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         bar.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         bar.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr,
+        vkCmdPipelineBarrier(to, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr,
                              0, nullptr, 1, &bar);
-        if ((r = vkEndCommandBuffer(cb))) return r;
+        if ((r = vkEndCommandBuffer(to))) return r;
+        if (upFirst) return VK_SUCCESS;
         if ((r = vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE))) return r;
         return vkDeviceWaitIdle(dev);
     };
@@ -2427,6 +2434,8 @@ int main(int argc, char** argv) {
             VkImage tg;
             VkImageView vg;
             CHECK(makeImage(QW, QH, su2, &tg, &vg));
+            // (the game may upload an atlas anew every frame, in a command buffer submitted along with the draw's)
+            if (redrawCopy) CHECK(vkAllocateCommandBuffers(dev, &cbai, &upFirst));
             CHECK(upload(tg, gl, QW, QH));
             std::swap(q, gl);  // the model reads q
             for (int s = 0; s < 2; ++s) {

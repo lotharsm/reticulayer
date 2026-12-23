@@ -202,7 +202,9 @@ layer matches its glyphs against the `.ffn` files in the game's `UIGraphics.far`
 per UI scale (1.25x to 8x, measured per draw from the vertex positions; whole or fractional): each glyph is rendered
 again with GDI+ from the TrueType outline at that scale, in place of the scaled bitmap. Glyphs that differ too much
 from the outline, or have no Unicode code, are scaled up smoothly instead. Magnified text draws then read the twin
-through the game's own pipeline. The redraw is in `textredraw.h`; the twins are managed in `rl_text.h`.
+through the game's own pipeline. The twin's upload is recorded right after the game's own, so a draw may read it as
+soon as it may read the atlas: while the save dialog of a lot without a family is open, the game uploads a new atlas
+every frame. The redraw is in `textredraw.h`; the twins are managed in `rl_text.h`.
 
 The outline font is the `fonts\comic.ttf` built into `reticulayer.dll` as a resource and loaded privately from memory;
 if that fails, an installed Comic Sans MS is used. `text_redraw_simoleon` draws the game's Simoleon sign (the font's
