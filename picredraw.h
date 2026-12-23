@@ -55,7 +55,7 @@ static bool ReadBmp(const std::vector<uint8_t>& f, uint32_t& w, uint32_t& h, std
     if (!w || !h || w > 4096 || h > 4096 || hs > 256 || (bpp != 8 && bpp != 24) || comp > (bpp == 8 ? 1u : 0u)) return false;
     if (off > f.size() || (bpp == 8 && 14 + hs + 1024 > f.size())) return false;
     auto pal = [&](uint8_t i) { return u32(14 + hs + i * 4) & 0xffffff; };
-    px.assign((size_t)w * h, 0);
+    px.assign((size_t)w * h, bpp == 8 ? pal(0) : 0);  // (some RLE rows end early: the game shows colour 0 there)
     if (!comp) {
         const size_t row = ((size_t)w * bpp + 31) / 32 * 4;
         if (off + row * h > f.size()) return false;

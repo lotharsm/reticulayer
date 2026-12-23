@@ -132,6 +132,9 @@ static bool PictureCheck(const wchar_t* farPath, const wchar_t* bin, const wchar
     const auto& all = pr::Originals(farPath);
     printf("pictures: read in %llu ms\n", (unsigned long long)(GetTickCount64() - start));
     bool every = true;
+    for (size_t i = 0; i < all.size(); ++i)  // a file whose rows end early: the game shows its colour 0 there
+        if (strstr(pr::kPics[i].name, "BuyVOne") && (all[i].empty() || all[i][127] != 0x626293))
+            every = false, printf("pictures: %s: the end of a short row -> FAIL\n", pr::kPics[i].name);
     for (size_t i = 0; i < all.size(); ++i) {
         const pr::Pic& p = pr::kPics[i];
         if (all[i].empty()) {
@@ -144,7 +147,9 @@ static bool PictureCheck(const wchar_t* farPath, const wchar_t* bin, const wchar
         for (uint32_t c : all[i])
             for (int e = 0; e < 4; ++e) up.push_back(c == 0xff00ff ? 0 : e == 3 ? 255 : (uint8_t)(c >> (8 * e)));
         std::string note;
-        bool ok = pr::Find(farPath, up.data(), p.w, p.h, true, note) == &p && pr::RowFits(farPath, &up[(size_t)(p.h / 4) * p.w * 4], p.w, p.h, true);
+        const pr::Pic* const hit = pr::Find(farPath, up.data(), p.w, p.h, true, note);
+        bool ok = hit && !strcmp(hit->shapes, p.shapes) &&  // (two pictures of bars are nearly alike: one drawing)
+                  pr::RowFits(farPath, &up[(size_t)(p.h / 4) * p.w * 4], p.w, p.h, true);
         std::vector<uint8_t> green(p.w * 4, 255);  // some other image
         for (size_t t = 0; t < green.size(); t += 2) green[t] = 0;
         ok = ok && !pr::RowFits(farPath, green.data(), p.w, p.h, true);

@@ -227,11 +227,11 @@ layer replaces a picture only in graphics memory, while the game runs.
 The rest of this section has the details. The code is in `picredraw.h` (recognizing and drawing) and `rl_text.h` (the
 twins, shared with the UI text above).
 
-447 pictures are drawn again this way, and the speech bubbles with the symbols in them (below):
+448 pictures are drawn again this way, and the speech bubbles with the symbols in them (below):
 
 - the control panel in live mode: its buttons, the six tabs and the mood tab, the frame, the arm, the mood bars and the
   panel's background `PanelBack` (33);
-- what the live mode panels show (48): the 19 interests, the sort buttons, the symbols of the 22 careers and of fame,
+- what the live mode panels show (49): the 19 interests, the sort buttons, the symbols of the 22 careers and of fame,
   the smileys and hearts, the skill, interest, relationship, job, fame and house bars, and the red cross of the action
   queue;
 - the control panel in the other modes (48): the arms of Buy, Build, Camera and Options, the thin lines between the
