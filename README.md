@@ -141,6 +141,6 @@ build and test it.
 
 ## Licence
 
-Reticulayer has no licence yet. Some parts were made by others and have their own terms; see
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Reticulayer is an unofficial fan project. The Sims is a trademark of
-its owner.
+Reticulayer is free to use, change and share under the [MIT License](LICENSE). Some parts were made by others and have
+their own terms; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The licence gives you no rights to the game, its
+artwork or its trademarks. Reticulayer is an unofficial fan project. The Sims is a trademark of its owner.

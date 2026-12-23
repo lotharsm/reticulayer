@@ -1,7 +1,7 @@
 # Third-party notices
 
-Some parts of Reticulayer were made by others. This page lists them, with the terms that apply to each. Reticulayer
-itself has no licence yet.
+Some parts of Reticulayer were made by others. This page lists them, with the terms that apply to each. Everything
+else in Reticulayer is under the MIT License (see `LICENSE`).
 
 ## AMD FidelityFX Super Resolution 1 (FSR 1)
 
@@ -49,4 +49,6 @@ the full text is in `vendor/vulkan-loader/LICENSE.txt`. Both are included in `re
 ## The Sims Legacy Collection
 
 Reticulayer contains no files from the game. Its tests need some parts of the game; they take them from the copy of the
-game on your own computer. Reticulayer is an unofficial fan project. The Sims is a trademark of its owner.
+game on your own computer. The redrawn buttons, symbols and mouse pointers follow the look of the game's own
+pictures. The MIT License covers only the work done for Reticulayer. It gives you no rights to the game, its artwork or
+its trademarks. Reticulayer is an unofficial fan project. The Sims is a trademark of its owner.
