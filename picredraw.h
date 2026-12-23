@@ -12,7 +12,9 @@
 //   X:<path>   names a path: M x y / L x y ... / C x1 y1 x2 y2 x y ... / Z, E cx cy rx ry (ellipse),
 //              R x0 y0 x1 y1 r (rounded rectangle), T n x0 y0 x1 y1 X0 Y0 X1 Y1 (the letters of the large logo n
 //              of kLogos whose middle lies in the box x0 y0 x1 y1 of that file, made to fill X0 Y0 X1 Y1);
-//              subpaths inside each other are holes (even-odd), but those after a | only add to the ones before it
+//              subpaths inside each other are holes (even-odd), but those after a | only add to the ones before it;
+//              m, l, c and letters up to a space: M, L, C with packed numbers (Parser::Letters), which is how
+//              tools\uipictures.js writes them (unpack: as plain numbers, to change a shape)
 //   X=<expr>   names an expression: a name, then any of |Y (and Y), &Y (inside Y only), /Y (without Y); each name may
 //              be moved: Y+dx dy
 //   <expr>     paints it, over what is there; ~<expr>: with a colour that changes linearly over the shape;
@@ -192,6 +194,25 @@ struct Parser {
             for (++p; *p >= '0' && *p <= '9'; ++p) v += (*p - '0') * (d /= 10);
         return neg ? -v : v;
     }
+    // a packed number: one to four letters, $ to ~ without : ; ? and backslash
+    int Letters() {
+        auto digit = [&]() {
+            const int c = *p;
+            if (c) ++p;
+            return c - '$' - (c > ':') - (c > ';') - (c > '?') - (c > '\\');
+        };
+        const int one = 66, base = 87;  // the first letter: a value below one, else how the next go on
+        int z = digit();
+        if (z == base - 1) {
+            z = 0;
+            for (int i = 0; i < 3; ++i) z = z * base + digit();
+            z += one + (base - 1 - one) * base;
+        } else if (z >= one) {
+            z = one + (z - one) * base;
+            z += digit();
+        }
+        return z & 1 ? -(z + 1) / 2 : z / 2;
+    }
 };
 
 static bool ParsePath(Parser& in, std::vector<std::vector<Pt>>& out) {
@@ -199,21 +220,36 @@ static bool ParsePath(Parser& in, std::vector<std::vector<Pt>>& out) {
         for (int i = from; i <= from + n; ++i) v.push_back(Pt{cx + rx * cosf(i * 3.14159265f / 48), cy + ry * sinf(i * 3.14159265f / 48)});
     };
     char cmd = 0;
-    for (in.Skip(); *in.p && *in.p != ';'; in.Skip()) {
-        if (!in.More()) {
+    // packed (m, l, c): in 1/100 texel, a point is the step from the point before it, in curves the change of that step
+    bool packed = false;
+    int at[2] = {}, step[2] = {}, axis = 0;
+    auto num = [&]() {
+        if (!packed) return in.Num();
+        const int v = in.Letters(), i = axis;
+        axis ^= 1;
+        step[i] = cmd == 'C' ? step[i] + v : v;
+        return (at[i] += step[i]) / 100.0f;
+    };
+    for (;;) {
+        packed = packed && *in.p && *in.p != ' ' && *in.p != ';';
+        if (!packed) in.Skip();
+        if (!*in.p || *in.p == ';') break;
+        if (!packed && !in.More()) {
             cmd = *in.p++;
             if (cmd == '|') out.emplace_back();  // (Row ends a group of subpaths at an empty one)
             if (cmd == 'Z' || cmd == '|') continue;
+            packed = cmd == 'm' || cmd == 'l' || cmd == 'c';
+            if (packed) cmd += 'A' - 'a', step[0] = step[1] = 0;
         }
-        if (!in.More()) return false;
-        const float a = in.Num(), b = in.Num();
+        if (!packed && !in.More()) return false;
+        const float a = num(), b = num();
         if (cmd == 'M') {
             out.push_back({Pt{a, b}});
             cmd = 'L';
         } else if (cmd == 'L' && !out.empty()) {
             out.back().push_back(Pt{a, b});
         } else if (cmd == 'C' && !out.empty()) {
-            const float c = in.Num(), d = in.Num(), e = in.Num(), f = in.Num();
+            const float c = num(), d = num(), e = num(), f = num();
             const Pt s = out.back().back();
             // as many straight pieces as keep the corners between them invisible (within 0.01 texels of the curve)
             const float bend = std::max(hypotf(s.x - 2 * a + c, s.y - 2 * b + d), hypotf(a - 2 * c + e, b - 2 * d + f));

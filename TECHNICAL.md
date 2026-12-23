@@ -279,6 +279,11 @@ shapes the same way, each shape from its own texels. 93 pictures (`#` in their s
 wide: in the originals the outermost texels are blended with the panel the picture was painted on, which reads as a dark
 outline on anything lighter, most visibly around disabled buttons.
 
+To keep that file small, the points of its lines and curves are packed: one to four letters per number, each the change
+of the step from one point to the next, in 1/100 texel. That is a third of the size of plain numbers and loses nothing.
+To change a shape, run `node tools/uipictures.js unpack uipictures.h`, edit the plain numbers, and run it again with
+`pack`. The build does not need Node.js, and the layer reads both forms.
+
 The logo's letters have no shapes of their own (only the English ™ has): the game's setup screens (`Other\setup.bmp`
 and its language versions in the same archive) show it ten times as large, so the layer reads the letters' outlines from
 there (the mostly white areas ringed in red) and places them as in the small picture. The tutorial's logos do the same.
@@ -704,7 +709,7 @@ The layer is one translation unit: `reticulayer.cpp` holds the Vulkan hooks and 
 | `spvpatch.h` | the SPIR-V patcher and the compute passes |
 | `textredraw.h` | the glyph redraw |
 | `picredraw.h` | the picture redraw |
-| `uipictures.h` | the pictures' shapes |
+| `uipictures.h` | the pictures' shapes (packed by `tools\uipictures.js`) |
 | `catalog.h` | the catalog icons |
 | `caticons.h` | what each catalog icon is made of |
 | `known_shaders.h` | the game's 33 shaders |
