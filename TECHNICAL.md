@@ -517,9 +517,9 @@ the values the proxy writes as the second line of `reticulayer_proxy.log`, plus 
 
 | Part | Relies on | Build A | Build B |
 |---|---|---|---|
-| `res_1080_15x` (proxy) | the import `EnumDisplayMonitors` and the mode list its callback fills | in game under Proton: the 1.5x UI at 1920x1080, confirmed working (2026-12-22); not yet run in game on Windows in this form; the game's list function, run on its own, gave a list in which only 1920x1080 was changed (2026-12-22); the earlier code patch: the 1.5x UI at 1920x1080 (2026-12-10) | not yet run in game in this form; the earlier code patch was applied (log, 2026-12-19) |
+| `res_1080_15x` (proxy) | the import `EnumDisplayMonitors` and the mode list its callback fills | in game under Proton: the 1.5x UI at 1920x1080, confirmed working (2026-12-22), and on Windows (2026-12-23); the game's list function, run on its own, gave a list in which only 1920x1080 was changed (2026-12-22); the earlier code patch: the 1.5x UI at 1920x1080 (2026-12-10) | not yet run in game in this form; the earlier code patch was applied (log, 2026-12-19) |
 | `fast_sprites` (proxy) | the sprite conversion, the colour-key test and its thunk (`.text`) | in game: 0 pixels differ from the game's conversion (2026-12-13, again 2026-12-17) | in game: 0 pixels differ (2026-12-19) |
-| `native_res` (proxy) | the default mode name (`.rdata`) and the fallback that gives it (`.text`) | in game under Proton: the first start at the screen's resolution (2026-12-18); both found once, at VA 0x97EDAC and 0x4325E0 (2026-12-18) | in game on Windows: the first start at the screen's 1920x1080, confirmed working (2026-12-19) |
+| `native_res` (proxy) | the default mode name (`.rdata`) and the fallback that gives it (`.text`) | in game: the first start at the screen's resolution, under Proton (2026-12-18) and on Windows (2026-12-23); both found once, at VA 0x97EDAC and 0x4325E0 (2026-12-18) | in game on Windows: the first start at the screen's 1920x1080, confirmed working (2026-12-19) |
 | SimsModLoader call (proxy) | a `ret` byte in `.text`, the `winmm` import `timeGetTime` | in game with SimsModLoader 1.4.7: every mod loads (2026-12-12) | not tested |
 | mouse cursors (proxy) | the import `LoadCursorFromFileA` and the cursor files (by hash) | all 50 files known and drawn by the test harness; seen in the game (2026-12-23) | the cursor files are the same; not yet run in game |
 | shader recognition (layer) | the 33 SPIR-V modules in `Sims.exe` (`known_shaders.h`) | in game: all 33 recognised | in game: all 33 recognised (2026-12-19) |
@@ -605,10 +605,9 @@ game's bytes. Measured 2026-12-13 at 4K on the Mayer lot (zooming across all lev
 
 The three proxy keys and `ui_redraw` (the import that loads the mouse cursors) are the only ones that change the game's
 own code or memory. Debug keys, off unless set to a number other than 0 and not in the shipped ini: `gpu_timing` (one
-frame's GPU time per draw kind and pass, every 3 s), `frame_stats` (frame rate and frame times once a second),
-`sprite_quick` (the sprite shaders leave early where a pixel is empty, and take a shorter way where it is opaque: the
-same image, but slower with AMD's Windows driver) and, read by the proxy, `fast_sprites_check` (every sprite compared
-with the game's conversion) and `cursor_size` (the mouse cursors drawn at this size, 33 to 256).
+frame's GPU time per draw kind and pass, every 3 s), `frame_stats` (frame rate and frame times once a second) and,
+read by the proxy, `fast_sprites_check` (every sprite compared with the game's conversion) and `cursor_size` (the mouse
+cursors drawn at this size, 33 to 256).
 
 Ctrl+F11 (while a game window has the focus) switches every feature below except `panel_scale`, the three swapchain
 images, the proxy features and the debug keys. Ctrl+F9 logs the next frame's render passes and draws as `seq` lines.

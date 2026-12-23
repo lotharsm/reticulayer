@@ -188,9 +188,6 @@ static bool g_spCache = false;
 // scale and blending, RGBA8. The draw reads it with the game's own pipeline. The neighbourhood's screen is some 100 such
 // pictures that never change.
 static bool g_picCache = false;
-// sprite_quick=1 (debug): the sprite shaders' short ways for empty and for opaque pixels (spvpatch::Rule::quick). Same
-// image. No gain with AMD's Windows driver (RX 580: floors 1.86 -> 2.15 ms), which skips empty pixels by itself.
-static int g_quick = 0;
 static const uint32_t kPicMin = 64 * 64;
 static uint64_t g_picCopyReads = 0;  // per report
 // what a copy is of; pictures by how they are blended
@@ -800,8 +797,6 @@ static void LoadConfig() {
         g_spCache = ini.On(L"sprite_cache");
         if (g_spCache) LogC("sprite cache: #21 #22 #26 copies per texture (16-bit colour)");
         if (g_spCache) LogC("sprite cache: tie bias %g %g texels", spvpatch::Rule{}.tieBiasX, spvpatch::Rule{}.tieBiasY);
-        g_quick = ini.Dbg(L"sprite_quick", 3) & 3;
-        if (g_quick) LogC("sprite shaders: short ways for%s%s pixels (debug)", g_quick & 1 ? " empty" : "", g_quick & 2 ? " opaque" : "");
         g_picCache = ini.On(L"picture_cache");
         if (g_picCache) LogC("picture cache: #15 pictures enlarged once");
         if (g_frameStats) text += "; DEBUG frame stats (once a second)";

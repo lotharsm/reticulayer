@@ -660,7 +660,6 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateShaderModule(VkDevice device
             rule.holeMark = g_holeMark[idx] && g_edgeDepth > 0 && g_dualSrc;
             rule.tieBias = g_spCache && SpKindOf(idx) >= 0;  // the twin, the bake and the read alike
             rule.opaqueTol = rule.tieBias || rule.cornerAlpha;
-            rule.quick = g_quick;
             bool outlined = false, biased = false, endBiased = false, fsrDone = false;
             unsigned extra = 0;
             sites += spvpatch::PatchSmooth(code, t.set, t.binding, rule, &outlined, &biased, &endBiased, &fsrDone, &extra);
@@ -707,7 +706,6 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateShaderModule(VkDevice device
             }
             if (rule.fsr) fsrState = !fsrDone ? ", FSR 1 NOT applied (needs outline)" : rule.fsrSharp > 0 ? ", FSR 1, sharpen" : ", FSR 1";
             extraState.clear();
-            if (rule.quick) extraState += extra & spvpatch::kExQuick ? ", short ways" : ", short ways NOT applied (needs outline and fsr)";
             if (g_fsrCoherence[idx]) extraState += extra & spvpatch::kExCoherence ? ", coherence" : ", coherence NOT applied (needs fsr)";
             if (g_wallGauss > 0 && rule.soften) extraState += extra & spvpatch::kExGauss ? ", wall gauss" : ", wall gauss NOT applied (needs fsr)";
             if (g_fsrAlpha[idx]) extraState += extra & spvpatch::kExEasuAlpha ? ", EASU alpha" : ", EASU alpha NOT applied (needs outline and fsr)";

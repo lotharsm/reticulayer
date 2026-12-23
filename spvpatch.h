@@ -217,11 +217,6 @@ struct Rule {
     // comes out as 1 or 1 - 1 ulp (float rounding of the weights and the division), so the plain test flips with the
     // pixel's place on screen: marks would be missing on single pixels, and the bake and the read must not see that.
     bool opaqueTol = false;
-    // sprite_quick= (1, 2 or 3 = both): two short ways through the sprite block, chosen per 2x2 pixels (so the derivatives in it stay defined).
-    // 1: no kept corner in any of the four: discarded right after the 4 corner reads, as the shader's own alpha test would
-    // after all the work (about half of a floor tile's rectangle). 2: all 12 taps kept and opaque in all four: the same
-    // arithmetic with every alpha and keep flag the constant 1, which folds away. The same image. Not for pictures.
-    int quick = 0;
     // sprite_cache=: the texel position p = uv * size - 0.5 moved by (tieBiasX, tieBiasY) texels. At a whole scale some
     // pixels sit exactly on p = an integer (floor picks the 2x2 group) or on equal weights of two corners (fx + fy = 1,
     // fx = fy); there the GPU's rounding of the interpolated uv decides, which differs between the game's quad and the
@@ -256,7 +251,7 @@ enum : uint32_t { CapImageQuery = 50, DecBinding = 33, DecDescriptorSet = 34, De
 enum : uint32_t { ImageOpLod = 0x2 };  // image operand mask bit: an explicit Lod follows
 enum : uint32_t { GlslRoundEven = 2, GlslFAbs = 4, GlslFSign = 6, GlslFloor = 8, GlslExp = 27, GlslSqrt = 31, GlslInverseSqrt = 32, GlslFMin = 37,
                   GlslFMax = 40, GlslFClamp = 43, GlslSClamp = 45, GlslSmoothStep = 49 };
-enum : uint32_t { OpDPdx = 207, OpDPdxFine = 210, OpDPdyFine = 211, OpKill = 252, CapDerivativeControl = 51 };
+enum : uint32_t { OpDPdx = 207 };
 
 struct Insn {
     size_t pos;  // word offset
@@ -302,7 +297,6 @@ enum ExtraDone : unsigned {
     kExUpBranch = 1u << 22,      // pictureBranch (upscale_branch=)
     kExProductRead = 1u << 23,   // eaPre: the world copy reads the products image (edge_aa_prepass=)
     kExMaskRead = 1u << 24,      // ecMask: the world copy reads the mask image (crease_mask=)
-    kExQuick = 1u << 26,         // quick: the short ways (sprite_quick=)
     kExSpBake = 1u << 25,        // spBake: the sprite_cache bake variant
     kExGauss = 1u << 26,         // outlineGauss (wall_gauss=)
 };
@@ -895,9 +889,6 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
     std::vector<uint32_t> out;
     out.insert(out.end(), code.begin(), code.begin() + lastCapability);
     if (!hasImageQuery) emit(out, OpCapability, {CapImageQuery});
-    // sprite_quick=: only where a pixel without a kept corner ends with alpha 0 (the wall gauss: with soften)
-    const int quick = doFsr && !pic && !rule.spBake && (!doGauss || rule.soften) ? rule.quick : 0;
-    if (quick) emit(out, OpCapability, {CapDerivativeControl});
     out.insert(out.end(), code.begin() + lastCapability, code.begin() + firstFunction);
     out.insert(out.end(), globals.begin(), globals.end());
 
@@ -918,15 +909,6 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                     if (!labels++) entryLab = code[i.pos + 1];
                 }
             picBr = labels == 1 && entryLab;
-        }
-        uint32_t qLab = 0;  // sprite_quick: the block the code after the reads is in; phis name it instead of the entry
-        if (quick) {
-            qLab = id();
-            for (const Insn& i : ins)
-                if (i.op == OpLabel && !entryLab) entryLab = code[i.pos + 1];
-            for (const Insn& i : ins)
-                for (uint32_t w = 4; i.op == OpPhi && w < i.wc; w += 2)
-                    if (code[i.pos + w] == entryLab) code[i.pos + w] = qLab;
         }
         // The shared block, emitted in place of the first read.
         auto block = [&](std::vector<uint32_t>& o, const Site& fs) {
@@ -1070,31 +1052,6 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                 emit(o, OpFSub, {tFloat, score[k], sp, cF1});  // weight if kept, -1 if not
                 emit(o, OpConvertSToF, {tVec2, cf[k], cg});
             }
-            // sprite_quick: whether v (0 or more) is above 0 in any of the 2x2 pixels
-            auto quadAny = [&](uint32_t v) {
-                for (uint32_t op : {(uint32_t)OpDPdxFine, (uint32_t)OpDPdyFine}) {
-                    const uint32_t d = id(), a = id(), s = id();
-                    emit(o, op, {tFloat, d, v});
-                    emit(o, OpExtInst, {tFloat, a, glsl, GlslFAbs, d});
-                    emit(o, OpFAdd, {tFloat, s, v, a});
-                    v = s;
-                }
-                const uint32_t b = id();
-                emit(o, OpFOrdGreaterThan, {tBool, b, v, cF0});
-                return b;
-            };
-            if (quick & 1) {
-                const uint32_t a = id(), b = id(), c4 = id(), lGo = id(), lNo = id();
-                emit(o, OpFAdd, {tFloat, a, w[0], w[1]});
-                emit(o, OpFAdd, {tFloat, b, w[2], w[3]});
-                emit(o, OpFAdd, {tFloat, c4, a, b});
-                const uint32_t any = quadAny(c4);
-                emit(o, OpSelectionMerge, {lGo, 0});
-                emit(o, OpBranchConditional, {any, lGo, lNo});
-                emit(o, OpLabel, {lNo});
-                o.push_back((1u << 16) | OpKill);
-                emit(o, OpLabel, {lGo});
-            }
             if (seamOk && rule.seamMark) {
                 // seam_blend: right end = the texel column right of the pixel clamped away (p.x >= size - 1) or not kept
                 // while the left one is kept; left end the other way round (p.x < 0). Both are ends in the texture; a mirrored
@@ -1191,9 +1148,6 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                         ts[y][x] = fetchTap(cOff[y][x], tt[y][x]);
                     }
             }
-            // from here on once, or with sprite_quick twice: opq for 2x2 pixels whose 12 taps are all kept and opaque
-            uint32_t alphaSum = 0;
-            auto body = [&](bool opq) {
             // R: the kept corner with the largest weight; later corners win ties (c00, c10, c01, c11).
             uint32_t bs = cNegHalf, bc = cf[0], bt = t[0];
             for (int k = 0; k < 4; ++k) {
@@ -1276,9 +1230,7 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                 }
                 extra |= kExGauss;
             }
-            if (opq) {
-                kp = cF1;
-            } else if (rule.soften) {
+            if (rule.soften) {
                 // The block is in the entry block, before any discard: derivatives are well defined here.
                 // With no kept corner (coverage 0) R is not a kept texel: alpha 0 there in any case.
                 uint32_t fw = id(), fwm = id(), d = id(), q = id(), q1 = id(), ramp = id(), any = id();
@@ -1316,9 +1268,7 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
             emit(o, OpExtInst, {tFloat, den, glsl, GlslFMax, sum, cEps});
             emit(o, OpCompositeExtract, {tFloat, ra, bt, 3});
             const bool cornerA = rule.cornerAlpha && !pic && !(rule.fsrAlpha && doFsr);
-            if (opq) {
-                rak = cF1;
-            } else if (cornerA) {
+            if (cornerA) {
                 // corner_alpha=: alpha = the kept corners' alpha, bilinear (sum(w * keep * a) / sum(w * keep)), times the
                 // cut; all kept corners opaque: 1, or 1 - 1 ulp where the GPU's division rounds (see opaqueTol)
                 uint32_t ak = id(), cvm = id();
@@ -1354,8 +1304,7 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                     for (int x = 0; x < 4; ++x) {
                         if (!tt[y][x]) continue;
                         uint32_t a = id(), s = id(), r = id(), g = id(), b = id();
-                        if (opq) a = cF1;
-                        else emit(o, OpCompositeExtract, {tFloat, a, tt[y][x], 3});
+                        emit(o, OpCompositeExtract, {tFloat, a, tt[y][x], 3});
                         uint32_t ia = F2(OpFDiv, ts[y][x], G2(GlslFMax, a, cEps));
                         emit(o, OpVectorTimesScalar, {V4, s, tt[y][x], ia});
                         emit(o, OpCompositeExtract, {tFloat, r, s, 0});
@@ -1456,8 +1405,7 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                 uint32_t mn = 0, mx = 0;
                 for (int k = 0; k < 4; ++k) {
                     uint32_t ak = id(), akm = id(), ik = id(), sk = id(), ks = id(), on = id(), bg = id(), lo = id(), hi = id();
-                    if (opq) ak = cF1;
-                    else emit(o, OpCompositeExtract, {tFloat, ak, t[k], 3});
+                    emit(o, OpCompositeExtract, {tFloat, ak, t[k], 3});
                     emit(o, OpExtInst, {tFloat, akm, glsl, GlslFMax, ak, cEps});
                     emit(o, OpFDiv, {tFloat, ik, cF1, akm});
                     emit(o, OpVectorTimesScalar, {V4, sk, t[k], ik});
@@ -1566,51 +1514,11 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
             }
             colRes = id();
             emit(o, OpVectorShuffle, {V4, colRes, col, btk, 0, 1, 2, 7});
-            alphaSum = sum;
-            };
-            if (quick & 2) {
-                // the least alpha of the taps, 0 for one not kept: below 1 anywhere in the 2x2 pixels = the long way
-                uint32_t m = cF1;
-                for (int y = 0; y < 4; ++y)
-                    for (int x = 0; x < 4; ++x) {
-                        if (!tt[y][x]) continue;
-                        const uint32_t a = id();
-                        emit(o, OpCompositeExtract, {tFloat, a, tt[y][x], 3});
-                        m = G2(GlslFMin, m, F2(OpFMul, a, ts[y][x]));
-                    }
-                const uint32_t part = quadAny(F2(OpFSub, cF1, m)), lLong = id(), lShort = id();
-                emit(o, OpSelectionMerge, {qLab, 0});
-                emit(o, OpBranchConditional, {part, lLong, lShort});
-                emit(o, OpLabel, {lLong});
-                body(false);
-                emit(o, OpBranch, {qLab});
-                const uint32_t col1 = colRes, bi1 = bi, bias1 = biasK;
-                for (int k = 0; k < 16; ++k) ts[k / 4][k % 4] = selA[k / 4] = cF1;
-                emit(o, OpLabel, {lShort});
-                body(true);
-                emit(o, OpBranch, {qLab});
-                emit(o, OpLabel, {qLab});
-                auto join = [&](uint32_t type, uint32_t a, uint32_t b) {
-                    const uint32_t r = id();
-                    emit(o, OpPhi, {type, r, a, lLong, b, lShort});
-                    return r;
-                };
-                colRes = join(V4, col1, colRes);
-                bi = join(tIvec2, bi1, bi);
-                if (bias1) biasK = join(tFloat, bias1, cF0);
-            } else {
-                body(false);
-                if (quick) {
-                    emit(o, OpBranch, {qLab});
-                    emit(o, OpLabel, {qLab});
-                }
-            }
-            if (quick) extra |= kExQuick;
             if (picBr) {
                 // upscale_branch: here the draw is magnified; the filtered result where some corner gives colour, and
                 // after the merge the game's own sample where the branch skipped the filter
                 uint32_t any = id(), any4 = id(), sel = id(), ph = id();
-                emit(o, OpFOrdGreaterThan, {tBool, any, alphaSum, cF0});
+                emit(o, OpFOrdGreaterThan, {tBool, any, sum, cF0});
                 emit(o, OpCompositeConstruct, {tBvec4, any4, any, any, any, any});
                 emit(o, OpSelect, {V4, sel, any4, colRes, s0});
                 emit(o, OpBranch, {brMerge});
@@ -1626,7 +1534,7 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                 emit(o, OpCompositeExtract, {tFloat, fwy, fw, 1});
                 emit(o, OpExtInst, {tFloat, m, glsl, GlslFMax, fwx, fwy});
                 emit(o, OpFOrdLessThan, {tBool, mag, m, cGate});
-                emit(o, OpFOrdGreaterThan, {tBool, any, alphaSum, cF0});
+                emit(o, OpFOrdGreaterThan, {tBool, any, sum, cF0});
                 emit(o, OpLogicalAnd, {tBool, ok, mag, any});
                 emit(o, OpCompositeConstruct, {tBvec4, ok4, ok, ok, ok, ok});
                 emit(o, OpSelect, {V4, sel, ok4, colRes, s0});

@@ -394,19 +394,12 @@ set OVTEST_SIZE=
 call :has "products read, mask read" "the world twin does not read the passes' images"
 call :clean
 
-echo === spritebig (floors and walls at 1280x720, timed; sprite_quick= must give the same colour and depth)
+echo === spritebig (floors and walls at 1280x720 on the twin, timed)
 set OVTEST_SIZE=1280x720
-for %%q in (0 3) do (
-  call :fresh
-  > "%INI%" (echo [test]& echo enabled=1& echo sprite_cache=0& echo sprite_quick=%%q)
-  set OVTEST_DUMP=%M%\sq-%%q.bin
-  %OVT% spritebig %GAME% || set FAIL=1
-  call :clean
-)
-set OVTEST_DUMP=
-call :has ", short ways" "sprite_quick= not applied"
-fc /b "%M%\sq-0.bin" "%M%\sq-3.bin" >nul || (echo FAIL: sprite_quick= changes the image& set FAIL=1)
-del "%M%\sq-0.bin" "%M%\sq-3.bin"
+call :fresh
+> "%INI%" (echo [test]& echo enabled=1& echo sprite_cache=0)
+%OVT% spritebig %GAME% || set FAIL=1
+call :clean
 
 echo === spritebig (sprite_cache: floors and walls read from copies at 2x and 3x, against their first frame)
 set OVTEST_COPIES=5
