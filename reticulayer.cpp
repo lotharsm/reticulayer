@@ -254,15 +254,16 @@ static VkPipeline OnDraw(DeviceData* dd, VkCommandBuffer cb, VkPipeline* restore
     // text_redraw=: an atlas outside the size rule (a big font) whose font was matched (copy: any twin) is text too; one not matched
     // yet asks for a twin (the match) when drawn magnified, and keeps its look until then
     // ui_redraw=: a known picture reads its twin the same way (premultiplied: not where straight alpha is blended)
-    // (known: whatever its shape, the bars are as wide as an atlas)
-    bool bigFont = false, bigMaybe = false, known = false, picture = false, picFiltered = false;
+    // (known: whatever its shape, the bars are as wide as an atlas). laid: its twin has only parts of it (pr::Over)
+    bool bigFont = false, bigMaybe = false, known = false, picture = false, picFiltered = false, laid = false;
     const bool textShape = s.texW >= g_textMinW && s.texW >= g_textAspect * s.texH;
     if (!twinPipe && g_ovOn && g_redraw && s.altBound && s.texImg >= 0 && !s.texRT && s.texHandle) {
         auto ait = g_atlasSrc.find(s.texHandle);
         known = ait != g_atlasSrc.end() && ait->second.pic;
         if (known) {
             auto pit = g_pipes.find(s.pipe);
-            picture = bigMaybe = pit != g_pipes.end() && !pit->second.straight;
+            laid = pr::Over(*ait->second.pic);
+            picture = bigMaybe = pit != g_pipes.end() && (laid ? pit->second.over : !pit->second.straight);
             picFiltered = true;  // until it reads its twin or proves not magnified
         } else if (!textShape && ait != g_atlasSrc.end() && !ait->second.failed) {
             (ait->second.font ? bigFont : bigMaybe) = true;
@@ -335,6 +336,8 @@ static VkPipeline OnDraw(DeviceData* dd, VkCommandBuffer cb, VkPipeline* restore
             auto sit = g_sets.find(s.sets[si]);
             VkDescriptorSet ds = sit == g_sets.end() ? VK_NULL_HANDLE : GetTwinShadow(dd, s.sets[si], sit->second, twinQ, cb);
             if (!ds) continue;
+            // the filtered picture first, under the parts (measured, so not indexed; the game's 2D draws have one instance)
+            if (laid && !twinDraw) dd->CmdDraw(cb, count, 1, first, 0);
             BindSetAt(dd, cb, s, si, ds);
             twinDraw = true;
         }
@@ -802,6 +805,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateGraphicsPipelines(VkDevice d
                 std::lock_guard<std::mutex> l(g_st);
                 pi.id = g_nextPipe++;
                 pi.straight = StraightBlend(ci[i]);
+                pi.over = OverBlend(ci[i]);
                 auto lit = g_plInfo.find((uint64_t)ci[i].layout);
                 if (lit != g_plInfo.end()) pi.setCount = std::min<uint32_t>((uint32_t)lit->second.sets.size(), 8);
                 for (uint32_t s = 0; s < ci[i].stageCount; ++s) {

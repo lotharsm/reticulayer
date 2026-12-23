@@ -22,7 +22,8 @@
 //              ^*<expr>: as ^, but only from the texels inside this paint;
 //              !<expr>: with the colour of its brightest texels (thin light lines, blurred in the picture)
 //   #          adds the thin edge around everything painted that most cut-out buttons have (Rim)
-// Before all others: % = a symbol inside a bubble, ink on white: the white becomes transparent. Instead of shapes:
+// Before all others: % = a symbol inside a bubble, ink on white: the white becomes transparent; + = only parts of a
+// large picture: they are laid over it (Over), and the rest keeps the upscale filter. Instead of shapes:
 //   =s-n       the shapes of Sprites.iff\s-n (another colour of it)
 //   @s-n a x y  Sprites.iff\s-n itself, a times as large, then moved by x y (its size for the farther zoom)
 #pragma once
@@ -173,7 +174,7 @@ struct Shapes {
     std::map<char, std::vector<Term>> exprs;
     struct Paint { std::vector<Term> e; bool grad, pic, own, bright; };  // ~ ^ * ! (^*: pic and own)
     std::vector<Paint> paint;
-    bool edge = false, ink = false, ok = true;
+    bool edge = false, ink = false, over = false, ok = true;
 };
 
 struct Parser {
@@ -269,6 +270,7 @@ static Shapes Parse(const char* text) {
     if (*text == '=' && Named(text) != SIZE_MAX) return Parse(kPics[Named(text)].shapes);
     Parser in{text};
     if (*text == '%') s.ink = true, ++in.p;
+    if (*text == '+') s.over = true, ++in.p;
     auto expr = [&]() {
         std::vector<Term> e;
         char op = '|';
@@ -565,9 +567,13 @@ static void Rim(const Pic& p, float sc, const std::vector<float>& rim, std::vect
 
 static const std::vector<std::vector<uint32_t>>& Originals(const std::wstring& farPath);
 
+// whether p's drawing (transparent outside its shapes) is laid over the filtered picture
+static bool Over(const Pic& p) { return *p.shapes == '+'; }
+
 // Redraws src (p.w x p.h texels of 4 bytes, alpha last, premultiplied, rows not padded; bgr: blue first) at scale sc into
 // px (W x H, tr::Scaled). *err: the mean difference per channel (0..255) between src and the drawing at 1x (without its
-// edge, Rim). size: of the image instead of p's (then p is drawn from ox, oy of it, in p's texels)
+// edge, Rim; + pictures: where the shapes are). size: of the image instead of p's (then p is drawn from ox, oy of it, in
+// p's texels)
 static bool Draw(const Pic& p, const uint8_t* src, bool bgr, float sc, std::vector<uint8_t>& px, float* err, const Pic* size = nullptr,
                  float size_sc = 0, float ox = 0, float oy = 0) {
     if (*p.shapes == '@') {
@@ -616,7 +622,7 @@ static bool Draw(const Pic& p, const uint8_t* src, bool bgr, float sc, std::vect
     const int ns = (int)part.size();
     std::vector<std::vector<float>> back((size_t)p.nx * p.ny * ns);
     std::vector<float> rim((size_t)p.nx * p.ny * 4);
-    double diff = 0;
+    double diff = 0, n = 0;
     std::vector<double> row(nu), A((size_t)nu * (nu + 3));
     auto terms = [&](int x, int y, const float* c) {  // one texel's equation (x, y relative to the cell, small numbers)
         for (int k = 0; k < np; ++k) {
@@ -709,6 +715,8 @@ static bool Draw(const Pic& p, const uint8_t* src, bool bgr, float sc, std::vect
         for (int y = 0; y < ch; ++y)
             for (int x = 0; x < cw; ++x) {
                 const uint8_t* t = &src[((size_t)(oy + y) * p.w + ox + x) * 4];
+                if (s.over && cov[((size_t)y * cw + x) * (np + 1)] > 0.99f) continue;
+                ++n;
                 terms(x, y, &cov[((size_t)y * cw + x) * (np + 1)]);
                 double d[4];
                 for (int e = 0; e < 4; ++e) {
@@ -723,7 +731,7 @@ static bool Draw(const Pic& p, const uint8_t* src, bool bgr, float sc, std::vect
             }
         for (int e = 0; open > 0 && e < 4; ++e) rim[(size_t)cell * 4 + e] = (float)std::min(255.0, std::max(0.0, left[e] / open));
     }
-    if (err) *err = (float)(diff / ((double)p.w * p.h * 4));
+    if (err) *err = (float)(diff / (n * 4));
     // the drawing: F x F samples per output texel
     const uint32_t W = tr::Scaled(size ? size->w : p.w, size ? size_sc : sc), H = tr::Scaled(size ? size->h : p.h, size ? size_sc : sc);
     px.assign((size_t)W * H * 4, 0);
@@ -751,6 +759,7 @@ static bool Draw(const Pic& p, const uint8_t* src, bool bgr, float sc, std::vect
                     Top(s, y - cy * ch, x0, sc * F, cellTop);
                     was = x0;
                 }
+                if (std::all_of(cellTop.begin(), cellTop.end(), [](uint8_t t) { return !t; })) continue;
                 const float* cl = &colour[(size_t)(cy * p.nx + cx) * nu * 4];
                 const float gy = (y - cy * ch) / ch - 0.5f;
                 for (int i = a; i < b; ++i) {

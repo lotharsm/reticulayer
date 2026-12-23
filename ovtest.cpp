@@ -2061,6 +2061,10 @@ int main(int argc, char** argv) {
         CHECK(vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &gpci, nullptr, &pipeTargetS));
         st[1].module = fsmOther;
         CHECK(vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &gpci, nullptr, &pipeOtherS));
+        VkPipeline pipeTargetP;  // premultiplied (the game's P2)
+        cba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        st[1].module = fsm;
+        CHECK(vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &gpci, nullptr, &pipeTargetP));
         cba = VkPipelineColorBlendAttachmentState{};
         cba.colorWriteMask = 0xf;
 
@@ -2372,6 +2376,50 @@ int main(int argc, char** argv) {
         }
         for (const char* name : {"picture.bin", "picture.bin2"})
             if (pictureCheck(name, "21 picture", pipeTarget, pipeOther, pl, vbuf, rowVbU, 1, 1, rowVbUPtr)) return 1;
+        // picture.bin4: only parts of it are redrawn (Create-a-Sim's bars, 800x600 at 3x; the target shows it around texel
+        // 232, 64 pixels wide): row 0 through the tops of the bars, row 2 above them. The drawing where it is opaque, else
+        // the picture itself (one flat colour there)
+        char bin4[MAX_PATH];
+        snprintf(bin4, sizeof bin4, "%s\\picture.bin4", argv[1]);
+        FILE* f4 = nullptr;
+        if (!fopen_s(&f4, bin4, "rb") && f4) {
+            uint32_t wh[2] = {};
+            bool ok = fread(wh, 4, 2, f4) == 2 && wh[0] == 800 && wh[1] == 600;
+            std::vector<uint8_t> up(800 * 600 * 4), big(up.size() * 9);
+            ok = ok && fread(up.data(), 1, up.size(), f4) == up.size() && fread(big.data(), 1, big.size(), f4) == big.size();
+            fclose(f4);
+            for (auto* v : {&up, &big})
+                for (size_t i = 0; i < v->size(); i += 4) std::swap((*v)[i], (*v)[i + 2]);
+            VkImage ip;
+            VkImageView vp;
+            CHECK(makeImage(800, 600, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, &ip, &vp));
+            CHECK(upload(ip, up, 800, 600));
+            const int ys[3] = {131 * 3 + 1, 131 * 3 + 1, 126 * 3 + 1};  // of the drawing
+            for (int row = 0; row < 3; ++row)
+                for (int k = 0; k < 6; ++k) ((V*)rowVbUPtr[row])[k].uv[1] = (ys[row] + 0.5f) / 1800;
+            float mat[16];
+            memcpy(mat, identity, sizeof mat);
+            mat[0] = 2400.0f / W, mat[12] = (400 - 232) * 3 * 2.0f / W;
+            cur = Draw{pipeTargetP, pipeOther, pl, &set, 1, vbuf, VK_SHADER_STAGE_VERTEX_BIT, 64, mat, rowVbU};
+            writeSet(vp);
+            for (int rep = 0; rep < 3; ++rep) CHECK(render(img));
+            for (int row = 0; row < 3; ++row)
+                for (int k = 0; k < 6; ++k) ((V*)rowVbUPtr[row])[k].uv[1] = rowV[row];
+            cur.push = identity;
+            int bad = 0, drawn = 0, bare = 0;
+            for (uint32_t row = 0; row < H; row += 2)
+                for (uint32_t x = 0; x < W; ++x) {
+                    const int tx = 232 * 3 - (int)W / 2 + (int)x;
+                    const uint8_t* q = &big[((size_t)ys[row] * 2400 + tx) * 4];
+                    q[3] ? ++drawn : ++bare;
+                    if (!q[3]) q = &up[((size_t)(ys[row] / 3) * 800 + tx / 3) * 4];
+                    for (int ch = 0; ch < 4; ++ch) bad += abs(img[(row * W + x) * 4 + ch] - q[ch]) > 1;
+                }
+            ok = ok && !bad && drawn > 40 && bare > 64;
+            failures += !ok;
+            printf("%-15s 800x600 at 3x: %d pixels of the parts, %d of the filtered picture (%d channels off) -> %s\n", "21 parts", drawn, bare, bad,
+                   ok ? "ok" : "FAIL");
+        }
         for (int s = 0; s < 2; ++s) {
             const bool straight = s == 1;
             const VkPipeline tgt = straight ? pipeTargetS : pipeTarget, oth = straight ? pipeOtherS : pipeOther;

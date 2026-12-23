@@ -227,7 +227,7 @@ layer replaces a picture only in graphics memory, while the game runs.
 The rest of this section has the details. The code is in `picredraw.h` (recognizing and drawing) and `rl_text.h` (the
 twins, shared with the UI text above).
 
-448 pictures are drawn again this way, and the speech bubbles with the symbols in them (below):
+449 pictures are drawn again this way, and the speech bubbles with the symbols in them (below):
 
 - the control panel in live mode: its buttons, the six tabs and the mood tab, the frame, the arm, the mood bars and the
   panel's background `PanelBack` (33);
@@ -242,7 +242,8 @@ twins, shared with the UI text above).
   (25);
 - the camera and the album (18): the frame sizes, the qualities, the album button, the round choice buttons and the
   album page's buttons;
-- the family and Create-a-Sim screens (22): the buttons, the personality lamp and the bar of points left;
+- the family and Create-a-Sim screens (23): the buttons, the lit personality bars, the bar of points left, and the unlit
+  bars, which are part of the background `CreateACharBack`;
 - the rest of the control panel and the lots (26): the rotate and zoom diamonds (8), the 13 triangles that mark
   community lots, the arrow of the tutorial, the marker of the current house, the head of the personality tab, the
   no-vacancy sign and the red crosshair;
@@ -287,6 +288,12 @@ ready; the summary counts such draws). Anything else (other pictures, changed gr
 the log says once per size how a picture that nearly fits differed (other images of such a size are told by one row).
 The game draws a button in three parts and stretches the middle one, a single column of texels, to the length of the
 text: such a part, stretched along one axis, reads the twin that the picture's even parts read.
+
+Of `CreateACharBack` (800x600, `+` before its shapes) only the unlit bars are drawn again, each group on a patch of the
+flat colour around it. Its twin is transparent everywhere else: the layer draws the picture through the upscale filter
+as before, then once more from the twin. That needs a pipeline that blends premultiplied alpha, which is how the game
+draws it; with any other the picture keeps the filter.
+
 Pipelines that blend straight alpha are left out, since the twin is premultiplied. Some bars are as wide as a font
 atlas: a known picture is never taken for text (a changed bar gets the log line of an atlas without a font instead).
 

@@ -461,15 +461,16 @@ call :run upscale "upscale=15" "upscale_sharp=1" "text_redraw=1" "ui_redraw=1"
 call :has "UI redraw: known UI pictures drawn from shapes" "ui_redraw config text"
 call :has "44x15 at 3x made, 132x45 (picture cpanel\Buttons\Speed1.bmp" "no picture twin"
 call :has "800x52 at 3x made, 2400x156 (picture NghUI\banner_neighborhood.bmp" "no twin of a picture as wide as a font atlas"
-rem each: four frames of two draws: the first frame before the twin is made, then never the filter (the last one stretched)
-call :sum "picture draws through a twin 12, through the filter instead 4" "picture draws filtered once the twin is there"
+call :has "800x600 at 3x made, 2400x1800 (picture Nbhd\CreateACharBack.BMP" "no twin of a picture redrawn in parts"
+rem each: four frames of two draws: the first frame before the twin is made, then never the filter (the last one stretched; the one in parts: three frames)
+call :sum "picture draws through a twin 16, through the filter instead 6" "picture draws filtered once the twin is there"
 call :hasnot "known pictures are not in the game" "a known picture not found"
 call :clean
 call :run fsr "%SM8%" "outline=%L8%" "fsr=%L8%" "text_redraw=1" "ui_redraw=1"
 call :has "64x64 at 3x made, 192x192 (picture Sprites.iff\102-0" "no speech bubble twin"
 call :sum "picture draws through a twin 6, through the filter instead 3" "speech bubble filtered once the twin is there"
 call :clean
-del /q "%M%\picture.bin" "%M%\picture.bin2" "%M%\picture.bin3" "%M%\UIGraphics\UIGraphics.far" "%M%\GameData\Sprites.iff"
+del /q "%M%\picture.bin" "%M%\picture.bin2" "%M%\picture.bin3" "%M%\picture.bin4" "%M%\UIGraphics\UIGraphics.far" "%M%\GameData\Sprites.iff"
 for %%d in (%OBJ%) do (
     del /q "%M%\%%d\%%~nd.far"
     rmdir "%M%\%%d"

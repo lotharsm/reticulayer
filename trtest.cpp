@@ -227,10 +227,11 @@ static bool PictureCheck(const wchar_t* farPath, const wchar_t* bin, const wchar
         }
         const bool bar = !strcmp(p.name, "NghUI\\banner_neighborhood.bmp");  // a second one, as wide as a font atlas
         const bool bubble = !strcmp(p.name, "Sprites.iff\\102-0");           // a third, less high than its image
-        if (ok && (bar || bubble || !strcmp(p.name, "cpanel\\Buttons\\Speed1.bmp"))) {
+        const bool laid = pr::Over(p);                                      // a fourth, only parts of it
+        if (ok && (bar || bubble || laid || !strcmp(p.name, "cpanel\\Buttons\\Speed1.bmp"))) {
             FILE* f = nullptr;
             const uint32_t wh[2] = {p.w, bubble ? p.w : p.h};
-            const std::wstring fn = std::wstring(bin) + (bar ? L"2" : bubble ? L"3" : L"");
+            const std::wstring fn = std::wstring(bin) + (bar ? L"2" : bubble ? L"3" : laid ? L"4" : L"");
             px.resize(square.size() * 9);
             if (_wfopen_s(&f, fn.c_str(), L"wb") || !f) return printf("pictures: %ls not written -> FAIL\n", fn.c_str()), false;
             fwrite(wh, 4, 2, f);

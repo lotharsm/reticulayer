@@ -112,6 +112,7 @@ struct PipeInfo {
     uint32_t vaLoc[6] = {}, vaFmt[6] = {}, vaOff[6] = {};
     bool dynViewport = false, hasViewport = false;
     bool straight = false;  // StraightBlend
+    bool over = false;      // OverBlend
     VkViewport vp{};
 };
 struct ImageInfo {
@@ -491,4 +492,12 @@ static bool StraightBlend(const VkGraphicsPipelineCreateInfo& ci) {
     const VkPipelineColorBlendStateCreateInfo* bs = ci.pColorBlendState;
     return bs && bs->attachmentCount > 0 && bs->pAttachments && bs->pAttachments[0].blendEnable &&
            bs->pAttachments[0].srcColorBlendFactor == VK_BLEND_FACTOR_SRC_ALPHA;
+}
+
+// ... that blends premultiplied alpha: what it draws transparent leaves the target as it is
+static bool OverBlend(const VkGraphicsPipelineCreateInfo& ci) {
+    const VkPipelineColorBlendStateCreateInfo* bs = ci.pColorBlendState;
+    return bs && bs->attachmentCount > 0 && bs->pAttachments && bs->pAttachments[0].blendEnable &&
+           bs->pAttachments[0].srcColorBlendFactor == VK_BLEND_FACTOR_ONE &&
+           bs->pAttachments[0].dstColorBlendFactor == VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
 }
