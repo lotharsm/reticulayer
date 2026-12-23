@@ -245,6 +245,16 @@ static bool PictureCheck(const wchar_t* farPath, const wchar_t* bin, const wchar
     return every;
 }
 
+// as the threads do it, one after the other
+static bool DrawIcon(ct::Files& files, const uint8_t* src, bool bgr, float sc, std::vector<uint8_t>& px, std::string& note) {
+    int r = ct::Known(files, src, bgr, sc, px, note);
+    for (size_t next = 0; !r;) {
+        r = ct::Own(files, src, bgr, sc, px, note, next);
+        if (!r) files.ReadNext();
+    }
+    return r == 1;
+}
+
 static bool CatalogCheck(const std::wstring& farPath, const wchar_t* bin, const wchar_t* pngDir) {
     ct::Files files;
     files.game = farPath.substr(0, farPath.rfind(L"UIGraphics\\"));
@@ -258,7 +268,7 @@ static bool CatalogCheck(const std::wstring& farPath, const wchar_t* bin, const 
         const ct::File& f = files.Get(std::wstring(name.begin(), name.end()));
         const auto it = f.bmp.find(k.id);
         bool ok = it != f.bmp.end() && ct::Files::Upload(it->second, up);
-        ok = ok && ct::Near(k.sig, ct::Signature(up.data(), true)) && ct::Draw(files, up.data(), true, 3, px, note) && px.size() == up.size() * 9;
+        ok = ok && ct::Near(k.sig, ct::Signature(up.data(), true)) && DrawIcon(files, up.data(), true, 3, px, note) && px.size() == up.size() * 9;
         // averaged per texel it must give the icon again
         double off = 0;
         for (size_t i = 0; ok && i < up.size(); ++i) {
@@ -286,12 +296,12 @@ static bool CatalogCheck(const std::wstring& farPath, const wchar_t* bin, const 
         other = up;
         for (size_t t = 0; t < other.size(); t += 4) std::swap(other[t], other[t + 2]);
         std::vector<uint8_t> red;
-        ok = ct::Draw(files, other.data(), false, 3, red, note) && red.size() == px.size();
+        ok = DrawIcon(files, other.data(), false, 3, red, note) && red.size() == px.size();
         for (size_t t = 0; ok && t < px.size(); t += 4) ok = px[t] == red[t + 2] && px[t + 1] == red[t + 1] && px[t + 2] == red[t] && px[t + 3] == 255;
-        ok = ok && ct::Draw(files, up.data(), true, 2.8125f, red, note) && red.size() == (size_t)tr::Scaled(74, 2.8125f) * tr::Scaled(37, 2.8125f) * 4;
+        ok = ok && DrawIcon(files, up.data(), true, 2.8125f, red, note) && red.size() == (size_t)tr::Scaled(74, 2.8125f) * tr::Scaled(37, 2.8125f) * 4;
         changed = up;
         changed[changed.size() / 2] ^= 0x40;
-        ok = ok && !ct::Draw(files, changed.data(), true, 3, red, note) && !note.empty();
+        ok = ok && !DrawIcon(files, changed.data(), true, 3, red, note) && !note.empty();
         printf("catalog: red first, 2.8125x, a changed icon refused -> %s\n", ok ? "ok" : "FAIL");
         every = every && ok;
         FILE* o = nullptr;  // for ovtest
@@ -309,7 +319,23 @@ static bool CatalogCheck(const std::wstring& farPath, const wchar_t* bin, const 
     unknown->game = known->game = files.game, unknown->sc = known->sc = 3, known->src = up, unknown->src = changed;
     ct::Post(unknown), ct::Post(known);
     for (int i = 0; i < 6000 && (!unknown->state || !known->state); ++i) Sleep(10);
-    const bool thread = known->state == 1 && known->px == px && unknown->state == 2;
+    bool thread = known->state == 1 && known->px == px && unknown->state == 2;
+    // a page of them at once
+    std::vector<std::shared_ptr<ct::Job>> page;
+    for (size_t i = 0; i < 20; ++i) {
+        const ct::Icon& k = ct::kIcons[i * 7 + 300];
+        const std::string name = ct::FileOf(k);
+        page.push_back(std::make_shared<ct::Job>());
+        page[i]->game = files.game, page[i]->sc = 3;
+        thread = ct::Files::Upload(files.Get(std::wstring(name.begin(), name.end())).bmp.at(k.id), page[i]->src) && thread;
+    }
+    const ULONGLONG tp = GetTickCount64();
+    for (auto& j : page) ct::Post(j);
+    for (auto& j : page)
+        for (int i = 0; i < 6000 && !j->state; ++i) Sleep(1);
+    const ULONGLONG took = GetTickCount64() - tp;
+    for (auto& j : page) thread = thread && j->state == 1 && DrawIcon(files, j->src.data(), true, 3, px, note) && px == j->px;
+    printf("catalog: 20 icons at once in %llu ms\n", (unsigned long long)took);
     printf("catalog: through the thread (%s; %s) -> %s\n", known->note.c_str(), unknown->note.c_str(), thread ? "ok" : "FAIL");
     every = every && thread;
     // the game's own Downloads folder as if it held unknown objects

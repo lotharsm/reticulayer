@@ -373,6 +373,37 @@ call :fresh
 call :has "sprite cache: #26 copies per texture (16-bit colour)" "sprite_cache not in the log"
 call :clean
 
+echo === picture_cache (built in: #15 pictures enlarged once; frames B and C read the copies, they must match frame A on the twin)
+call :fresh
+> "%INI%" (echo [test]& echo enabled=1& echo picture_cache=1)
+%OVT% piccache %GAME% || set FAIL=1
+call :has "picture cache: #15 pictures enlarged once" "picture_cache not in the log"
+call :clean
+
+echo === edgebig (built in: the world edge filters at 1280x720, timed)
+call :fresh
+> "%INI%" (echo [test]& echo enabled=1)
+set OVTEST_SIZE=1280x720
+%OVT% edgebig %GAME% || set FAIL=1
+set OVTEST_SIZE=
+call :has "products read, mask read" "the world twin does not read the passes' images"
+call :clean
+
+echo === spritebig (floors and walls at 1280x720, timed; sprite_quick= must give the same colour and depth)
+set OVTEST_SIZE=1280x720
+for %%q in (0 3) do (
+  call :fresh
+  > "%INI%" (echo [test]& echo enabled=1& echo sprite_quick=%%q)
+  set OVTEST_DUMP=%M%\sq-%%q.bin
+  %OVT% spritebig %GAME% || set FAIL=1
+  call :clean
+)
+set OVTEST_SIZE=
+set OVTEST_DUMP=
+call :has ", short ways" "sprite_quick= not applied"
+fc /b "%M%\sq-0.bin" "%M%\sq-3.bin" >nul || (echo FAIL: sprite_quick= changes the image& set FAIL=1)
+del "%M%\sq-0.bin" "%M%\sq-3.bin"
+
 echo === override off (enabled=0)
 > "%INI%" (echo [test]& echo defaults=0& echo enabled=0& echo smooth=15:0.0)
 %OVT% nearest %GAME% || set FAIL=1
@@ -615,7 +646,7 @@ set CP="edge_aa_prepass=1"
 if %3==nopp set CP="edge_aa_prepass=0"
 call :ini "edge_aa=1" "edge_depth=1" %CI% "world_any_size=1" %CS% "crease_flags=1" %CP% "crease_mask=%2"
 %OVT% %1 %GAME% > "%M%\cmask-out.txt" || call :outfail "%M%\cmask-out.txt" "%M%\cmask-fail-%1-%2-%3.txt" "%1 with crease_mask=%2 %3"
-call :has ", blur weights from a compute pass (32-bit)" "%1 %2 %3: the mask not in the config line"
+call :has ", blur weights from a compute pass (16-bit)" "%1 %2 %3: the mask not in the config line"
 call :has "crease mask: mask pass made" "%1 %2 %3: no mask pass"
 call :hasr "edge depth: P[0-9]* twin made (depth at set 1,.* mask read, fnv" "%1 %2 %3: the depth twin does not read the mask"
 call :sumr "; mask passes [1-9]" "%1 %2 %3: no mask pass recorded"
@@ -743,7 +774,7 @@ call :has "; EASU alpha #23; corner alpha #26 #27 #28; seam marks #21 #22 #26 #2
 call :has " #15 (from 1.25x, sharpen 1, soft 0.3, branch, portraits sharpen 0 soft 0.4 on 180x135);" "built-in defaults, part 6c missing"
 call :has "(gate 0.15), Simoleon from its own outline; UI redraw: known UI pictures drawn from shapes; panel scale" "built-in defaults, the Simoleon missing"
 call :has " on 180x135); edge AA 1 along straight edges (coherence 0.6-0.8 energy-weighted, energy 0.0003-0.001) on the world copy (not the UI)" "built-in defaults, part 6e missing"
-call :has ", and creases 1 (angle 0.17), depth flags from a compute pass, edge AA products from a compute pass (16-bit), blur weights from a compute pass (32-bit), the flag and mask passes reading through group tiles, the depth copy recorded late" "built-in defaults, part 7 of 8 missing"
+call :has ", and creases 1 (angle 0.17), depth flags from a compute pass, edge AA products from a compute pass (16-bit), blur weights from a compute pass (16-bit), the flag and mask passes reading through group tiles, the depth copy recorded late" "built-in defaults, part 7 of 8 missing"
 call :has ", the depth copy recorded late (dropped when the world pass repeats), the depth copy and its passes left out while the override is off, and seams blended where two marked piece ends meet, and enclosed 1-2 pixel holes filled;" "built-in defaults, part 7a missing"
 call :has "holes filled; text redraw: Comic Relief at the UI scale (1.25-8x, measured per draw)" "built-in defaults, part 7b missing"
 call :has "edge_skip_1x: the world edge filters are skipped where the game draws at 1x" "built-in defaults, edge_skip_1x missing"

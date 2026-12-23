@@ -232,8 +232,10 @@ static VkPipeline OnDraw(DeviceData* dd, VkCommandBuffer cb, VkPipeline* restore
                     s.dirty = true;
                     twinPipe = dt->second.pipe;
                     ++g_edDraws;
+                    g_edMissed = 0;
                 } else {
                     ++g_edFallback;
+                    if (++g_edMissed <= kEdMissMax) twinPipe = VK_NULL_HANDLE;
                 }
             }
         }
@@ -383,40 +385,31 @@ static VkPipeline OnDraw(DeviceData* dd, VkCommandBuffer cb, VkPipeline* restore
             }
             uint64_t dep = k ? SpSetImage(s, 1) : 0;
             if (k && !dep) why = kSpNoDepth;
-            if (k && dep && SpSetImage(s, 0) != s.texHandle) why = kSpShape, dep = 0;  // set 0's texture is not binding 0's
-            if (k && dep && ((uint64_t)s.texW * k > 8192 || (uint64_t)s.texH * k > 8192 || (uint64_t)s.texW * s.texH * k * k > (16u << 20)))
-                why = kSpBig, dep = 0;
-            if (dep) {  // textures the GPU may draw or write into keep the twin (a copy would not see it)
-                auto i0 = g_images.find(s.texHandle), i1 = g_images.find(dep);
-                const VkImageUsageFlags wr = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
-                if (i0 == g_images.end() || i1 == g_images.end() || (i0->second.usage & wr) || (i1->second.usage & wr)) why = kSpRt, dep = 0;
-            }
-            const SpKey key(s.texHandle, dep, k);
-            auto cit = dep ? g_spCopies.find(key) : g_spCopies.end();  // (dep 0: not looked up)
-            if (dep && cit == g_spCopies.end()) {
-                auto u0 = g_spUp.find(s.texHandle), u1 = g_spUp.find(dep);
-                const bool vol = (u0 != g_spUp.end() && u0->second.second >= 2 && g_frames < u0->second.first + 120) ||
-                                 (u1 != g_spUp.end() && u1->second.second >= 2 && g_frames < u1->second.first + 120);
-                why = vol ? kSpVolatile : g_spFailed.count(key) ? kSpFailedKey : kSpWait;
-                if (!vol && !g_spFailed.count(key) && g_spWanted.insert(key).second) g_spWant.push_back(SpWant{key, cb, false, g_frames});
-                dep = 0;
-            } else if (dep && !cit->second.submitted && cit->second.bakeCb != cb) {
-                why = kSpWait, dep = 0;
-            } else if (dep && !SpReadSets(dd, cit->second, s)) {
-                why = kSpNoSet, dep = 0;
-            }
-            if (dep) {
-                SpCopy& c = cit->second;
-                for (uint32_t si = 0; si < 2; ++si) BindSetAt(dd, cb, s, si, c.rdDs[si]);
+            if (SpCopy* c = dep ? SpFind(dd, cb, s, SpKey(s.texHandle, dep, k), &why) : nullptr) {
+                for (uint32_t si = 0; si < 2; ++si) BindSetAt(dd, cb, s, si, c->rdDs[si]);
                 s.dirty = true;  // the next draw binds the game's sets again
                 twinPipe = rpit->second;
                 *restore = RestorePipe(s);  // (s.altBound holds here)
-                c.lastUse = g_frames;
                 ++g_spReads, ++g_spReadsTotal;
             } else {
                 ++g_spSkip[why];
             }
             g_spCpuDraw += SpNowMs() - t0;
+        }
+    }
+    // picture_cache=: a picture at a whole scale with phase 0 reads its enlarged copy, with the game's pipeline
+    if (!twinPipe && g_ovOn && g_picCache && s.altBound && !s.rtQ && !textDraw && !picture && !indexed && !s.texRT && s.texHandle &&
+        (uint64_t)s.texW * s.texH >= kPicMin && s.tw >= 1280 && s.th >= 720) {
+        auto pit = g_pipes.find(s.pipe);
+        const int frag = pit != g_pipes.end() ? pit->second.frag : -1;
+        int why = 0;
+        const uint32_t k = frag >= 0 && frag < 100 && g_upscale[frag] ? SpDrawScale(s, pit->second, first, count, &why) : 0;
+        if (SpCopy* c = k ? SpFind(dd, cb, s, SpKey(s.texHandle, pit->second.straight ? kSpStraight : kSpPremul, k), &why) : nullptr) {
+            BindSetAt(dd, cb, s, 0, c->rdDs[0]);
+            s.dirty = true;  // the next draw binds the game's sets again
+            twinPipe = (VkPipeline)s.pipe;
+            *restore = RestorePipe(s);
+            ++g_picCopyReads, ++g_spReadsTotal;
         }
     }
     if (s.gtSlot >= 0) {  // gpu_timing=: what this draw is
@@ -665,6 +658,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateShaderModule(VkDevice device
             rule.holeMark = g_holeMark[idx] && g_edgeDepth > 0 && g_dualSrc;
             rule.tieBias = g_spCache && idx == 26;  // the twin, the bake and the read alike
             rule.opaqueTol = rule.tieBias || rule.cornerAlpha;
+            rule.quick = g_quick;
             bool outlined = false, biased = false, endBiased = false, fsrDone = false;
             unsigned extra = 0;
             sites += spvpatch::PatchSmooth(code, t.set, t.binding, rule, &outlined, &biased, &endBiased, &fsrDone, &extra);
@@ -711,6 +705,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateShaderModule(VkDevice device
             }
             if (rule.fsr) fsrState = !fsrDone ? ", FSR 1 NOT applied (needs outline)" : rule.fsrSharp > 0 ? ", FSR 1, sharpen" : ", FSR 1";
             extraState.clear();
+            if (rule.quick) extraState += extra & spvpatch::kExQuick ? ", short ways" : ", short ways NOT applied (needs outline and fsr)";
             if (g_fsrCoherence[idx]) extraState += extra & spvpatch::kExCoherence ? ", coherence" : ", coherence NOT applied (needs fsr)";
             if (g_wallGauss > 0 && rule.soften) extraState += extra & spvpatch::kExGauss ? ", wall gauss" : ", wall gauss NOT applied (needs fsr)";
             if (g_fsrAlpha[idx]) extraState += extra & spvpatch::kExEasuAlpha ? ", EASU alpha" : ", EASU alpha NOT applied (needs outline and fsr)";
@@ -899,6 +894,13 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateGraphicsPipelines(VkDevice d
                     twinState = straightTwin ? " (smooth twin created, straight alpha)" : seamTwin ? " (smooth twin created, dual-source blend)" : " (smooth twin created)";
                 } else {
                     twinState = " (smooth twin FAILED)";
+                }
+                // picture_cache=: the bake, once per blending
+                if (g_picCache && alt && pi.frag >= 0 && pi.frag < 100 && g_upscale[pi.frag] && !g_spPicPipe[straightTwin]) {
+                    for (const auto& st : stages)
+                        if (st.stage == VK_SHADER_STAGE_FRAGMENT_BIT)
+                            Log("picture cache: bake pipeline%s %s", straightTwin ? " (straight alpha)" : "",
+                                SpMakeBake(Dev(device), ci[i], st.module, straightTwin ? kSpStraight : kSpPremul).c_str());
                 }
                 // sprite_cache=: the read twin (the game's shader with the mark tail, the twin's state) and, once, the bake
                 VkShaderModule rdM = VK_NULL_HANDLE, bkM = VK_NULL_HANDLE;
@@ -1654,7 +1656,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkQueuePresentKHR(VkQueue queue, con
                 "them are off, filter override %s", RL_VERSION, missing.c_str(), g_ovOn ? "ON" : "OFF");
     }
     GtPresent(Dev(queue));
-    if (g_spCache) SpPresent(Dev(queue), frame);
+    if (g_spCache || g_picCache) SpPresent(Dev(queue), frame);
     if (g_frameStats) {  // frame_stats=1: one line a second
         static double tStart = 0, tPrev = 0, worst = 0;
         static uint64_t fStart = 0, dStart = 0;
@@ -1797,7 +1799,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkBeginCommandBuffer(VkCommandBuffer
         for (auto& ln : lines) Log("%s", ln.c_str());
     }
     // sprite_cache=: copies asked for by draws in submitted command buffers are made here, outside any render pass
-    if (r == VK_SUCCESS && g_spCache) {
+    if (r == VK_SUCCESS && (g_spCache || g_picCache)) {
         bool secondary;
         {
             std::lock_guard<std::mutex> l(g_st);
@@ -2294,7 +2296,7 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdCopyBufferToImage(VkCommandBuffer c
 }
 
 static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyImage(VkDevice device, VkImage img, const VkAllocationCallbacks* a) {
-    if (g_spCache) {
+    if (g_spCache || g_picCache) {
         std::lock_guard<std::mutex> l(g_st);
         SpTouch((uint64_t)img, false);
     }
@@ -2529,7 +2531,8 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyDevice(VkDevice device, const V
         g_edLayouts.clear();
         if (g_edDsl) dd->DestroyDescriptorSetLayout(device, g_edDsl, nullptr);
         if (g_edSampler) dd->DestroySampler(device, g_edSampler, nullptr);
-        g_edDsl = VK_NULL_HANDLE, g_edSampler = VK_NULL_HANDLE;
+        if (g_edLinear) dd->DestroySampler(device, g_edLinear, nullptr);
+        g_edDsl = VK_NULL_HANDLE, g_edSampler = g_edLinear = VK_NULL_HANDLE;
         for (auto& kv : g_rtImgs) FreeRtImg(dd, kv.second);
         g_rtImgs.clear();
         for (auto& g : g_rtImgGrave) FreeRtImg(dd, g.second);
@@ -2560,12 +2563,15 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyDevice(VkDevice device, const V
         if (g_spBakePipe) dd->DestroyPipeline(device, g_spBakePipe, nullptr);
         if (g_spBakeLayout) dd->DestroyPipelineLayout(device, g_spBakeLayout, nullptr);
         if (g_spBakeDsl) dd->DestroyDescriptorSetLayout(device, g_spBakeDsl, nullptr);
-        if (g_spRp) dd->DestroyRenderPass(device, g_spRp, nullptr);
+        for (VkPipeline& p : g_spPicPipe)
+            if (p) dd->DestroyPipeline(device, p, nullptr), p = VK_NULL_HANDLE;
+        for (VkRenderPass rp : {g_spRp, g_spPicRp})
+            if (rp) dd->DestroyRenderPass(device, rp, nullptr);
         if (g_spSampler) dd->DestroySampler(device, g_spSampler, nullptr);
         if (g_spVb) dd->DestroyBuffer(device, g_spVb, nullptr);
         if (g_spVbMem) dd->FreeMemory(device, g_spVbMem, nullptr);
-        g_spBakePipe = VK_NULL_HANDLE, g_spBakeLayout = VK_NULL_HANDLE, g_spBakeDsl = VK_NULL_HANDLE, g_spRp = VK_NULL_HANDLE;
-        g_spSampler = VK_NULL_HANDLE, g_spVb = VK_NULL_HANDLE, g_spVbMem = VK_NULL_HANDLE, g_spBakeTried = false;
+        g_spBakePipe = VK_NULL_HANDLE, g_spBakeLayout = VK_NULL_HANDLE, g_spBakeDsl = VK_NULL_HANDLE, g_spRp = g_spPicRp = VK_NULL_HANDLE;
+        g_spSampler = VK_NULL_HANDLE, g_spVb = VK_NULL_HANDLE, g_spVbMem = VK_NULL_HANDLE, g_spBakeTried = g_spVbReady = false;
     }
     dd->DestroyDevice(device, a);
     {

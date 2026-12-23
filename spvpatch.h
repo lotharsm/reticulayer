@@ -166,8 +166,10 @@ struct Rule {
     // edge_aa_prepass= (with edgeAA and edgeDepth): edge_aa's Sobel products of each texel (sxx, sxy, syy, summed over R, G
     // and B, as the tensor below sums them) come from a products image the layer fills once per depth copy
     // (EdgeProductsModule, a compute pass on the world image) instead of 25 Sobels over 49 colour texels: a fourth texture
-    // at set edSet, binding 2, 2 texels larger than the image on every side and read at the window texel + 2. The window
-    // weights, the energy weighting, the gates and the tangent are unchanged: the same image (up to the products' format).
+    // at set edSet, binding 2, 2 texels larger than the image on every side and read at the window texel + 2. With eaEnergy
+    // it holds them weighted already, and the 5x5 window is 9 linear samples. The world image itself is at binding 4 with a
+    // linear sampler: the samples along the edge are one read each, and none where the pixel stays as it is. The gates and
+    // the tangent are unchanged: the same image within 2 levels.
     bool eaPre = false;
     // crease_mask= (with edgeDepth and edFlags): each texel's branch, weight and direction come from a mask image the
     // layer fills after each flag pass (CreaseMaskModule, from the same flags and arithmetic): a fifth texture at set
@@ -213,6 +215,11 @@ struct Rule {
     // comes out as 1 or 1 - 1 ulp (float rounding of the weights and the division), so the plain test flips with the
     // pixel's place on screen: marks would be missing on single pixels, and the bake and the read must not see that.
     bool opaqueTol = false;
+    // sprite_quick= (1, 2 or 3 = both): two short ways through the sprite block, chosen per 2x2 pixels (so the derivatives in it stay defined).
+    // 1: no kept corner in any of the four: discarded right after the 4 corner reads, as the shader's own alpha test would
+    // after all the work (about half of a floor tile's rectangle). 2: all 12 taps kept and opaque in all four: the same
+    // arithmetic with every alpha and keep flag the constant 1, which folds away. The same image. Not for pictures.
+    int quick = 0;
     // sprite_cache=: the texel position p = uv * size - 0.5 moved by (tieBiasX, tieBiasY) texels. At a whole scale some
     // pixels sit exactly on p = an integer (floor picks the 2x2 group) or on equal weights of two corners (fx + fy = 1,
     // fx = fy); there the GPU's rounding of the interpolated uv decides, which differs between the game's quad and the
@@ -232,7 +239,8 @@ enum : uint32_t {
     OpExtInstImport = 11, OpExtInst = 12, OpCapability = 17, OpTypeInt = 21, OpTypeFloat = 22, OpTypeVector = 23,
     OpCopyObject = 83, OpCompositeConstruct = 80, OpLabel = 248, OpFwidth = 209, OpStore = 62, OpAccessChain = 65, OpTypeSampledImage = 27, OpConstant = 43, OpConstantComposite = 44, OpFunction = 54, OpVariable = 59,
     OpLoad = 61, OpDecorate = 71, OpVectorShuffle = 79, OpCompositeExtract = 81, OpImageSampleImplicitLod = 87,
-    OpImageFetch = 95, OpImage = 100, OpImageQuerySizeLod = 103, OpConvertFToS = 110, OpConvertSToF = 111,
+    OpImageSampleExplicitLod = 88, OpImageFetch = 95, OpImage = 100, OpImageQuerySizeLod = 103, OpConvertFToS = 110, OpConvertSToF = 111,
+    OpShiftRightLogical = 194, OpShiftLeftLogical = 196, OpBitwiseOr = 197, OpBitwiseAnd = 199, OpBitCount = 205, OpAtomicOr = 241,
     OpTypeImage = 25, OpUMod = 137, OpINotEqual = 171, OpIAdd = 128, OpFAdd = 129, OpISub = 130, OpFSub = 131, OpFMul = 133, OpFDiv = 136, OpVectorTimesScalar = 142,
     OpMemoryModel = 14, OpEntryPoint = 15, OpExecutionMode = 16, OpTypeVoid = 19, OpTypeArray = 28, OpTypeFunction = 33,
     OpFunctionEnd = 56, OpCompositeInsert = 82, OpImageWrite = 99, OpBitcast = 124, OpIMul = 132, OpSDiv = 135, OpSMod = 139,
@@ -244,7 +252,7 @@ enum : uint32_t { CapImageQuery = 50, DecBinding = 33, DecDescriptorSet = 34, De
 enum : uint32_t { ImageOpLod = 0x2 };  // image operand mask bit: an explicit Lod follows
 enum : uint32_t { GlslRoundEven = 2, GlslFAbs = 4, GlslFSign = 6, GlslFloor = 8, GlslExp = 27, GlslSqrt = 31, GlslInverseSqrt = 32, GlslFMin = 37,
                   GlslFMax = 40, GlslFClamp = 43, GlslSClamp = 45, GlslSmoothStep = 49 };
-enum : uint32_t { OpDPdx = 207 };
+enum : uint32_t { OpDPdx = 207, OpDPdxFine = 210, OpDPdyFine = 211, OpKill = 252, CapDerivativeControl = 51 };
 
 struct Insn {
     size_t pos;  // word offset
@@ -290,6 +298,7 @@ enum ExtraDone : unsigned {
     kExUpBranch = 1u << 22,      // pictureBranch (upscale_branch=)
     kExProductRead = 1u << 23,   // eaPre: the world copy reads the products image (edge_aa_prepass=)
     kExMaskRead = 1u << 24,      // ecMask: the world copy reads the mask image (crease_mask=)
+    kExQuick = 1u << 26,         // quick: the short ways (sprite_quick=)
     kExSpBake = 1u << 25,        // spBake: the sprite_cache bake variant
     kExGauss = 1u << 26,         // outlineGauss (wall_gauss=)
 };
@@ -501,7 +510,7 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
     }
     // edge_depth: the depth texture's variable (the colour texture's pointer type), threshold, gate, strength, the
     // covariance weights per 5x5 offset (w, w dx, w dy, w dx^2, w dy^2, w dx dy) and the along-edge taps
-    uint32_t edVar = 0, fgVar = 0, ppVar = 0, mkVar = 0, cEdMk15 = 0, edSampled = 0, cEdT = 0, cEdC0 = 0, cEdC1 = 0, cEdK = 0, cEdNorm = 0;
+    uint32_t edVar = 0, fgVar = 0, ppVar = 0, mkVar = 0, wlVar = 0, cEdMk15 = 0, edSampled = 0, cEdT = 0, cEdC0 = 0, cEdC1 = 0, cEdK = 0, cEdNorm = 0;
     // the pass runs in branches (see below): the block is split around it, so only where the module has no loop
     bool edNoLoop = true;
     for (const Insn& i : ins)
@@ -512,6 +521,7 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
     uint32_t cEcT = 0, cEcQ = 0, cEcR0 = 0, cEcR1 = 0, cEcC0 = 0, cEcC1 = 0, cEcAng = 0, cEcK = 0, cEc15 = 0, cEcN15 = 0;
     std::map<int, uint32_t> cEcOff;  // key (dy + 8) * 32 + dx + 8
     uint32_t cFgOff[5][5] = {};      // crease_flags: (dx + 2, dy + 2), the flag image's offset of the texel (dx, dy)
+    uint32_t cPpAt[9] = {}, cPpNorm = 0;  // edge_aa_prepass with edge_aa_energy
     uint32_t cSb31 = 0, cSbR = 0, cSbL = 0, cSbT = 0, cSb255 = 0;  // seam_blend: the two marks (8-bit alpha), depth tolerance
     uint32_t cHfLo = 0, cHfHi = 0, cHf15 = 0, cHf25 = 0, cHf35 = 0;  // hole_fill: the marks' alpha range, 1.5, 2.5, 3.5
     if (rule.edgeAA && rule.edgeDepth) {
@@ -533,7 +543,10 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
             };
             emit(globals, OpVariable, {colPtr, edVar = id(), 0 /*UniformConstant*/});
             if (rule.edFlags && edNoLoop) emit(globals, OpVariable, {colPtr, fgVar = id(), 0 /*UniformConstant*/});
-            if (rule.eaPre && edNoLoop) emit(globals, OpVariable, {colPtr, ppVar = id(), 0 /*UniformConstant*/});
+            if (rule.eaPre && edNoLoop) {
+                emit(globals, OpVariable, {colPtr, ppVar = id(), 0 /*UniformConstant*/});
+                emit(globals, OpVariable, {colPtr, wlVar = id(), 0 /*UniformConstant*/});
+            }
             if (rule.ecMask && fgVar) {
                 emit(globals, OpVariable, {colPtr, mkVar = id(), 0 /*UniformConstant*/});
                 emit(globals, OpConstant, {tFloat, cEdMk15 = id(), FloatBits(1.5f)});
@@ -543,6 +556,11 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                 for (int k = 0; k < 5; ++k) emit(globals, OpConstant, {tInt, iv[k] = id(), (uint32_t)k});
                 for (int dy = 0; dy < 5; ++dy)
                     for (int dx = 0; dx < 5; ++dx) emit(globals, OpConstantComposite, {tIvec2, cFgOff[dy][dx] = id(), iv[dx], iv[dy]});
+            }
+            if (ppVar && rule.eaEnergy) {  // the 9 places between the products' texels (their middle: texel + 2.5)
+                const uint32_t at[3] = {cf(2.5f - 4 / 3.0f), cf(2.5f), cf(2.5f + 4 / 3.0f)};
+                for (int k = 0; k < 9; ++k) emit(globals, OpConstantComposite, {tVec2, cPpAt[k] = id(), at[k % 3], at[k / 3]});
+                cPpNorm = cf(1.0f / (64.0f * 9.0f));
             }
             cEdT = cf(rule.edT > 0 ? rule.edT : 0.002f);
             cEdC0 = cf(rule.edC0 + 1e-7f);
@@ -833,6 +851,9 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
     std::vector<uint32_t> out;
     out.insert(out.end(), code.begin(), code.begin() + lastCapability);
     if (!hasImageQuery) emit(out, OpCapability, {CapImageQuery});
+    // sprite_quick=: only where a pixel without a kept corner ends with alpha 0 (the wall gauss: with soften)
+    const int quick = doFsr && !pic && !rule.spBake && (!doGauss || rule.soften) ? rule.quick : 0;
+    if (quick) emit(out, OpCapability, {CapDerivativeControl});
     out.insert(out.end(), code.begin() + lastCapability, code.begin() + firstFunction);
     out.insert(out.end(), globals.begin(), globals.end());
 
@@ -853,6 +874,15 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                     if (!labels++) entryLab = code[i.pos + 1];
                 }
             picBr = labels == 1 && entryLab;
+        }
+        uint32_t qLab = 0;  // sprite_quick: the block the code after the reads is in; phis name it instead of the entry
+        if (quick) {
+            qLab = id();
+            for (const Insn& i : ins)
+                if (i.op == OpLabel && !entryLab) entryLab = code[i.pos + 1];
+            for (const Insn& i : ins)
+                for (uint32_t w = 4; i.op == OpPhi && w < i.wc; w += 2)
+                    if (code[i.pos + w] == entryLab) code[i.pos + w] = qLab;
         }
         // The shared block, emitted in place of the first read.
         auto block = [&](std::vector<uint32_t>& o, const Site& fs) {
@@ -1027,6 +1057,31 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                 emit(o, OpFSub, {tFloat, score[k], sp, cF1});  // weight if kept, -1 if not
                 emit(o, OpConvertSToF, {tVec2, cf[k], cg});
             }
+            // sprite_quick: whether v (0 or more) is above 0 in any of the 2x2 pixels
+            auto quadAny = [&](uint32_t v) {
+                for (uint32_t op : {(uint32_t)OpDPdxFine, (uint32_t)OpDPdyFine}) {
+                    const uint32_t d = id(), a = id(), s = id();
+                    emit(o, op, {tFloat, d, v});
+                    emit(o, OpExtInst, {tFloat, a, glsl, GlslFAbs, d});
+                    emit(o, OpFAdd, {tFloat, s, v, a});
+                    v = s;
+                }
+                const uint32_t b = id();
+                emit(o, OpFOrdGreaterThan, {tBool, b, v, cF0});
+                return b;
+            };
+            if (quick & 1) {
+                const uint32_t a = id(), b = id(), c4 = id(), lGo = id(), lNo = id();
+                emit(o, OpFAdd, {tFloat, a, w[0], w[1]});
+                emit(o, OpFAdd, {tFloat, b, w[2], w[3]});
+                emit(o, OpFAdd, {tFloat, c4, a, b});
+                const uint32_t any = quadAny(c4);
+                emit(o, OpSelectionMerge, {lGo, 0});
+                emit(o, OpBranchConditional, {any, lGo, lNo});
+                emit(o, OpLabel, {lNo});
+                o.push_back((1u << 16) | OpKill);
+                emit(o, OpLabel, {lGo});
+            }
             if (seamOk && rule.seamMark) {
                 // seam_blend: right end = the texel column right of the pixel clamped away (p.x >= size - 1) or not kept
                 // while the left one is kept; left end the other way round (p.x < 0). Both are ends in the texture; a mirrored
@@ -1123,6 +1178,9 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                         ts[y][x] = fetchTap(cOff[y][x], tt[y][x]);
                     }
             }
+            // from here on once, or with sprite_quick twice: opq for 2x2 pixels whose 12 taps are all kept and opaque
+            uint32_t alphaSum = 0;
+            auto body = [&](bool opq) {
             // R: the kept corner with the largest weight; later corners win ties (c00, c10, c01, c11).
             uint32_t bs = cNegHalf, bc = cf[0], bt = t[0];
             for (int k = 0; k < 4; ++k) {
@@ -1205,7 +1263,9 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                 }
                 extra |= kExGauss;
             }
-            if (rule.soften) {
+            if (opq) {
+                kp = cF1;
+            } else if (rule.soften) {
                 // The block is in the entry block, before any discard: derivatives are well defined here.
                 // With no kept corner (coverage 0) R is not a kept texel: alpha 0 there in any case.
                 uint32_t fw = id(), fwm = id(), d = id(), q = id(), q1 = id(), ramp = id(), any = id();
@@ -1250,7 +1310,9 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
             emit(o, OpExtInst, {tFloat, den, glsl, GlslFMax, sum, cEps});
             emit(o, OpCompositeExtract, {tFloat, ra, bt, 3});
             const bool cornerA = rule.cornerAlpha && !pic && !(rule.fsrAlpha && doFsr);
-            if (cornerA) {
+            if (opq) {
+                rak = cF1;
+            } else if (cornerA) {
                 // corner_alpha=: alpha = the kept corners' alpha, bilinear (sum(w * keep * a) / sum(w * keep)), times the
                 // cut; all kept corners opaque: 1, or 1 - 1 ulp where the GPU's division rounds (see opaqueTol)
                 uint32_t ak = id(), cvm = id();
@@ -1286,7 +1348,8 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                     for (int x = 0; x < 4; ++x) {
                         if (!tt[y][x]) continue;
                         uint32_t a = id(), s = id(), r = id(), g = id(), b = id();
-                        emit(o, OpCompositeExtract, {tFloat, a, tt[y][x], 3});
+                        if (opq) a = cF1;
+                        else emit(o, OpCompositeExtract, {tFloat, a, tt[y][x], 3});
                         uint32_t ia = F2(OpFDiv, ts[y][x], G2(GlslFMax, a, cEps));
                         emit(o, OpVectorTimesScalar, {V4, s, tt[y][x], ia});
                         emit(o, OpCompositeExtract, {tFloat, r, s, 0});
@@ -1387,7 +1450,8 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                 uint32_t mn = 0, mx = 0;
                 for (int k = 0; k < 4; ++k) {
                     uint32_t ak = id(), akm = id(), ik = id(), sk = id(), ks = id(), on = id(), bg = id(), lo = id(), hi = id();
-                    emit(o, OpCompositeExtract, {tFloat, ak, t[k], 3});
+                    if (opq) ak = cF1;
+                    else emit(o, OpCompositeExtract, {tFloat, ak, t[k], 3});
                     emit(o, OpExtInst, {tFloat, akm, glsl, GlslFMax, ak, cEps});
                     emit(o, OpFDiv, {tFloat, ik, cF1, akm});
                     emit(o, OpVectorTimesScalar, {V4, sk, t[k], ik});
@@ -1496,11 +1560,51 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
             }
             colRes = id();
             emit(o, OpVectorShuffle, {V4, colRes, col, btk, 0, 1, 2, 7});
+            alphaSum = sum;
+            };
+            if (quick & 2) {
+                // the least alpha of the taps, 0 for one not kept: below 1 anywhere in the 2x2 pixels = the long way
+                uint32_t m = cF1;
+                for (int y = 0; y < 4; ++y)
+                    for (int x = 0; x < 4; ++x) {
+                        if (!tt[y][x]) continue;
+                        const uint32_t a = id();
+                        emit(o, OpCompositeExtract, {tFloat, a, tt[y][x], 3});
+                        m = G2(GlslFMin, m, F2(OpFMul, a, ts[y][x]));
+                    }
+                const uint32_t part = quadAny(F2(OpFSub, cF1, m)), lLong = id(), lShort = id();
+                emit(o, OpSelectionMerge, {qLab, 0});
+                emit(o, OpBranchConditional, {part, lLong, lShort});
+                emit(o, OpLabel, {lLong});
+                body(false);
+                emit(o, OpBranch, {qLab});
+                const uint32_t col1 = colRes, bi1 = bi, bias1 = biasK;
+                for (int k = 0; k < 16; ++k) ts[k / 4][k % 4] = selA[k / 4] = cF1;
+                emit(o, OpLabel, {lShort});
+                body(true);
+                emit(o, OpBranch, {qLab});
+                emit(o, OpLabel, {qLab});
+                auto join = [&](uint32_t type, uint32_t a, uint32_t b) {
+                    const uint32_t r = id();
+                    emit(o, OpPhi, {type, r, a, lLong, b, lShort});
+                    return r;
+                };
+                colRes = join(V4, col1, colRes);
+                bi = join(tIvec2, bi1, bi);
+                if (bias1) biasK = join(tFloat, bias1, cF0);
+            } else {
+                body(false);
+                if (quick) {
+                    emit(o, OpBranch, {qLab});
+                    emit(o, OpLabel, {qLab});
+                }
+            }
+            if (quick) extra |= kExQuick;
             if (picBr) {
                 // upscale_branch: here the draw is magnified; the filtered result where some corner gives colour, and
                 // after the merge the game's own sample where the branch skipped the filter
                 uint32_t any = id(), any4 = id(), sel = id(), ph = id();
-                emit(o, OpFOrdGreaterThan, {tBool, any, sum, cF0});
+                emit(o, OpFOrdGreaterThan, {tBool, any, alphaSum, cF0});
                 emit(o, OpCompositeConstruct, {tBvec4, any4, any, any, any, any});
                 emit(o, OpSelect, {V4, sel, any4, colRes, s0});
                 emit(o, OpBranch, {brMerge});
@@ -1516,7 +1620,7 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                 emit(o, OpCompositeExtract, {tFloat, fwy, fw, 1});
                 emit(o, OpExtInst, {tFloat, m, glsl, GlslFMax, fwx, fwy});
                 emit(o, OpFOrdLessThan, {tBool, mag, m, cGate});
-                emit(o, OpFOrdGreaterThan, {tBool, any, sum, cF0});
+                emit(o, OpFOrdGreaterThan, {tBool, any, alphaSum, cF0});
                 emit(o, OpLogicalAnd, {tBool, ok, mag, any});
                 emit(o, OpCompositeConstruct, {tBvec4, ok4, ok, ok, ok, ok});
                 emit(o, OpSelect, {V4, sel, ok4, colRes, s0});
@@ -1731,10 +1835,11 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                 return t;
             };
             uint32_t ch3[7][7][3] = {};
-            uint32_t pimg = 0;  // edge_aa_prepass: the products image (the 7x7 colour texels are not read)
+            uint32_t wsi = 0;  // edge_aa_prepass: the world image through a linear sampler, for the samples between texels
+            if (wlVar) emit(out, OpLoad, {edSampled, wsi = id(), wlVar});
+            uint32_t pimg = 0, psi = 0;  // edge_aa_prepass: the products image (the 7x7 colour texels are not read)
             if (ppVar) {
-                const uint32_t psi = id();
-                emit(out, OpLoad, {edSampled, psi, ppVar});
+                emit(out, OpLoad, {edSampled, psi = id(), ppVar});
                 emit(out, OpImage, {s.imageType, pimg = id(), psi});
                 extra |= kExProductRead;
             }
@@ -1751,7 +1856,34 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
             auto V = [&](int x, int y, int ch) { return ch3[y + 3][x + 3][ch]; };
             uint32_t jxx = 0, jxy = 0, jyy = 0, kxx = 0, kxy = 0, kyy = 0;  // k: eaEnergy's tensor
             auto acc = [&](uint32_t& sum, uint32_t v) { sum = sum ? F2(OpFAdd, sum, v) : v; };
-            for (int j = -2; j <= 2; ++j)
+            uint32_t tr = 0, atr = 0, axx = 0, axy = 0, ayy = 0;
+            if (cPpNorm) {
+                // the energy-weighted products and the energy: the tent over the 5x5 (1 2 3 2 1 each way) as 9 samples
+                // between texels (1 2 as one, 3, 2 1 as one), all of the same weight
+                const uint32_t psz = id(), pszf = id(), cp = id();
+                emit(out, OpImageQuerySizeLod, {tIvec2, psz, pimg, cI0});
+                emit(out, OpConvertSToF, {tVec2, pszf, psz});
+                emit(out, OpConvertSToF, {tVec2, cp, c});
+                uint32_t sum = 0;
+                for (int k = 0; k < 9; ++k) {
+                    const uint32_t pos = id(), uv = id(), t = id();
+                    emit(out, OpFAdd, {tVec2, pos, cp, cPpAt[k]});
+                    emit(out, OpFDiv, {tVec2, uv, pos, pszf});
+                    emit(out, OpImageSampleExplicitLod, {V4, t, psi, uv, ImageOpLod, cF0});
+                    const uint32_t s2 = k ? id() : t;
+                    if (k) emit(out, OpFAdd, {V4, s2, sum, t});
+                    sum = s2;
+                }
+                const uint32_t m = id();
+                emit(out, OpVectorTimesScalar, {V4, m, sum, cPpNorm});
+                emit(out, OpCompositeExtract, {tFloat, axx = id(), m, 0});
+                emit(out, OpCompositeExtract, {tFloat, axy = id(), m, 1});
+                emit(out, OpCompositeExtract, {tFloat, ayy = id(), m, 2});
+                emit(out, OpCompositeExtract, {tFloat, tr = id(), m, 3});
+                atr = F2(OpFAdd, axx, ayy);
+                extra |= kExEaEnergy;
+            }
+            for (int j = -2; j <= 2 && !cPpNorm; ++j)
                 for (int i = -2; i <= 2; ++i) {
                     uint32_t sxx = 0, sxy = 0, syy = 0;
                     if (pimg) {  // the window texel's products, at its position + 2
@@ -1789,11 +1921,13 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                         acc(kyy, F2(OpFMul, syy, en));
                     }
                 }
-            jxx = F2(OpFMul, jxx, cEaNorm);
-            jxy = F2(OpFMul, jxy, cEaNorm);
-            jyy = F2(OpFMul, jyy, cEaNorm);
-            uint32_t tr = F2(OpFAdd, jxx, jyy), atr = tr, axx = jxx, axy = jxy, ayy = jyy;
-            if (rule.eaEnergy) {
+            if (!cPpNorm) {
+                axx = F2(OpFMul, jxx, cEaNorm);
+                axy = F2(OpFMul, jxy, cEaNorm);
+                ayy = F2(OpFMul, jyy, cEaNorm);
+                tr = atr = F2(OpFAdd, axx, ayy);
+            }
+            if (rule.eaEnergy && !cPpNorm) {
                 axx = F2(OpFMul, kxx, cEaNorm);
                 axy = F2(OpFMul, kxy, cEaNorm);
                 ayy = F2(OpFMul, kyy, cEaNorm);
@@ -1822,6 +1956,13 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                 uint32_t kt = id(), pos = id(), fl = id(), fr = id(), i0 = id(), fx = id(), fy = id();
                 emit(out, OpVectorTimesScalar, {tVec2, kt, tan, k});
                 emit(out, OpFAdd, {tVec2, pos, cfv, kt});
+                if (wlVar) {
+                    const uint32_t mid = id(), uv = id(), t = id();
+                    emit(out, OpFAdd, {tVec2, mid, pos, cHalf2});
+                    emit(out, OpFDiv, {tVec2, uv, mid, sizef});
+                    emit(out, OpImageSampleExplicitLod, {V4, t, wsi, uv, ImageOpLod, cF0});
+                    return t;
+                }
                 emit(out, OpExtInst, {tVec2, fl, glsl, GlslFloor, pos});
                 emit(out, OpFSub, {tVec2, fr, pos, fl});
                 emit(out, OpConvertFToS, {tIvec2, i0, fl});
@@ -1841,6 +1982,17 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                 };
                 return lerp(lerp(a, b, fx), lerp(cc, d, fx), fy);
             };
+            // where the texel stays as it is (most of them) nothing more is read
+            const uint32_t lH = id(), lDo = id(), lE = id();
+            if (edVar && edNoLoop) {
+                const uint32_t any = id();
+                emit(out, OpFOrdGreaterThan, {tBool, any, mix, cF0});
+                emit(out, OpBranch, {lH});
+                emit(out, OpLabel, {lH});
+                emit(out, OpSelectionMerge, {lE, 0});
+                emit(out, OpBranchConditional, {any, lDo, lE});
+                emit(out, OpLabel, {lDo});
+            }
             uint32_t sm2 = bil(cEaKn2), sm1 = bil(cEaN1), sp1 = bil(cF1), sp2 = bil(cEaK2);
             uint32_t o1 = id(), o2 = id(), o1w = id(), cw = id(), s12 = id(), s123 = id(), avg = id(), d = id(), dm = id(), res = id();
             emit(out, OpFAdd, {V4, o1, sm1, sp1});
@@ -1854,6 +2006,10 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
             emit(out, OpVectorTimesScalar, {V4, dm, d, mix});
             emit(out, OpFAdd, {V4, res, base, dm});
             if (edVar && edNoLoop) {
+                const uint32_t moved = res;
+                emit(out, OpBranch, {lE});
+                emit(out, OpLabel, {lE});
+                emit(out, OpPhi, {V4, res = id(), moved, lDo, base, lH});
                 // edge_depth (see Rule), in branches. P: a depth step among the 3x3's step flags (21 depth texels)?
                 // A (step): the depth-edge blur; the crease part counts only where no step is within 1 texel, so
                 // A leaves it out. Q (no step, with creases): a kink in the 3x3 (the same 21 texels)? R: crease texels
@@ -2531,40 +2687,21 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
             if (i.op == OpEntryPoint && !ep) ep = i.pos, epWc = i.wc;
         }
         if (!annEnd || !ep) return 0;  // nowhere to put them: the module stays unchanged
-        const uint32_t deco[8] = {(4u << 16) | OpDecorate, edVar, DecDescriptorSet, rule.edSet,
-                                  (4u << 16) | OpDecorate, edVar, DecBinding, 0};
-        out.insert(out.begin() + annEnd, deco, deco + 8);
-        if (fgVar) {  // crease_flags: the flag image at binding 1 of the same set
-            const uint32_t fdeco[8] = {(4u << 16) | OpDecorate, fgVar, DecDescriptorSet, rule.edSet,
-                                       (4u << 16) | OpDecorate, fgVar, DecBinding, 1};
-            out.insert(out.begin() + annEnd + 8, fdeco, fdeco + 8);
-        }
-        if (ppVar) {  // edge_aa_prepass: the products image at binding 2 of the same set
-            const uint32_t pdeco[8] = {(4u << 16) | OpDecorate, ppVar, DecDescriptorSet, rule.edSet,
-                                       (4u << 16) | OpDecorate, ppVar, DecBinding, 2};
-            out.insert(out.begin() + annEnd + (fgVar ? 16 : 8), pdeco, pdeco + 8);
-        }
-        if (mkVar) {  // crease_mask: the mask image at binding 3 of the same set
-            const uint32_t mdeco[8] = {(4u << 16) | OpDecorate, mkVar, DecDescriptorSet, rule.edSet,
-                                       (4u << 16) | OpDecorate, mkVar, DecBinding, 3};
-            out.insert(out.begin() + annEnd + 8 + (fgVar ? 8 : 0) + (ppVar ? 8 : 0), mdeco, mdeco + 8);
-        }
-        if (out[1] >= 0x00010400u) {
-            out.insert(out.begin() + ep + epWc, edVar);
-            out[ep] += 1u << 16;
-            if (fgVar) {
-                out.insert(out.begin() + ep + epWc + 1, fgVar);
-                out[ep] += 1u << 16;
+        // the depth (binding 0), the flags (1), the products (2), the mask (3) and the world image, filtered (4)
+        const uint32_t vars[5] = {edVar, fgVar, ppVar, mkVar, wlVar};
+        std::vector<uint32_t> deco, names;
+        for (uint32_t k = 0; k < 5; ++k)
+            if (vars[k]) {
+                const uint32_t d[8] = {(4u << 16) | OpDecorate, vars[k], DecDescriptorSet, rule.edSet, (4u << 16) | OpDecorate, vars[k], DecBinding, k};
+                deco.insert(deco.end(), d, d + 8);
+                names.push_back(vars[k]);
             }
-            if (ppVar) {
-                out.insert(out.begin() + ep + epWc + (fgVar ? 2 : 1), ppVar);
-                out[ep] += 1u << 16;
-            }
-            if (mkVar) {
-                out.insert(out.begin() + ep + epWc + 1 + (fgVar ? 1 : 0) + (ppVar ? 1 : 0), mkVar);
-                out[ep] += 1u << 16;
-            }
+        if (out[1] >= 0x00010400u) {  // (the entry point comes before the decorations)
+            out[ep] += (uint32_t)names.size() << 16;
+            out.insert(out.begin() + ep + epWc, names.begin(), names.end());
+            annEnd += names.size();
         }
+        out.insert(out.begin() + annEnd, deco.begin(), deco.end());
     }
     code.swap(out);
     if (extraDone) *extraDone = extra;
@@ -2598,7 +2735,7 @@ template <class Emit, class Id, class CI>
 static inline void TileLoad(Emit& emit, Id& id, CI& ci, TileIds& r, uint32_t lidv, uint32_t gi, uint32_t im, uint32_t mx,
                             uint32_t ot0 /*the constant (ox, oy), or 0*/, uint32_t v0, uint32_t glsl, uint32_t tInt,
                             uint32_t tUint, uint32_t tBool, uint32_t tV2i, uint32_t tV3u, uint32_t tV4, uint32_t tFloat,
-                            bool scalar, int tw, int th) {
+                            int tw, int th) {
     const uint32_t l = id(), lxu = id(), lyu = id(), lx = id(), ly = id(), lv = id(), org = id(), l8 = id(), lidx = id();
     emit(OpLoad, {tV3u, l, lidv});
     emit(OpCompositeExtract, {tUint, lxu, l, 0});
@@ -2623,15 +2760,14 @@ static inline void TileLoad(Emit& emit, Id& id, CI& ci, TileIds& r, uint32_t lid
             emit(OpBranchConditional, {c, lDo, lM});
             emit(OpLabel, {lDo});
         }
-        const uint32_t tx = id(), ty = id(), tv = id(), pos = id(), pc = id(), t = id(), ptr = id();
+        const uint32_t tx = id(), ty = id(), tv = id(), pos = id(), pc = id(), t = id(), ptr = id(), val = id();
         emit(OpSMod, {tInt, tx, k, ci(tw)});
         emit(OpSDiv, {tInt, ty, k, ci(tw)});
         emit(OpCompositeConstruct, {tV2i, tv, tx, ty});
         emit(OpIAdd, {tV2i, pos, ot, tv});
         emit(OpExtInst, {tV2i, pc, glsl, GlslSClamp, pos, v0, mx});
         emit(OpImageFetch, {tV4, t, im, pc, ImageOpLod, ci(0)});
-        uint32_t val = t;
-        if (scalar) emit(OpCompositeExtract, {tFloat, val = id(), t, 0});
+        emit(OpCompositeExtract, {tFloat, val, t, 0});
         emit(OpAccessChain, {r.tPE, ptr, r.sh, k});
         emit(OpStore, {ptr, val});
         if (lM) {
@@ -2905,7 +3041,7 @@ static inline std::vector<uint32_t> DepthFlagsModule(float edT, float ecT, float
     emit(OpImage, {tImg, im, si});
     emit(OpImageQuerySizeLod, {tV2i, sz, im, i0});
     emit(OpISub, {tV2i, mx, sz, v1});
-    if (tiles) TileLoad(emit, id, ci, tl, lidv, gi, im, mx, cTo, v0, glsl, tInt, tUint, tBool, tV2i, tV3u, tV4, tFloat, true, 16, 16);
+    if (tiles) TileLoad(emit, id, ci, tl, lidv, gi, im, mx, cTo, v0, glsl, tInt, tUint, tBool, tV2i, tV3u, tV4, tFloat, 16, 16);
     std::map<int, uint32_t> dm;
     auto D = [&](int dx, int dy) {
         const int k = (dy + 8) * 32 + dx + 8;
@@ -2976,8 +3112,8 @@ static inline std::vector<uint32_t> DepthFlagsModule(float edT, float ecT, float
 // larger than the world image on every side and rounded up to a multiple of 8 (every invocation stores in bounds).
 // Invocation (gx, gy) is the world texel p = (gx - 2, gy - 2): over its 3x3 (each texel clamped into the image, as the
 // world copy reads them) the Sobel gradients of R, G and B as edge_aa forms them, (sxx, sxy, syy, 0) summed over the
-// three channels, in the world copy's order of operations.
-static inline std::vector<uint32_t> EdgeProductsModule() {
+// three channels, in the world copy's order of operations; with energy (eaEnergy): (sxx, sxy, syy, 1) * (sxx + syy).
+static inline std::vector<uint32_t> EdgeProductsModule(bool energy) {
     std::vector<uint32_t> m = {0x07230203u, 0x00010000u, 0, 0, 0};
     uint32_t next = 1;
     auto id = [&] { return next++; };
@@ -3096,8 +3232,9 @@ static inline std::vector<uint32_t> EdgeProductsModule() {
         acc(sxy, F2(OpFMul, ggx, ggy));
         acc(syy, F2(OpFMul, ggy, ggy));
     }
-    const uint32_t v = id(), pi = id();
-    emit(OpCompositeConstruct, {tV4, v, sxx, sxy, syy, f0});
+    const uint32_t v = id(), pi = id(), en = energy ? F2(OpFAdd, sxx, syy) : f0;
+    if (energy) sxx = F2(OpFMul, sxx, en), sxy = F2(OpFMul, sxy, en), syy = F2(OpFMul, syy, en);
+    emit(OpCompositeConstruct, {tV4, v, sxx, sxy, syy, en});
     emit(OpLoad, {tSt, pi, pvar});
     emit(OpImageWrite, {pi, gi, v});
     emit(OpReturn, {});
@@ -3109,13 +3246,15 @@ static inline std::vector<uint32_t> EdgeProductsModule() {
 // crease_mask= : the compute shader that fills the mask image (see Rule::ecMask), local size 8x8, branching like the world
 // copy's P / A / B (only the branch a pixel takes is worked out). Set 0,
 // binding 0: the flag image (sampler2D, the flag pass's output: r step, g / b kink along x / y, a crease texel; texel
-// (x + 2, y + 2) holds the flags of depth texel (x, y)); binding 1: the mask image (rgba32f), the
+// (x + 2, y + 2) holds the flags of depth texel (x, y)); binding 1: the mask image (rgba16f), the
 // depth's size rounded up to a multiple of 8. Invocation (gx, gy) is the pixel p = (gx, gy); it reads the flags of the
 // 5x5 around p (each read clamped into the flag image) and works out what the world copy's branches P, A, Q / R and B
 // work out from them, with the same operations in the same order: a step in the 3x3: (A's weight, A's direction, 1);
 // else (with edgeCrease) a crease texel in the 3x3: (B's weight without the colour contrast, B's direction, 2);
 // else (0, 0, 0, 0). The constants come from the same Rule fields as the world copy's.
-// With tiles (pass_tiles=): the 12x12 flag texels the group reads through TileLoad.
+// With tiles (pass_tiles=): the 12x12 flag texels the group reads are packed into group-shared rows of bits (rows 0..11:
+// step in bits 0..11, crease in bits 16..27; rows 12..23: a kink that is no crease texel), and the sums over the 5x5
+// are bit counts. The flags are 0 or 1 and the sums small whole numbers, so they come out exactly as added one by one.
 static inline std::vector<uint32_t> CreaseMaskModule(const Rule& rule, bool tiles = false) {
     std::vector<uint32_t> m = {0x07230203u, 0x00010000u, 0, 0, 0};
     uint32_t next = 1;
@@ -3161,7 +3300,7 @@ static inline std::vector<uint32_t> CreaseMaskModule(const Rule& rule, bool tile
     emit(OpTypeImage, {tImg, tFloat, 1 /*2D*/, 0, 0, 0, 1 /*sampled*/, 0 /*Unknown*/});
     emit(OpTypeSampledImage, {tSImg, tImg});
     emit(OpTypePointer, {tPS, 0 /*UniformConstant*/, tSImg});
-    emit(OpTypeImage, {tSt, tFloat, 1 /*2D*/, 0, 0, 0, 2 /*storage*/, 1u /*Rgba32f*/});
+    emit(OpTypeImage, {tSt, tFloat, 1 /*2D*/, 0, 0, 0, 2 /*storage*/, 2u /*Rgba16f*/});
     emit(OpTypePointer, {tPSt, 0, tSt});
     emit(OpTypePointer, {tPIn, 1 /*Input*/, tV3u});
     emit(OpVariable, {tPS, fvar, 0});
@@ -3209,8 +3348,38 @@ static inline std::vector<uint32_t> CreaseMaskModule(const Rule& rule, bool tile
             const float v[6] = {w, w * dx, w * dy, w * dx * dx, w * dy * dy, w * dx * dy};
             for (int k = 0; k < 6; ++k) cov[dy + 2][dx + 2][k] = v[k] != 0.0f ? cf(v[k]) : 0;
         }
+    std::map<uint32_t, uint32_t> uc;
+    auto cu = [&](uint32_t v) {
+        auto it = uc.find(v);
+        if (it != uc.end()) return it->second;
+        const uint32_t r = id();
+        emit(OpConstant, {tUint, r, v});
+        return uc[v] = r;
+    };
+    // tiles: each covariance weight as bit masks over the 5x5 (texel (x, y): bit y * 5 + x), one per sign and binary digit
+    struct Plane {
+        uint32_t mask, digit;
+        bool neg;
+    };
+    std::vector<Plane> planes[6];
     TileIds tl;
-    if (tiles) tl = TileDecl(emit, id, ci, tUint, tPIn, lidv, tV4, 12 * 12);
+    if (tiles) {
+        for (int k = 0; k < 6; ++k)
+            for (int neg = 0; neg < 2; ++neg)
+                for (uint32_t d = 0; d < 4; ++d) {
+                    uint32_t mask = 0;
+                    for (int dy = -2; dy <= 2; ++dy)
+                        for (int dx = -2; dx <= 2; ++dx) {
+                            const int w = (3 - abs(dx)) * (3 - abs(dy)), v[6] = {w, w * dx, w * dy, w * dx * dx, w * dy * dy, w * dx * dy};
+                            if ((neg ? -v[k] : v[k]) > 0 && (abs(v[k]) >> d & 1)) mask |= 1u << ((dy + 2) * 5 + dx + 2);
+                        }
+                    if (mask) planes[k].push_back(Plane{cu(mask), cu(d), neg != 0});
+                }
+        for (uint32_t v : {0u, 1u, 5u, 10u, 12u, 15u, 16u, 20u, 31u, 1u << 12, crease ? 0x000E000Eu : 0xEu, 0xEu, 0x00010000u}) cu(v);
+        tl = TileDecl(emit, id, ci, tUint, tPIn, lidv, tUint, 24);
+        for (int v : {64, 128, 144}) ci(v);
+        cu(0x108);
+    }
     emit(OpFunction, {tVoid, main, 0, tFn});
     emit(OpLabel, {id()});
     const uint32_t g = id(), gx = id(), gy = id(), ix = id(), iy = id(), p = id(), si = id(), im = id(), sz = id(), mx = id();
@@ -3224,14 +3393,140 @@ static inline std::vector<uint32_t> CreaseMaskModule(const Rule& rule, bool tile
     emit(OpImage, {tImg, im, si});
     emit(OpImageQuerySizeLod, {tV2i, sz, im, i0});
     emit(OpISub, {tV2i, mx, sz, v1});
-    // (the tile's origin is the group's first pixel: its flag texel is (x, y) + 2, the tile's (0, 0) for x = y = -2)
-    if (tiles) TileLoad(emit, id, ci, tl, lidv, p, im, mx, 0, v0, glsl, tInt, tUint, tBool, tV2i, tV3u, tV4, tFloat, false, 12, 12);
+    auto U2 = [&](uint32_t op, uint32_t a, uint32_t b) {
+        const uint32_t r = id();
+        emit(op, {tUint, r, a, b});
+        return r;
+    };
+    auto I2 = [&](uint32_t op, uint32_t a, uint32_t b) {
+        const uint32_t r = id();
+        emit(op, {tInt, r, a, b});
+        return r;
+    };
+    auto when = [&](uint32_t cond, const std::function<void()>& body) {
+        const uint32_t lDo = id(), lEnd = id();
+        emit(OpSelectionMerge, {lEnd, 0});
+        emit(OpBranchConditional, {cond, lDo, lEnd});
+        emit(OpLabel, {lDo});
+        body();
+        emit(OpBranch, {lEnd});
+        emit(OpLabel, {lEnd});
+    };
+    uint32_t lxu = 0, ly = 0;  // tiles: the pixel's place in the group
+    if (tiles) {
+        // (the tile's origin is the group's first pixel: its flag texel is (x, y) + 2, the tile's (0, 0) for x = y = -2)
+        const uint32_t l = id(), lyu = id(), lx = id(), lv = id(), org = id();
+        emit(OpLoad, {tV3u, l, lidv});
+        emit(OpCompositeExtract, {tUint, lxu = id(), l, 0});
+        emit(OpCompositeExtract, {tUint, lyu, l, 1});
+        emit(OpBitcast, {tInt, lx, lxu});
+        emit(OpBitcast, {tInt, ly = id(), lyu});
+        emit(OpCompositeConstruct, {tV2i, lv, lx, ly});
+        emit(OpISub, {tV2i, org, p, lv});
+        const uint32_t lidx = I2(OpIAdd, I2(OpIMul, ly, ci(8)), lx);
+        auto less = [&](uint32_t a, int n) {
+            const uint32_t c = id();
+            emit(OpSLessThan, {tBool, c, a, ci(n)});
+            return c;
+        };
+        when(less(lidx, 24), [&] {
+            const uint32_t ptr = id();
+            emit(OpAccessChain, {tl.tPE, ptr, tl.sh, lidx});
+            emit(OpStore, {ptr, cu(0)});
+        });
+        emit(OpControlBarrier, {tl.cU2, tl.cU2, tl.cSem});
+        for (int k0 = 0; k0 < 144; k0 += 64) {
+            const uint32_t k = k0 ? I2(OpIAdd, lidx, ci(k0)) : lidx;
+            auto load = [&] {
+                const uint32_t tx = I2(OpSMod, k, ci(12)), ty = I2(OpSDiv, k, ci(12)), tv = id(), pos = id(), pc = id(), t = id(), txu = id();
+                emit(OpCompositeConstruct, {tV2i, tv, tx, ty});
+                emit(OpIAdd, {tV2i, pos, org, tv});
+                emit(OpExtInst, {tV2i, pc, glsl, GlslSClamp, pos, v0, mx});
+                emit(OpImageFetch, {tV4, t, im, pc, ImageOpLod, i0});
+                emit(OpBitcast, {tUint, txu, tx});
+                auto on = [&](uint32_t ch) {
+                    const uint32_t v = id(), c = id();
+                    emit(OpCompositeExtract, {tFloat, v, t, ch});
+                    emit(OpFOrdGreaterThan, {tBool, c, v, fh});
+                    return c;
+                };
+                auto bit = [&](uint32_t c, uint32_t one) {
+                    const uint32_t v = id();
+                    emit(OpSelect, {tUint, v, c, one, cu(0)});
+                    return U2(OpShiftLeftLogical, v, txu);
+                };
+                auto put = [&](uint32_t row, uint32_t bits) {  // most texels have no flag: nothing to do
+                    const uint32_t c = id();
+                    emit(OpINotEqual, {tBool, c, bits, cu(0)});
+                    when(c, [&] {
+                        const uint32_t ptr = id(), old = id();
+                        emit(OpAccessChain, {tl.tPE, ptr, tl.sh, row});
+                        emit(OpAtomicOr, {tUint, old, ptr, tl.cU2, cu(0), bits});
+                    });
+                };
+                uint32_t bits = bit(on(0), cu(1));
+                if (crease) {
+                    const uint32_t cr = on(3), kin = id(), ncr = id(), kn = id();
+                    bits = U2(OpBitwiseOr, bits, bit(cr, cu(0x00010000u)));
+                    put(ty, bits);
+                    emit(OpLogicalOr, {tBool, kin, on(1), on(2)});
+                    emit(OpLogicalNot, {tBool, ncr, cr});
+                    emit(OpLogicalAnd, {tBool, kn, kin, ncr});
+                    put(I2(OpIAdd, ty, ci(12)), bit(kn, cu(1)));
+                } else
+                    put(ty, bits);
+            };
+            if (k0 + 64 > 144) when(less(k, 144), load);
+            else load();
+        }
+        emit(OpControlBarrier, {tl.cU2, tl.cU2, tl.cSem});
+    }
+    // tiles: row j (0..4) of the 5x5 in its lowest 5 bits (crease: from bit 16 on), from the rows at `first`
+    auto row = [&](int j, int first) {
+        const uint32_t ptr = id(), v = id();
+        emit(OpAccessChain, {tl.tPE, ptr, tl.sh, I2(OpIAdd, ly, ci(first + j))});
+        emit(OpLoad, {tUint, v, ptr});
+        return U2(OpShiftRightLogical, v, lxu);
+    };
+    // tiles: the 5x5's 25 bits from the rows' 5 bits at `from`
+    auto field = [&](const uint32_t (&rows)[5], uint32_t from) {
+        uint32_t r = 0;
+        for (uint32_t j = 0; j < 5; ++j) {
+            uint32_t v = from ? U2(OpShiftRightLogical, rows[j], cu(from)) : rows[j];
+            v = U2(OpBitwiseAnd, v, cu(31));
+            if (j) v = U2(OpShiftLeftLogical, v, cu(j * 5));
+            r = r ? U2(OpBitwiseOr, r, v) : v;
+        }
+        return r;
+    };
+    // tiles: covariance sum k of the flags in `bits`
+    auto moment = [&](uint32_t bits, int k) {
+        uint32_t sum[2] = {};
+        for (const Plane& pl : planes[k]) {
+            const uint32_t n = id();
+            emit(OpBitCount, {tUint, n, U2(OpBitwiseAnd, bits, pl.mask)});
+            const uint32_t v = U2(OpShiftLeftLogical, n, pl.digit);
+            uint32_t& s = sum[pl.neg];
+            s = s ? U2(OpIAdd, s, v) : v;
+        }
+        if (sum[1]) sum[0] = U2(OpISub, sum[0], sum[1]);
+        const uint32_t i = id(), r = id();
+        emit(OpBitcast, {tInt, i, sum[0]});
+        emit(OpConvertSToF, {tFloat, r, i});
+        return r;
+    };
+    // tiles: 1 where the pixel's own flag is set, else 0.5 (one next to it is, where this is used)
+    auto weight = [&](uint32_t bits) {
+        const uint32_t c = id(), r = id();
+        emit(OpINotEqual, {tBool, c, U2(OpBitwiseAnd, bits, cu(1u << 12)), cu(0)});
+        emit(OpSelect, {tFloat, r, c, f1, fh});
+        return r;
+    };
     std::map<int, uint32_t> tm;  // the flag texel of (x, y), |x|, |y| <= 2
     auto T = [&](int x, int y) {
         const int k = (y + 8) * 32 + x + 8;
         auto it = tm.find(k);
         if (it != tm.end()) return it->second;
-        if (tiles) return tm[k] = TileRead(emit, id, ci, tl, tInt, tV4, (y + 2) * 12 + x + 2);
         const uint32_t q = id(), qc = id(), t = id();
         emit(OpIAdd, {tV2i, q, p, cv(x + 2, y + 2)});
         emit(OpExtInst, {tV2i, qc, glsl, GlslSClamp, q, v0, mx});
@@ -3319,9 +3614,16 @@ static inline std::vector<uint32_t> CreaseMaskModule(const Rule& rule, bool tile
     // P: a step in the 3x3? (and, with creases, a crease texel in the 3x3): the 9 flag texels around p. Then, as in the
     // world copy, only the branch the pixel takes is worked out (A or B, from the 5x5); every other pixel stores zeros.
     // Values made in a branch serve only that branch: the memos are reset to P's before each.
-    const uint32_t stepNear = B2(OpFOrdGreaterThanEqual, G2(GlslFMax, St(0, 0), max8(St)), fh);
-    uint32_t kinNear = 0, cnb = 0;
-    if (crease) {
+    uint32_t stepNear = 0, kinNear = 0, cnb = 0, rows[5] = {};
+    if (tiles) {
+        for (int j = 0; j < 5; ++j) rows[j] = row(j, 0);
+        const uint32_t near3 = U2(OpBitwiseOr, U2(OpBitwiseOr, rows[1], rows[2]), rows[3]);
+        stepNear = B2(OpINotEqual, U2(OpBitwiseAnd, near3, cu(0xE)), cu(0));
+        if (crease) kinNear = B2(OpINotEqual, U2(OpBitwiseAnd, near3, cu(0x000E000E)), cu(0));  // (read where no step is)
+    } else {
+        stepNear = B2(OpFOrdGreaterThanEqual, G2(GlslFMax, St(0, 0), max8(St)), fh);
+    }
+    if (crease && !tiles) {
         cnb = max8(Cr);
         kinNear = B2(OpFOrdGreaterThan, G2(GlslFMax, Cr(0, 0), cnb), f0);
     }
@@ -3332,10 +3634,16 @@ static inline std::vector<uint32_t> CreaseMaskModule(const Rule& rule, bool tile
     emit(OpBranchConditional, {stepNear, lA, lN});
     // A: weight 1 on a step, 0.5 next to one, along the steps' major axis
     emit(OpLabel, {lA});
-    uint32_t smA[6] = {};
-    covs(St, smA);
+    uint32_t smA[6] = {}, wgt = 0;
+    if (tiles) {
+        const uint32_t b = field(rows, 0);
+        for (int k = 0; k < 6; ++k) smA[k] = moment(b, k);
+        wgt = weight(b);
+    } else {
+        covs(St, smA);
+        wgt = G2(GlslFMax, St(0, 0), F2(OpFMul, max8(St), fh));
+    }
     const Axis axA = axis(smA);
-    const uint32_t wgt = G2(GlslFMax, St(0, 0), F2(OpFMul, max8(St), fh));
     const uint32_t mA = F2(OpFMul, F2(OpFMul, G3(GlslSmoothStep, cC0, cC1, axA.coh), wgt), cK);
     emit(OpBranch, {lM});
     // not A: B where a crease texel is in the 3x3, else zeros
@@ -3348,10 +3656,19 @@ static inline std::vector<uint32_t> CreaseMaskModule(const Rule& rule, bool tile
         emit(OpBranchConditional, {kinNear, lB, lM2});
         emit(OpLabel, {lB});
         // B: the crease blur's weight without its colour contrast
-        const uint32_t cwgt = G2(GlslFMax, Cr(0, 0), F2(OpFMul, cnb, fh));
-        uint32_t cs[6] = {}, rs = 0;
-        covs(Cr, cs);
-        for (int y = 0; y < 5; ++y)
+        uint32_t cs[6] = {}, rs = 0, cwgt = 0;
+        if (tiles) {
+            const uint32_t b = field(rows, 16);
+            for (int k = 0; k < 6; ++k) cs[k] = moment(b, k);
+            cwgt = weight(b);
+            uint32_t kin[5];
+            for (int j = 0; j < 5; ++j) kin[j] = row(j, 12);
+            rs = moment(field(kin, 0), 0);
+        } else {
+            cwgt = G2(GlslFMax, Cr(0, 0), F2(OpFMul, cnb, fh));
+            covs(Cr, cs);
+        }
+        for (int y = 0; y < 5 && !tiles; ++y)
             for (int x = 0; x < 5; ++x) {
                 const uint32_t kk = F2(OpFMul, G2(GlslFMax, Kin(0, x - 2, y - 2), Kin(1, x - 2, y - 2)), F2(OpFSub, f1, Cr(x - 2, y - 2)));
                 const uint32_t t = F2(OpFMul, kk, cov[y][x][0]);

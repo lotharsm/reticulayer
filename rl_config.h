@@ -182,8 +182,20 @@ static int g_gpuTiming = 0;  // gpu_timing=N (debug): every N seconds one frame'
 // colour (RGBA16 unorm), aux RG8 (the depth texel at R, the alpha an opaque pixel stores).
 // Every other draw keeps the patched twin. When copies go: SpTouch, SpPresent.
 static bool g_spCache = false;
+// picture_cache=1: the same for pictures (upscale= shaders, #15) from kPicMin texels: the upscale twin's result per picture,
+// scale and blending, RGBA8. The draw reads it with the game's own pipeline. The neighbourhood's screen is some 100 such
+// pictures that never change.
+static bool g_picCache = false;
+// sprite_quick=1 (debug): the sprite shaders' short ways for empty and for opaque pixels (spvpatch::Rule::quick). Same
+// image. No gain with AMD's Windows driver (RX 580: floors 1.86 -> 2.15 ms), which skips empty pixels by itself.
+static int g_quick = 0;
+static const uint32_t kPicMin = 64 * 64;
+static uint64_t g_picCopyReads = 0;  // per report
+enum : uint64_t { kSpPremul = 1, kSpStraight = 2 };  // in place of a picture's depth texture: how it is blended
+static bool SpIsPicture(uint64_t dep) { return dep == kSpPremul || dep == kSpStraight; }
 struct SpCopy {
-    uint64_t col = 0, dep = 0;   // the colour and depth textures
+    uint64_t col = 0, dep = 0;   // the colour and depth textures (a picture: its blending)
+    uint32_t n = 2;              // images: 2, a picture 1
     uint32_t k = 0, w = 0, h = 0;  // scale; the copy's size
     VkImage img[2] = {};           // the colour copy, the aux copy
     VkDeviceMemory mem[2] = {};
@@ -215,10 +227,12 @@ static std::unordered_map<uint64_t, VkPipeline> g_spReadPipe;  // game #26 pipel
 static VkPipeline g_spBakePipe = VK_NULL_HANDLE;
 static VkPipelineLayout g_spBakeLayout = VK_NULL_HANDLE;
 static VkDescriptorSetLayout g_spBakeDsl = VK_NULL_HANDLE;
-static VkRenderPass g_spRp = VK_NULL_HANDLE;
+static VkRenderPass g_spRp = VK_NULL_HANDLE, g_spPicRp = VK_NULL_HANDLE;
+static VkPipeline g_spPicPipe[2] = {};  // the pictures' bakes: premultiplied, straight
 static VkSampler g_spSampler = VK_NULL_HANDLE;
 static VkBuffer g_spVb = VK_NULL_HANDLE;
 static VkDeviceMemory g_spVbMem = VK_NULL_HANDLE;
+static bool g_spVbReady = false;  // everything SpShared makes is there
 // the phase gate (copy texels): a draw reads a copy only when its pixel centres sit this close to the copy's texel
 // centres. It must stay well below the patched shader's tie bias (Rule::tieBiasX/Y, at least 5e-4 texel on each axis): the
 // bias, not the draw's own offset, then decides every tie, in the twin and the bake alike
@@ -323,7 +337,11 @@ struct DepthTwin {
 static std::unordered_map<uint64_t, DepthTwin> g_worldDepthPipe;   // game #15 pipeline -> twin that reads the depth too
 static std::unordered_map<uint64_t, VkPipelineLayout> g_edLayouts;  // game pipeline layout -> it plus the depth set
 static VkDescriptorSetLayout g_edDsl = VK_NULL_HANDLE;
-static VkSampler g_edSampler = VK_NULL_HANDLE;
+// world copies in a row without a usable depth copy. The first frames of a lot have none yet: they keep the game's
+// pipeline, as edge AA without the passes' images costs far more than with them (40 instead of 5 ms on a small GPU)
+static uint32_t g_edMissed = 0;
+static const uint32_t kEdMissMax = 30;
+static VkSampler g_edSampler = VK_NULL_HANDLE, g_edLinear = VK_NULL_HANDLE;
 // crease_flags=1 (with edge_depth): the depth flags (steps, kinks, crease texels) come from a flag image that a compute
 // pass fills once per depth copy, right after it (spvpatch::DepthFlagsModule), instead of being worked out per pixel
 // from the depth by the world copy (spvpatch::Rule::edFlags). Same image, less work.
@@ -334,17 +352,17 @@ static VkPipeline g_fgPipe = VK_NULL_HANDLE;
 static uint64_t g_fgPasses = 0, g_fgSkipped = 0;
 // edge_aa_prepass=1 (16-bit products), with edge_depth: edge_aa's Sobel products come from a products image
 // that a compute pass fills from the world image once per depth copy (spvpatch::EdgeProductsModule), instead of 25 Sobels
-// over 49 colour texels per pixel in the world copy (spvpatch::Rule::eaPre). The pixels stay
-// within 1 level.
+// over 49 colour texels per pixel in the world copy (spvpatch::Rule::eaPre), which also reads the world image through a
+// linear sampler then. The pixels stay within 2 levels.
 static bool g_eaPrepass = false;
 static VkDescriptorSetLayout g_ppDsl = VK_NULL_HANDLE;  // the products pass: the world image (binding 0), the products (binding 1)
 static VkPipelineLayout g_ppLayout = VK_NULL_HANDLE;
 static VkPipeline g_ppPipe = VK_NULL_HANDLE;
 static uint64_t g_ppPasses = 0, g_ppSkipped = 0;
-// crease_mask=1 (32-bit), with crease_flags: each pixel's branch (depth-edge blur or crease blur), weight
+// crease_mask=1 (16-bit), with crease_flags: each pixel's branch (depth-edge blur or crease blur), weight
 // (the crease blur's without its colour contrast) and direction come from a mask image that a compute pass fills from
 // the flag image right after the flag pass (spvpatch::CreaseMaskModule), so the world copy runs a blur only where its
-// weight is above 0 (spvpatch::Rule::ecMask). Same image.
+// weight is above 0 (spvpatch::Rule::ecMask). The pixels stay within 1 level.
 static bool g_creaseMask = false;
 static VkDescriptorSetLayout g_mkDsl = VK_NULL_HANDLE;  // the mask pass: the flags (binding 0), the mask (binding 1)
 static VkPipelineLayout g_mkLayout = VK_NULL_HANDLE;
@@ -479,10 +497,11 @@ static const wchar_t kDefEdgeCrease[] = L"1";   // edge_crease (creases from the
 // edge_skip_1x (built in): world edge filters off where the game draws at 1x: 1080p fences crisp
 // upscale_branch (built in): skip the upscale filter where not magnified; same image, less GPU time
 // edge_defer_copy (built in): the depth copy recorded late, dropped when the world pass repeats; same image
-// crease_mask (built in): blur branches and weights from a compute pass, 32-bit; same image
+// crease_mask (built in): blur branches and weights from a compute pass, 16-bit
 // crease_flags (built in): depth flags from a compute pass; same image, less GPU time
 // pass_tiles (built in): flag and mask passes read through group-shared tiles; same image
 // sprite_cache (built in): #26 copies per texture, 16-bit; tie bias
+// picture_cache (built in): still pictures enlarged once, 8-bit
 // edge_off_skip (built in): no depth copy or passes with the override off; same image
 static const wchar_t kDefSeamBlend[] = L"21 22 26 27 28";  // seam_blend on floors, walls and objects
 static const wchar_t kDefTextRedraw[] = L"1";            // UI text redrawn from Comic Relief at the UI scale
@@ -715,7 +734,7 @@ static void LoadConfig() {
             }
             if (g_creaseFlags) text += ", depth flags from a compute pass";
             if (g_eaPrepass) text += ", edge AA products from a compute pass (16-bit)";
-            if (g_creaseMask) text += ", blur weights from a compute pass (32-bit)";
+            if (g_creaseMask) text += ", blur weights from a compute pass (16-bit)";
             if (g_passTiles && (g_creaseFlags || g_creaseMask)) text += ", the flag and mask passes reading through group tiles";
             if (g_edDefer) text += ", the depth copy recorded late (dropped when the world pass repeats)";
             if (g_edOffSkip) text += ", the depth copy and its passes left out while the override is off";
@@ -777,6 +796,10 @@ static void LoadConfig() {
         g_spCache = ini.On(L"sprite_cache");
         if (g_spCache) LogC("sprite cache: #26 copies per texture (16-bit colour)");
         if (g_spCache) LogC("sprite cache: tie bias %g %g texels", spvpatch::Rule{}.tieBiasX, spvpatch::Rule{}.tieBiasY);
+        g_quick = ini.Dbg(L"sprite_quick", 3) & 3;
+        if (g_quick) LogC("sprite shaders: short ways for%s%s pixels (debug)", g_quick & 1 ? " empty" : "", g_quick & 2 ? " opaque" : "");
+        g_picCache = ini.On(L"picture_cache");
+        if (g_picCache) LogC("picture cache: #15 pictures enlarged once");
         if (g_frameStats) text += "; DEBUG frame stats (once a second)";
         wchar_t sb[256] = {};
         ini.Fix(L"panel_scale_skip", L"", sb);  // test only: <W>x<H> ... left alone

@@ -127,6 +127,14 @@ submitted. Every other draw keeps the twin. A copy is dropped when either textur
 after 600 frames without a draw. Fixed tie-breaking in the patched shader (`Rule::tieBias`) makes the twin and the bake
 decide texel ties the same way. Details: `rl_spcache.h`.
 
+### Picture cache (`picture_cache`, `#15`)
+
+The same idea for pictures: the neighbourhood, the loading screens and the large pictures of the menus stand still, but
+the upscale filter worked them out again in every frame. A picture of at least 4,096 texels that is drawn at a whole
+scale on exact pixel positions is enlarged once into an 8-bit copy, and later draws read the copy with the game's own
+shader. Differences to the filter: at most 1 of 255 levels. A screen of 103 pictures at 3840x2160 takes 5.9 ms instead
+of 23.8 ms (Radeon RX 580, test harness). Copies are made and dropped as the sprite cache's are.
+
 ### Pictures and UI (`#15`)
 
 - **Upscale** (`upscale`): `#15` draws that magnify their texture (a screen pixel spans less than 0.8 texels, i.e.
@@ -172,20 +180,27 @@ instead, which runs the edge filters. The UI is drawn afterwards and is not touc
   `edge_skip_1x` below, they stay in the alpha: at most 2 of 255 levels in a copy that blends.)
 
 `edge_depth` needs `edge_aa`; `edge_crease`, seam blend and hole fill need `edge_depth`. The rest of this list does not
-change the image, only the work it takes:
+change the image beyond the rounding named, only the work it takes:
 
 - **Depth flags pass** (`crease_flags`): a compute pass after each depth copy (`spvpatch::DepthFlagsModule`) stores per
   texel whether it is a depth step, a kink or a crease texel. The world copy reads those flags instead of working them
   out from the depth per pixel.
 - **Products pass** (`edge_aa_prepass`): a compute pass (`spvpatch::EdgeProductsModule`) stores edge AA's gradient
-  products per texel in a 16-bit image, instead of 25 gradient computations per pixel.
+  products per texel in a 16-bit image, weighted by their energy, instead of 25 gradient computations per pixel. The
+  world copy sums them with 9 linear samples, and takes the samples along the edge with a linear sampler too (one read
+  instead of four), only where the pixel changes. At most 2 of 255 levels from the unabridged filter.
 - **Mask pass** (`crease_mask`): a compute pass after the flag pass (`spvpatch::CreaseMaskModule`) stores each pixel's
-  blur branch, weight and direction, so the world copy runs a blur only where its weight is above zero.
-- **Tiles** (`pass_tiles`): the flag and mask passes load each 8x8 group's texels once into group-shared memory.
+  blur branch, weight and direction in a 16-bit image, so the world copy runs a blur only where its weight is above
+  zero.
+- **Tiles** (`pass_tiles`): the flag and mask passes load each 8x8 group's texels once into group-shared memory. The
+  mask pass keeps its flags there as rows of bits, 24 numbers in all, and sums by counting bits.
 - **Deferred copy** (`edge_defer_copy`): the depth copy and its passes are recorded as late as possible, and dropped
   when the same world pass begins again first (with a pie menu open the game draws the world pass twice per frame).
 - **Off skip** (`edge_off_skip`): while the filters are off (Ctrl+F11 or `enabled=0`) the depth copy and its passes are
   not recorded at all.
+- **First frames**: a lot's first frames have no depth copy yet. For up to 30 world copies in a row they keep the game's
+  own pipeline, as working everything out per pixel there costs several times the passes. Without a depth copy for
+  longer than that, edge AA runs that way.
 - **1x skip** (`edge_skip_1x`): where the game's UI text is measured at 1x (a 1080-line screen), the world copy keeps
   the game's own pipeline. The filters' reach is made for the game's 2x and 3x and would blur 1x art. While no scale
   has been measured yet the filters run.
@@ -361,11 +376,11 @@ under `Downloads` and `GameData\UserObjects` once per session and looks for the 
 the icon: a mean difference below 12 of 255 and no 5x5 patch off by 30 or more. Tried on the 122 icons that the
 game's own `Downloads` folder has, 66 pass; the others would keep the filter.
 
-All of this runs on a thread of its own, below normal priority, which exists only while there is work: about 15 ms per
-icon at 3x. Until an icon is ready, the filter draws it. The `Downloads` files are read one at a time while no other
-icon waits. A drawing is kept by the icon's content and scale, so opening a catalog again, or a new image of the same
-icon, does not draw it again; above 32 MB (about 340 icons at 3x) those not shown for longest are dropped. An icon that
-cannot be drawn is tried once.
+All of this runs on up to four threads of its own, below normal priority, which exist only while there is work: about 5
+ms per icon at 3x, about 35 ms for a page of 20. Until an icon is ready, the filter draws it. The `Downloads` files are
+read one at a time by one of the threads while no other icon waits. A drawing is kept by the icon's content and scale,
+so opening a catalog again, or a new image of the same icon, does not draw it again; above 32 MB (about 340 icons at 3x)
+those not shown for longest are dropped. An icon that cannot be drawn is tried once.
 
 Not in the list: 42 Buy icons (most belong to small objects whose pictures are no larger than the icon), five fences and
 the plain wall. The icons of the expansion packs' floors and wallpapers are not `BMP_` chunks: the game draws them
@@ -582,9 +597,10 @@ game's bytes. Measured 2026-12-13 at 4K on the Mayer lot (zooming across all lev
 
 The three proxy keys and `ui_redraw` (the import that loads the mouse cursors) are the only ones that change the game's
 own code or memory. Debug keys, off unless set to a number other than 0 and not in the shipped ini: `gpu_timing` (one
-frame's GPU time per draw kind and pass, every 3 s), `frame_stats` (frame rate and frame times once a second) and, read
-by the proxy, `fast_sprites_check` (every sprite compared with the game's conversion) and `cursor_size` (the mouse
-cursors drawn at this size, 33 to 256).
+frame's GPU time per draw kind and pass, every 3 s), `frame_stats` (frame rate and frame times once a second),
+`sprite_quick` (the sprite shaders leave early where a pixel is empty, and take a shorter way where it is opaque: the
+same image, but slower with AMD's Windows driver) and, read by the proxy, `fast_sprites_check` (every sprite compared
+with the game's conversion) and `cursor_size` (the mouse cursors drawn at this size, 33 to 256).
 
 Ctrl+F11 (while a game window has the focus) switches every feature below except `panel_scale`, the three swapchain
 images, the proxy features and the debug keys. Ctrl+F9 logs the next frame's render passes and draws as `seq` lines.
@@ -608,6 +624,7 @@ the feature's full value (shader lists, strengths, fixed values); a missing key 
 | `seam_blend` | seam marks and seam blend | `outline`, `edge_depth`, dual-source blending |
 | `hole_fill` | hole marks and hole fill | `outline`, `edge_depth`, dual-source blending |
 | `sprite_cache` | `#26` copies per texture | `smooth`, `outline` |
+| `picture_cache` | copies of enlarged pictures | `upscale` |
 | `upscale` | FSR 1 on magnified 2D draws | |
 | `upscale_sharp` | sharpen after EASU | `upscale` |
 | `upscale_soft` | edges towards bilinear | `upscale` |
@@ -703,7 +720,7 @@ The layer is one translation unit: `reticulayer.cpp` holds the Vulkan hooks and 
 | `rl_edge.h` | the world copy's edge filters and their passes |
 | `rl_text.h` | the font atlas and picture twins |
 | `rl_panel.h` | `panel_scale` |
-| `rl_spcache.h` | `sprite_cache` |
+| `rl_spcache.h` | `sprite_cache`, `picture_cache` |
 | `rl_gputiming.h` | `gpu_timing` |
 | `rl_debug.h` | Ctrl+F9 logging and vertex dumps |
 | `spvpatch.h` | the SPIR-V patcher and the compute passes |

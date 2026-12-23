@@ -63,7 +63,7 @@ static bool FastCopy(void* dst, const void* src, size_t n) {
     }
 }
 
-static bool TrackUploads() { return g_redraw || g_panelScale || g_spCache; }
+static bool TrackUploads() { return g_redraw || g_panelScale || g_spCache || g_picCache; }
 
 // a pipeline's vertex position (its first 2-4 float attribute; *posN: 2 or 3 floats of it are read) and uv (the next
 // 2-float attribute); -1 = none

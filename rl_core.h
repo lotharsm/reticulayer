@@ -466,10 +466,10 @@ static const char* MakeImage(DeviceData* dd, MemKind kind, const VkImageCreateIn
     return nullptr;
 }
 
-// a sampler of the layer's own: nearest, clamped to the edge (null if it cannot be made)
-static bool NearestSampler(DeviceData* dd, VkSampler* s) {
+// a sampler of the layer's own: nearest or linear, clamped to the edge (null if it cannot be made)
+static bool ClampSampler(DeviceData* dd, VkSampler* s, VkFilter filter = VK_FILTER_NEAREST) {
     VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-    sci.magFilter = sci.minFilter = VK_FILTER_NEAREST;
+    sci.magFilter = sci.minFilter = filter;
     sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
     sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     if (dd->CreateSampler(dd->device, &sci, nullptr, s) == VK_SUCCESS) return true;

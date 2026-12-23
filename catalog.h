@@ -4,7 +4,7 @@
 // The game's makers got it by shrinking the object's pictures of the closest zoom. Those are in the same file, so this
 // does the same again with less shrinking. caticons.h says for each icon of the game which pictures make it and where
 // they lie (numbers only); objects in the Downloads folder are tried the usual way (Usual) and kept if they fit.
-// Everything here runs on a thread of its own (Post), so the game never waits for it.
+// Everything here runs on up to four threads of its own (Post), so the game never waits for it.
 //
 // An icon's line: its file (archive|file, or a loose file; |file: in the archive of the line above), the BMP_ chunk's
 // number, its Signature, how it is put together, and where that lies on the icon: the scale, then the left and top edge,
@@ -20,6 +20,7 @@
 #include <atomic>
 #include <climits>
 #include <deque>
+#include <emmintrin.h>
 #include <memory>
 
 namespace ct {
@@ -278,26 +279,45 @@ static bool Compose(const File& f, int icon, const How& how, Image& o) {
 
 // s, scaled by (zx, zy) with its corner at (x, y), averaged over each of W x H pixels
 static std::vector<float> Place(const Image& s, float zx, float zy, float x, float y, int W, int H) {
-    auto weights = [](int n, int N, float z, float at) {  // per target pixel: (source pixel, share of the target pixel)
-        std::vector<std::vector<std::pair<int, float>>> r(N);
-        for (int i = 0; i < N; ++i) {
-            const float a = std::max(0.0f, (i - at) / z), b = std::min((float)n, (i + 1 - at) / z);
-            for (int k = (int)a; k < n && k < b; ++k) {
-                const float q = (std::min(b, k + 1.0f) - std::max(a, (float)k)) * z;
-                if (q > 0) r[i].push_back({k, q});
+    struct Shares {  // of target pixel i: the source pixels from first[i] on, share[from[i]] to share[from[i + 1] - 1]
+        std::vector<int> first, from;
+        std::vector<float> share;
+        Shares(int n, int N, float z, float at) : first(N), from(N + 1) {
+            for (int i = 0; i < N; ++i) {
+                const float a = std::max(0.0f, (i - at) / z), b = std::min((float)n, (i + 1 - at) / z);
+                first[i] = (int)a;
+                for (int k = (int)a; k < n && k < b; ++k) {
+                    const float q = (std::min(b, k + 1.0f) - std::max(a, (float)k)) * z;
+                    if (q > 0) share.push_back(q);
+                    else if ((int)share.size() == from[i]) ++first[i];
+                }
+                from[i + 1] = (int)share.size();
             }
         }
-        return r;
     };
-    const auto wx = weights(s.w, W, zx, x), wy = weights(s.h, H, zy, y);
-    std::vector<float> t((size_t)W * s.h * 4), o((size_t)W * H * 4);
-    for (int j = 0; j < s.h; ++j)
-        for (int i = 0; i < W; ++i)
-            for (auto& q : wx[i])
-                for (int e = 0; e < 4; ++e) t[((size_t)j * W + i) * 4 + e] += s.d[((size_t)j * s.w + q.first) * 4 + e] * q.second;
+    const Shares wx(s.w, W, zx, x), wy(s.h, H, zy, y);
+    int x0 = 0, x1 = W;  // the target columns s reaches
+    while (x0 < x1 && wx.from[x0 + 1] == wx.from[x0]) ++x0;
+    while (x1 > x0 && wx.from[x1] == wx.from[x1 - 1]) --x1;
+    std::vector<float> t((size_t)W * 4), o((size_t)W * H * 4);
+    int done = -1;  // (a source row at the border of two target rows counts in both)
     for (int j = 0; j < H; ++j)
-        for (auto& q : wy[j])
-            for (int i = 0; i < W * 4; ++i) o[(size_t)j * W * 4 + i] += t[(size_t)q.first * W * 4 + i] * q.second;
+        for (int k = wy.from[j]; k < wy.from[j + 1]; ++k) {
+            const int row = wy.first[j] + k - wy.from[j];
+            if (row != done) {
+                const float* const from = &s.d[(size_t)row * s.w * 4];
+                for (int i = x0; i < x1; ++i) {
+                    __m128 v = _mm_setzero_ps();
+                    const float* p = from + (size_t)wx.first[i] * 4;
+                    for (int q = wx.from[i]; q < wx.from[i + 1]; ++q, p += 4) v = _mm_add_ps(v, _mm_mul_ps(_mm_loadu_ps(p), _mm_set1_ps(wx.share[q])));
+                    _mm_storeu_ps(&t[(size_t)i * 4], v);
+                }
+                done = row;
+            }
+            float* const to = &o[(size_t)j * W * 4];
+            const __m128 w = _mm_set1_ps(wy.share[k]);
+            for (int i = x0; i < x1; ++i) _mm_storeu_ps(to + i * 4, _mm_add_ps(_mm_loadu_ps(to + i * 4), _mm_mul_ps(_mm_loadu_ps(&t[(size_t)i * 4]), w)));
+        }
     return o;
 }
 
@@ -324,42 +344,74 @@ static void Between(const std::vector<float>& c, float u, float v, float* o) {
     }
 }
 
-// the same along the edges in it: FSR 1's enlargement (EASU), as the upscale filter does on the GPU, 30 % of it plain
-static void Along(const Cell& c, float u, float v, float* o) {
-    const int fx = (int)floorf(u), fy = (int)floorf(v);
-    const float ax = u - fx, ay = v - fy;
-    auto at = [&](int i, int j) { return &c[(std::min(std::max(fy + j, 0), kN - 1) * kN + std::min(std::max(fx + i, 0), kN - 1)) * 3]; };
-    auto lum = [&](int i, int j) { const float* p = at(i, j); return (p[0] * 0.5f + p[1] + p[2] * 0.5f) / 255; };
-    float dx = 0, dy = 0, len = 0;
-    for (int k = 0; k < 4; ++k) {
-        const int i = k & 1, j = k >> 1;
-        const float w = (i ? ax : 1 - ax) * (j ? ay : 1 - ay), m = lum(i, j);
-        auto axis = [&](float lo, float hi, float& d) {
-            const float most = std::max(fabsf(hi - m), fabsf(m - lo)), l = most > 0 ? std::min(1.0f, fabsf(hi - lo) / most) : 0;
-            d += (hi - lo) * w, len += l * l * w;
-        };
-        axis(lum(i - 1, j), lum(i + 1, j), dx), axis(lum(i, j - 1), lum(i, j + 1), dy);
-    }
-    const float q = dx * dx + dy * dy;
-    if (q < 1 / 32768.0f) dx = 1, dy = 0;
-    else dx /= sqrtf(q), dy /= sqrtf(q);
-    len = len * len / 4;
-    const float sx = 1 + (1 / std::max(fabsf(dx), fabsf(dy)) - 1) * len, sy = 1 - 0.5f * len, lobe = 0.5f + (0.25f - 0.04f - 0.5f) * len;
-    float sum[3] = {}, all = 0;
-    for (int j = -1; j <= 2; ++j)
-        for (int i = -1; i <= 2; ++i) {
-            if ((i == -1 || i == 2) && (j == -1 || j == 2)) continue;
-            const float x = i - ax, y = j - ay, a = (x * dx + y * dy) * sx, b = (-x * dy + y * dx) * sy;
-            const float d = std::min(a * a + b * b, 1 / lobe), wb = 0.4f * d - 1, wa = lobe * d - 1;
-            const float w = (25 / 16.0f * wb * wb - 9 / 16.0f) * wa * wa;
-            for (int e = 0; e < 3; ++e) sum[e] += at(i, j)[e] * w;
-            all += w;
+// a cell to enlarge: its texels with 2 more on every side (as its edge), four values each (the last one unused), their
+// brightness, and whether all the texels Along reads around one have the same colour
+struct Wide {
+    static const int kW = kN + 4;
+    std::vector<float> c, lum;
+    std::vector<uint8_t> flat;
+    explicit Wide(const Cell& s) : c(kW * kW * 4), lum(kW * kW), flat(kW * kW) {
+        auto edge = [](int k) { return std::min(std::max(k - 2, 0), kN - 1); };
+        for (int i = 0; i < kW * kW; ++i) {
+            const float* p = &s[(edge(i / kW) * kN + edge(i % kW)) * 3];
+            for (int e = 0; e < 3; ++e) c[i * 4 + e] = p[e];
+            lum[i] = (p[0] * 0.5f + p[1] + p[2] * 0.5f) / 255;
         }
-    for (int e = 0; e < 3; ++e) {
-        const float p[4] = {at(0, 0)[e], at(1, 0)[e], at(0, 1)[e], at(1, 1)[e]};
-        const float s = std::min(std::max({p[0], p[1], p[2], p[3]}), std::max(std::min({p[0], p[1], p[2], p[3]}), sum[e] / all));
-        o[e] = s * 0.7f + ((p[0] * (1 - ax) + p[1] * ax) * (1 - ay) + (p[2] * (1 - ax) + p[3] * ax) * ay) * 0.3f;
+        for (int y = 1; y + 2 < kW; ++y)
+            for (int x = 1; x + 2 < kW; ++x) {
+                bool same = true;
+                for (int j = -1; j <= 2 && same; ++j)
+                    for (int i = -1; i <= 2 && same; ++i) same = !memcmp(&c[((y + j) * kW + x + i) * 4], &c[(y * kW + x) * 4], 12);
+                flat[y * kW + x] = same;
+            }
     }
+};
+
+// c at (u, v), in texels from the middle of the first, along the edges in it: FSR 1's enlargement (EASU), as the upscale
+// filter does on the GPU, 30 % of it plain
+static void Along(const Wide& c, float u, float v, float* o) {
+    const int fx = (int)floorf(u), fy = (int)floorf(v), at = (fy + 2) * c.kW + fx + 2;
+    const float ax = u - fx, ay = v - fy;
+    const __m128 p0 = _mm_loadu_ps(&c.c[at * 4]), p1 = _mm_loadu_ps(&c.c[at * 4 + 4]);
+    const __m128 p2 = _mm_loadu_ps(&c.c[(at + c.kW) * 4]), p3 = _mm_loadu_ps(&c.c[(at + c.kW) * 4 + 4]);
+    const __m128 X = _mm_set1_ps(ax), Y = _mm_set1_ps(ay), rx = _mm_set1_ps(1 - ax), ry = _mm_set1_ps(1 - ay);
+    const __m128 plain = _mm_add_ps(_mm_mul_ps(_mm_add_ps(_mm_mul_ps(p0, rx), _mm_mul_ps(p1, X)), ry),
+                                    _mm_mul_ps(_mm_add_ps(_mm_mul_ps(p2, rx), _mm_mul_ps(p3, X)), Y));
+    __m128 s = p0;
+    if (!c.flat[at]) {
+        const float* const l = &c.lum[at];
+        float dx = 0, dy = 0, len = 0;
+        for (int k = 0; k < 4; ++k) {
+            const int i = k & 1, j = k >> 1;
+            const float *const q = l + j * c.kW + i, m = *q, w = (i ? ax : 1 - ax) * (j ? ay : 1 - ay);
+            auto axis = [&](float lo, float hi, float& d) {
+                const float most = std::max(fabsf(hi - m), fabsf(m - lo)), n = most > 0 ? std::min(1.0f, fabsf(hi - lo) / most) : 0;
+                d += (hi - lo) * w, len += n * n * w;
+            };
+            axis(q[-1], q[1], dx), axis(q[-c.kW], q[c.kW], dy);
+        }
+        const float q = dx * dx + dy * dy;
+        if (q < 1 / 32768.0f) dx = 1, dy = 0;
+        else dx /= sqrtf(q), dy /= sqrtf(q);
+        len = len * len / 4;
+        const float sx = 1 + (1 / std::max(fabsf(dx), fabsf(dy)) - 1) * len, sy = 1 - 0.5f * len, lobe = 0.5f + (0.25f - 0.04f - 0.5f) * len;
+        __m128 sum = _mm_setzero_ps();
+        float all = 0;
+        for (int j = -1; j <= 2; ++j)
+            for (int i = -1; i <= 2; ++i) {
+                if ((i == -1 || i == 2) && (j == -1 || j == 2)) continue;
+                const float x = i - ax, y = j - ay, a = (x * dx + y * dy) * sx, b = (-x * dy + y * dx) * sy;
+                const float d = std::min(a * a + b * b, 1 / lobe), wb = 0.4f * d - 1, wa = lobe * d - 1;
+                const float w = (25 / 16.0f * wb * wb - 9 / 16.0f) * wa * wa;
+                sum = _mm_add_ps(sum, _mm_mul_ps(_mm_loadu_ps(&c.c[(at + j * c.kW + i) * 4]), _mm_set1_ps(w)));
+                all += w;
+            }
+        const __m128 lo = _mm_min_ps(_mm_min_ps(p0, p1), _mm_min_ps(p2, p3)), hi = _mm_max_ps(_mm_max_ps(p0, p1), _mm_max_ps(p2, p3));
+        s = _mm_min_ps(hi, _mm_max_ps(lo, _mm_div_ps(sum, _mm_set1_ps(all))));
+    }
+    float r[4];
+    _mm_storeu_ps(r, _mm_add_ps(_mm_mul_ps(s, _mm_set1_ps(0.7f)), _mm_mul_ps(plain, _mm_set1_ps(0.3f))));
+    for (int e = 0; e < 3; ++e) o[e] = r[e];
 }
 
 struct Spot { float z, x, y; };  // where the full-size picture lies on the icon
@@ -405,15 +457,27 @@ static void Mix(const uint8_t* src, bool bgr, float sc, Image s, const Spot& at,
         }
         // the icon without the object: what it covers takes the nearest free texel (this keeps a shadow on the ground)
         Cell back = icon;
+        std::vector<int> left(kN * kN, -1), right(kN * kN, -1);  // the nearest free texel of the row on each side
+        for (int y = 0; y < kN; ++y)
+            for (int x = 0; x < kN; ++x) {
+                const int i = y * kN + x, k = y * kN + kN - 1 - x;
+                left[i] = low[i * 4 + 3] <= 0.03f ? i : x ? left[i - 1] : -1;
+                right[k] = low[k * 4 + 3] <= 0.03f ? k : x ? right[k + 1] : -1;
+            }
         for (int i = 0; i < kN * kN; ++i) {
             if (!own && low[i * 4 + 3] <= 0.03f) continue;
             int best = 0, dist = INT_MAX;  // (none free, or own: the corner's)
-            for (int j = 0; !own && j < kN * kN; ++j) {
-                const int dy = j / kN - i / kN, dx = j % kN - i % kN;
-                if (low[j * 4 + 3] <= 0.03f && dx * dx + dy * dy < dist) dist = dx * dx + dy * dy, best = j;
-            }
+            for (int r = 0; !own && r < kN && r * r <= dist; ++r)  // rows further and further away; of equally near ones the first
+                for (int y : {i / kN - r, i / kN + r}) {
+                    if (y < 0 || y >= kN) continue;
+                    for (int j : {left[y * kN + i % kN], right[y * kN + i % kN]}) {
+                        const int dx = j % kN - i % kN, d = dx * dx + r * r;
+                        if (j >= 0 && (d < dist || (d == dist && j < best))) dist = d, best = j;
+                    }
+                }
             for (int e = 0; e < 3; ++e) back[i * 3 + e] = icon[best * 3 + e];
         }
+        const Wide ground(back), whole(icon);
         std::vector<float> rest(kN * kN * 3), keep(kN * kN);
         if (!own) {
             for (int i = 0; i < kN * kN * 3; ++i) {
@@ -436,10 +500,10 @@ static void Mix(const uint8_t* src, bool bgr, float sc, Image s, const Spot& at,
                 const float u = (x + 0.5f) / sx - cell * kN - 0.5f, v = (y + 0.5f) / sy - 0.5f;
                 const float* h = &high[((size_t)y * W + x) * 4];
                 float b[3] = {}, c[3], k, soft[3] = {};
-                if (h[3] < 1) Along(back, u, v, b);
+                if (h[3] < 1) Along(ground, u, v, b);
                 Between<3>(rest, u, v, c);
                 Between<1>(keep, u, v, &k);
-                if (k > 0) Along(icon, u, v, soft);
+                if (k > 0) Along(whole, u, v, soft);
                 uint8_t* o = &px[((size_t)y * W + x) * 4];
                 for (int e = 0; e < 3; ++e) {
                     const float sharp = h[e] + b[e] * (1 - h[3]) + c[e];
@@ -525,7 +589,7 @@ static bool Near(uint64_t a, uint64_t b) {
     return true;
 }
 
-// The game's files, as the worker needs them: the directories of the archives read so far, the last file taken from them
+// The game's files, as a worker needs them: the directories of the archives read so far, the last file taken from them
 // (many objects share one), and the icons in the Downloads folder.
 struct Files {
     std::wstring game;  // the game's folder, with a \ at the end
@@ -640,9 +704,9 @@ struct Files {
     }
 };
 
-// The icon src (74x37 texels, 4 bytes each; bgr: blue first) at scale sc into px, in the same format; false = it stays as
-// it is. note: which one it is, or why it stays. later: not to read the Downloads folder now; it is set if that is needed.
-static bool Draw(Files& files, const uint8_t* src, bool bgr, float sc, std::vector<uint8_t>& px, std::string& note, bool* later = nullptr) {
+// The icon src (74x37 texels, 4 bytes each; bgr: blue first) at scale sc into px, in the same format, if caticons.h lists
+// it: 1 drawn, 2 it stays as it is, 0 not in the list. note: which one it is, or why it stays.
+static int Known(Files& files, const uint8_t* src, bool bgr, float sc, std::vector<uint8_t>& px, std::string& note) {
     const uint64_t sig = Signature(src, bgr);
     Image s;
     for (auto& k : kIcons) {
@@ -652,29 +716,33 @@ static bool Draw(Files& files, const uint8_t* src, bool bgr, float sc, std::vect
         if (!files.Is(path, k.id, src, bgr)) continue;
         const How how = ReadHow(k.how);
         note = name + " " + std::to_string(k.id);
-        if (!Compose(files.Get(path), k.id, how, s)) return note += ": its pictures are not readable", false;
-        return Mix(src, bgr, sc, std::move(s), Spot{k.z, k.x, k.y}, how.kind == 'o', px), true;
+        if (!Compose(files.Get(path), k.id, how, s)) return note += ": its pictures are not readable", 2;
+        return Mix(src, bgr, sc, std::move(s), Spot{k.z, k.x, k.y}, how.kind == 'o', px), 1;
     }
+    return 0;
+}
+
+// The same for the icons of downloaded objects, in the files read so far, from the one with number next on; 0 = in none of
+// them, and there are more to read (ReadNext).
+static int Own(Files& files, const uint8_t* src, bool bgr, float sc, std::vector<uint8_t>& px, std::string& note, size_t& next) {
     if (!files.listed) {
         files.listed = true;
         files.List(L"Downloads\\"), files.List(L"GameData\\UserObjects\\");
     }
-    for (size_t i = 0;; ++i) {
-        while (i == files.own.size()) {
-            note = "not in the list, nor an icon of a downloaded object";
-            if (files.todo.empty()) return false;
-            if (later) return *later = true, false;
-            files.ReadNext();
-        }
-        const Files::Found k = files.own[i];
+    const uint64_t sig = Signature(src, bgr);
+    Image s;
+    for (; next < files.own.size(); ++next) {
+        const Files::Found k = files.own[next];
         if (!Near(k.sig, sig) || !files.Is(k.file, k.id, src, bgr)) continue;
         Spot at;
         note.clear();
         for (wchar_t c : k.file) note += c < 128 ? (char)c : '?';
         note += " " + std::to_string(k.id) + ", downloaded";
-        if (!Usual(files.Get(k.file), k.id, src, bgr, s, at)) return note += ": its pictures do not fit the icon", false;
-        return Mix(src, bgr, sc, std::move(s), at, false, px), true;
+        if (!Usual(files.Get(k.file), k.id, src, bgr, s, at)) return note += ": its pictures do not fit the icon", 2;
+        return Mix(src, bgr, sc, std::move(s), at, false, px), 1;
     }
+    note = "not in the list, nor an icon of a downloaded object";
+    return files.todo.empty() ? 2 : 0;
 }
 
 // an icon to draw; state: 0 waiting, 1 drawn, 2 stays as it is (from then on the job is the asker's again)
@@ -684,91 +752,109 @@ struct Job {
     bool bgr = true;
     float sc = 1;
     std::string note;
+    size_t next = 0;  // (Own)
     std::atomic<int> state{0};
 };
 
-// (never freed: the thread may still run when the DLL's other data goes)
+// (never freed: the threads may still run when the DLL's other data goes)
 struct Queue {
+    static const int kThreads = 4;
     SRWLOCK lock = SRWLOCK_INIT;
     std::deque<std::shared_ptr<Job>> jobs;
-    bool running = false;
-    // the thread's:
-    Files files;
     std::vector<std::shared_ptr<Job>> unknown;  // icons of downloaded objects, perhaps: until their file has been read
+    bool busy[kThreads] = {};                   // threads running
+    bool reading = false;                       // one of them has own
+    Files files[kThreads], own;                 // each thread's; the downloaded objects'
 };
 static Queue& TheQueue() {
     static Queue& q = *new Queue;
     return q;
 }
 
-// reads one more downloaded file; the unknown icons that may be in it (after the last one: all) are jobs again
-static void ReadOne(Queue& q) {
-    const size_t from = q.files.own.size();
+// a job, by f, which gives its new state, or 0 if it cannot tell; false = it could not
+template <class F>
+static bool Try(Job& job, F&& f) {
+    const ULONGLONG t0 = GetTickCount64();
+    int r = 2;
     try {
-        if (!q.files.todo.empty()) q.files.ReadNext();
-    } catch (const std::exception&) {  // out of memory: without that file
+        r = f();
+        if (r) job.note += ", " + std::to_string(GetTickCount64() - t0) + " ms";
+    } catch (const std::exception&) {  // out of memory: this one stays as it is
     }
-    std::vector<std::shared_ptr<Job>> still;
-    AcquireSRWLockExclusive(&q.lock);
-    for (auto& job : q.unknown) {
-        bool maybe = q.files.todo.empty();
-        for (size_t i = from; i < q.files.own.size() && !maybe; ++i) maybe = Near(q.files.own[i].sig, Signature(job->src.data(), job->bgr));
-        (maybe ? (void)q.jobs.push_back(job) : still.push_back(job));
-    }
-    ReleaseSRWLockExclusive(&q.lock);
-    q.unknown.swap(still);
+    if (r) job.state.store(r, std::memory_order_release);
+    return r != 0;
 }
 
-static unsigned __stdcall Work(void*) {
+// thread n: the jobs; without any, one of the threads looks for the unknown icons, a downloaded file at a time
+static unsigned __stdcall Work(void* n) {
     Queue& q = TheQueue();
+    const int me = (int)(INT_PTR)n;
     for (;;) {
         std::shared_ptr<Job> job;
+        std::vector<std::shared_ptr<Job>> unknown;
         AcquireSRWLockExclusive(&q.lock);
         if (!q.jobs.empty()) {
             job = std::move(q.jobs.front());
             q.jobs.pop_front();
-        }
-        if (!job && q.unknown.empty()) q.running = false;
-        const bool end = !q.running;
+        } else if (!q.reading && !q.unknown.empty()) {
+            q.reading = true;
+            unknown.swap(q.unknown);
+        } else
+            q.busy[me] = false;
+        const bool end = !q.busy[me];
         ReleaseSRWLockExclusive(&q.lock);
         if (end) return 0;
-        if (!job) {
-            ReadOne(q);
-            continue;
-        }
-        const ULONGLONG t0 = GetTickCount64();
-        bool ok = false, later = false;
-        try {
-            q.files.game = job->game;
-            ok = Draw(q.files, job->src.data(), job->bgr, job->sc, job->px, job->note, &later);
-            if (later) {
-                q.unknown.push_back(job);
-                continue;
+        if (job) {
+            Files& files = q.files[me];
+            files.game = job->game;
+            if (!Try(*job, [&] { return Known(files, job->src.data(), job->bgr, job->sc, job->px, job->note); })) unknown.push_back(job);
+        } else {
+            size_t left = 0;
+            for (auto& j : unknown) {
+                q.own.game = j->game;
+                if (!Try(*j, [&] { return Own(q.own, j->src.data(), j->bgr, j->sc, j->px, j->note, j->next); })) unknown[left++] = j;
             }
-            job->note += ", " + std::to_string(GetTickCount64() - t0) + " ms";
-        } catch (const std::exception&) {  // out of memory: this one stays as it is
-            ok = false;
+            unknown.resize(left);
+            try {
+                if (left) q.own.ReadNext();
+            } catch (const std::exception&) {  // out of memory: without that file
+            }
         }
-        job->state.store(ok ? 1 : 2, std::memory_order_release);
+        AcquireSRWLockExclusive(&q.lock);
+        q.unknown.insert(q.unknown.end(), unknown.begin(), unknown.end());
+        if (!job) q.reading = false;
+        ReleaseSRWLockExclusive(&q.lock);
     }
 }
 
-// hands a job to the worker thread, which runs only while there are any
+// hands a job to the worker threads, which run only while there are any
 static void Post(const std::shared_ptr<Job>& job) {
+    static const int most = [] {  // (one processor is left to the game)
+        SYSTEM_INFO si;
+        GetSystemInfo(&si);
+        return std::min(std::max((int)si.dwNumberOfProcessors - 1, 1), (int)Queue::kThreads);
+    }();
     Queue& q = TheQueue();
+    int me = -1;
     AcquireSRWLockExclusive(&q.lock);
     q.jobs.push_back(job);
-    const bool start = !q.running;
-    q.running = true;
+    for (int i = 0; i < most && me < 0; ++i)
+        if (!q.busy[i]) me = i, q.busy[i] = true;
     ReleaseSRWLockExclusive(&q.lock);
-    if (!start) return;
-    HMODULE self;  // the DLL stays loaded from here on: the thread runs its code
+    if (me < 0) return;
+    HMODULE self;  // the DLL stays loaded from here on: the threads run its code
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&Work), &self);
-    HANDLE t = (HANDLE)_beginthreadex(nullptr, 0, Work, nullptr, CREATE_SUSPENDED, nullptr);
-    if (!t) {  // no thread: they stay as they are
+    HANDLE t = (HANDLE)_beginthreadex(nullptr, 0, Work, (void*)(INT_PTR)me, CREATE_SUSPENDED, nullptr);
+    if (!t) {
         AcquireSRWLockExclusive(&q.lock);
-        for (auto& j : q.jobs) j->state = 2;
-        q.jobs.clear(), q.running = false;
+        q.busy[me] = false;
+        bool any = false;
+        for (bool b : q.busy) any |= b;
+        if (!any) {  // no thread at all: they stay as they are
+            for (auto& j : q.jobs) j->state = 2;
+            for (auto& j : q.unknown) j->state = 2;
+            q.jobs.clear(), q.unknown.clear();
+        }
         ReleaseSRWLockExclusive(&q.lock);
         return;
     }

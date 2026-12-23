@@ -104,7 +104,7 @@ static void EdInit(DeviceData* dd) {
         g_deferLog.push_back(std::string("crease flags: flag pass ") + (why ? std::string("NOT made (") + why + "), the world copy works the flags out itself" : g_passTiles ? "made (group tiles)" : "made"));
     }
     if (g_eaPrepass && !g_ppPipe) {
-        const char* why = MakeComputePass(dd, spvpatch::EdgeProductsModule(), &g_ppDsl, &g_ppLayout, &g_ppPipe);
+        const char* why = MakeComputePass(dd, spvpatch::EdgeProductsModule(g_eaEnergy), &g_ppDsl, &g_ppLayout, &g_ppPipe);
         if (why) g_eaPrepass = false;
         g_deferLog.push_back(std::string("edge AA pre-pass: products pass ") + (why ? std::string("NOT made (") + why + "), the world copy works the products out itself" : "made"));
     }
@@ -115,11 +115,12 @@ static void EdInit(DeviceData* dd) {
         if (why) g_creaseMask = false;
         g_deferLog.push_back(std::string("crease mask: mask pass ") + (why ? std::string("NOT made (") + why + "), the world copy works the weights out itself" : g_passTiles ? "made (group tiles)" : "made"));
     }
-    // the depth set: the depth copy (0), the flags (1), the products (2), the mask (3), each only where it is used
-    VkDescriptorSetLayoutBinding b[4];
+    // the depth set: the depth copy (0), the flags (1), the products (2), the mask (3), the world image (4), each only
+    // where it is used
+    VkDescriptorSetLayoutBinding b[5];
     uint32_t nb = 0;
-    for (uint32_t k = 0; k < 4; ++k)
-        if (k == 0 || (k == 1 && g_creaseFlags) || (k == 2 && g_eaPrepass) || (k == 3 && g_creaseMask))
+    for (uint32_t k = 0; k < 5; ++k)
+        if (k == 0 || (k == 1 && g_creaseFlags) || ((k == 2 || k == 4) && g_eaPrepass) || (k == 3 && g_creaseMask))
             b[nb++] = {k, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo lci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     lci.bindingCount = nb;
@@ -139,7 +140,8 @@ static EdCopy* EdCopyFor(DeviceData* dd, uint64_t depth) {
     else if (!(ii->second.usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) why = "made without copy-source usage";
     else if (ii->second.samples != VK_SAMPLE_COUNT_1_BIT || ii->second.mips != 1 || ii->second.layers != 1) why = "multisampled or layered";
     if (!why) EdInit(dd);
-    if (!why && !g_edSampler) NearestSampler(dd, &g_edSampler);
+    if (!why && !g_edSampler) ClampSampler(dd, &g_edSampler);
+    if (!why && !g_edLinear) ClampSampler(dd, &g_edLinear, VK_FILTER_LINEAR);
     if (!why && (!g_edDsl || !g_edSampler)) why = "no descriptor set layout or sampler";
     if (!why) {
         const ImageInfo& info = ii->second;
@@ -168,7 +170,7 @@ static EdCopy* EdCopyFor(DeviceData* dd, uint64_t depth) {
         if (!why && g_creaseMask) {  // crease_mask=: the mask image
             c.mw = (info.w + 7) / 8 * 8, c.mh = (info.h + 7) / 8 * 8;
             VkImageCreateInfo mci = ici;
-            mci.format = VK_FORMAT_R32G32B32A32_SFLOAT;
+            mci.format = VK_FORMAT_R16G16B16A16_SFLOAT;
             mci.extent = {c.mw, c.mh, 1};
             mci.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
             static const char* const kWhy[4] = {"mask image creation failed", "no memory for the mask",
@@ -200,7 +202,7 @@ static EdCopy* EdCopyFor(DeviceData* dd, uint64_t depth) {
             dd->UpdateDescriptorSets(dd->device, g_creaseFlags ? 4 : 1, w, 0, nullptr);
             if (g_eaPrepass) {  // the world copy reads the products at binding 2; the products pass writes them (its binding 0,
                 // the world image, is written when the image is known: EdRecordCopy)
-                VkDescriptorImageInfo pr{g_edSampler, c.pview, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+                VkDescriptorImageInfo pr{g_edLinear, c.pview, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
                 VkDescriptorImageInfo ps{VK_NULL_HANDLE, c.pview, VK_IMAGE_LAYOUT_GENERAL};
                 VkWriteDescriptorSet pw2[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
                 pw2[0].dstSet = c.ds, pw2[0].dstBinding = 2, pw2[0].descriptorCount = 1;
@@ -314,11 +316,13 @@ static void EdRecordCopy(DeviceData* dd, VkCommandBuffer cb, uint64_t rp, uint64
                 vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
                 if (dd->CreateImageView(dd->device, &vci, nullptr, &c->cview) != VK_SUCCESS) c->cview = VK_NULL_HANDLE, why = "world view creation failed";
                 if (!why) {
-                    VkDescriptorImageInfo di{g_edSampler, c->cview, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-                    VkWriteDescriptorSet wd{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-                    wd.dstSet = c->pds, wd.dstBinding = 0, wd.descriptorCount = 1;
-                    wd.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, wd.pImageInfo = &di;
-                    dd->UpdateDescriptorSets(dd->device, 1, &wd, 0, nullptr);
+                    VkDescriptorImageInfo di{g_edSampler, c->cview, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}, dl = di;
+                    dl.sampler = g_edLinear;
+                    VkWriteDescriptorSet wd[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+                    for (auto& x : wd) x.descriptorCount = 1, x.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                    wd[0].dstSet = c->pds, wd[0].pImageInfo = &di;
+                    wd[1].dstSet = c->ds, wd[1].dstBinding = 4, wd[1].pImageInfo = &dl;  // (this copy's set was not used before)
+                    dd->UpdateDescriptorSets(dd->device, 2, wd, 0, nullptr);
                     c->cimg = col;
                 }
                 char b[220];
@@ -449,7 +453,7 @@ static void EdFlush(VkCommandBuffer cb, int parts, const char* why) {
 // products pass reads it later, as the world copy does)
 static void SpTouch(uint64_t img, bool upload);
 static void EdTouch(VkCommandBuffer cb, uint64_t img, const char* why) {
-    if (g_spCache) {  // sprite_cache=: a clear, copy, blit or resolve into a texture: its copies go
+    if (g_spCache || g_picCache) {  // sprite_cache=, picture_cache=: a clear, copy, blit or resolve into a texture: its copies go
         std::lock_guard<std::mutex> l(g_st);
         const double t0 = SpNowMs();
         SpTouch(img, true);

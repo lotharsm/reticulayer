@@ -26,8 +26,11 @@
 //   panel       panel_scale: a 16x10 panel target drawn into its twin and read back 1:1
 //   spcache     sprite_cache (test.bat, built-in setup): #26 sprites drawn three times, frames B and C
 //               reading the copies, compared with frame A
+//   piccache    picture_cache (built-in setup): a screen of #15 pictures at 3x, likewise
+//   edgebig     the world edge filters at full size (built-in setup): a world pass and its 1:1 copy, timed, likewise
+//   spritebig   a screen of floors (#21) and walls (#22), timed, likewise
 //
-// Passes 1-3 (every mode but upscale, depthflags, panel and spcache, which return before them) render the game's
+// Passes 1-3 (every mode but upscale, depthflags, panel, spcache, piccache, edgebig and spritebig, which return before them) render the game's
 // own #16/#15 pair (textured quad) into a 64x3 target from a 2x1 black|white texture read through a NEAREST sampler,
 // then read the rows back:
 //   row 0 and row 2: pipeline with #15 (the override target when reticulayer.ini says smooth=15:0.0)
@@ -122,14 +125,14 @@ int main(int argc, char** argv) {
     if (argc < 5) {
         printf("usage: ovtest <layer dir> <shader_16.spv> <shader_15.spv> <mode> [#29 #21 #30 #26 #22 #27 #28 #32 #31 #23 .spv]\n"
                "modes: nearest smooth outline soften endnear fsr upscale edgeaa edgedepth edgecrease edgeseam edgehole\n"
-               "       depthflags panel spcache\n"
+               "       depthflags panel spcache piccache edgebig spritebig\n"
                "   or: ovtest extract <Sims.exe> <folder>   (writes the game's shaders as shader_NN.spv)\n");
         return 2;
     }
     {  // a misspelt mode would otherwise run with every mode flag false, i.e. as nearest, without a word
         static const char* const kModes[] = {"nearest", "smooth",    "outline",    "soften",   "endnear",  "fsr",
                                              "upscale", "edgeaa",    "edgedepth",  "edgecrease", "edgeseam", "edgehole",
-                                             "depthflags", "panel", "spcache"};
+                                             "depthflags", "panel", "spcache", "piccache", "edgebig", "spritebig"};
         bool known = false;
         for (const char* m : kModes) known |= !strcmp(argv[4], m);
         if (!known) {
@@ -2045,6 +2048,556 @@ int main(int argc, char** argv) {
         printf("ALL TESTS PASSED\n");
         return 0;
     }
+    // piccache: a screen like the neighbourhood's (a 1024x768 picture, two of 800x600 and 100 small ones over it, at 3x into
+    // 3840x2160), through #16/#15, half of the small ones blended with straight alpha. Frame A on the upscale twin (the
+    // copies are asked for), frames B and C reading them: every colour within 2 levels of A (a copy is 8-bit, and a
+    // blended pixel is rounded once more). Then one picture gets the texels of another: the next frame must show those,
+    // not its old copy. Also prints the GPU time of each frame.
+    if (!strcmp(argv[4], "piccache")) {
+        typedef void (*SetOv)(int);
+        typedef void (*SpCnt)(uint64_t*);
+        HMODULE lm = GetModuleHandleW(L"reticulayer.dll");
+        SetOv setOv = lm ? (SetOv)GetProcAddress(lm, "reticulayerTestSetOverride") : nullptr;
+        SpCnt spCnt = lm ? (SpCnt)GetProcAddress(lm, "reticulayerTestSpriteCache") : nullptr;
+        if (!setOv || !spCnt) return printf("FAIL the layer's test exports not found\n"), 1;
+        setOv(1);
+        DFN(vkCreateQueryPool);
+        DFN(vkCmdResetQueryPool);
+        DFN(vkCmdWriteTimestamp);
+        DFN(vkGetQueryPoolResults);
+        IFN(vkGetPhysicalDeviceProperties);
+        VkPhysicalDeviceProperties pp;
+        vkGetPhysicalDeviceProperties(pd, &pp);
+        const uint32_t TW = 3840, TH = 2160, K = 3;
+        struct Pic {
+            uint32_t w, h, x, y;
+            bool straight;
+            VkImage img;
+            VkImageView view;
+            VkDescriptorSet set;
+            std::vector<uint8_t> px;
+        };
+        std::vector<Pic> pics;
+        auto addPic = [&](uint32_t w, uint32_t h, uint32_t x, uint32_t y, bool straight) {
+            Pic p{w, h, x, y, straight, {}, {}, {}, std::vector<uint8_t>((size_t)w * h * 4)};
+            const uint32_t seed = (uint32_t)pics.size() + 1;
+            for (uint32_t v = 0; v < h; ++v)
+                for (uint32_t u = 0; u < w; ++u) {
+                    const double ex = (u + 0.5 - w / 2.0) / (w / 2.0), ey = (v + 0.5 - h / 2.0) / (h / 2.0);
+                    const uint32_t hh = (((u * 73856093u) ^ (v * 19349663u) ^ (seed * 83492791u)) * 1274126177u) >> 24;
+                    // the large ones opaque, the small ones cut out with a half-transparent rim
+                    const int a = w > 700 || ex * ex + ey * ey < 0.8 ? 255 : ex * ex + ey * ey < 1 ? 128 : 0;
+                    uint8_t* o = &p.px[((size_t)v * w + u) * 4];
+                    for (int c = 0; c < 3; ++c) {
+                        int q = (int)(128 + 90 * sin(u * 0.13 * (c + 1) + seed) * cos(v * 0.21) + (int)(hh % 31) - 15);
+                        if ((u / 7 + v / 5 + seed) % 6 == 0) q /= 3;
+                        o[c] = (uint8_t)(straight ? q : q * a / 255);
+                    }
+                    o[3] = (uint8_t)a;
+                }
+            pics.push_back(p);
+        };
+        addPic(1024, 768, 0, 0, false);
+        addPic(800, 600, 0, 100, false);
+        addPic(800, 600, 480, 120, false);
+        for (uint32_t i = 0; i < 100; ++i) addPic(113 + i % 2 * 8, 61, 5 + i % 10 * 126, 40 + i / 10 * 66, i % 2 != 0);
+        VkDescriptorPoolSize psP{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 128};
+        VkDescriptorPoolCreateInfo dpP = dpci;
+        dpP.maxSets = 128, dpP.pPoolSizes = &psP;
+        VkDescriptorPool poolP;
+        CHECK(vkCreateDescriptorPool(dev, &dpP, nullptr, &poolP));
+        for (Pic& p : pics) {
+            CHECK(makeImage(p.w, p.h, su, &p.img, &p.view));
+            CHECK(upload(p.img, p.px, p.w, p.h));
+            VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+            da.descriptorPool = poolP, da.descriptorSetCount = 1, da.pSetLayouts = &dsl;
+            CHECK(vkAllocateDescriptorSets(dev, &da, &set));
+            writeSet(p.view);
+            p.set = set;
+        }
+        VkImage tgt;
+        VkImageView vTgt;
+        CHECK(makeImage(TW, TH, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, &tgt, &vTgt));
+        VkFramebufferCreateInfo fP = fci;
+        fP.pAttachments = &vTgt, fP.width = TW, fP.height = TH;
+        VkFramebuffer fbP;
+        CHECK(vkCreateFramebuffer(dev, &fP, nullptr, &fbP));
+        VkBuffer rbP, vbP;
+        void *rbPtr, *vbPtr;
+        CHECK(makeBuffer((VkDeviceSize)TW * TH * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &rbP, &rbPtr));
+        CHECK(makeBuffer(pics.size() * 6 * sizeof(V), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &vbP, &vbPtr));
+        for (size_t i = 0; i < pics.size(); ++i) {
+            const Pic& p = pics[i];
+            const float x0 = (float)p.x, y0 = (float)p.y, x1 = x0 + p.w, y1 = y0 + p.h;
+            auto vx = [&](float x, float y, float u, float v) { return V{{x, y, 0}, {1, 1, 1, 1}, {u, v}}; };
+            const V q[6] = {vx(x0, y0, 0, 0), vx(x1, y0, 1, 0), vx(x1, y1, 1, 1), vx(x1, y1, 1, 1), vx(x0, y1, 0, 1), vx(x0, y0, 0, 0)};
+            memcpy((V*)vbPtr + i * 6, q, sizeof q);
+        }
+        VkPipelineColorBlendAttachmentState at{};
+        at.blendEnable = VK_TRUE;
+        at.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        at.dstColorBlendFactor = at.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        at.colorWriteMask = 0xf;
+        VkPipelineColorBlendStateCreateInfo cbP = cbs;
+        cbP.pAttachments = &at;
+        st[1].module = fsm;
+        VkGraphicsPipelineCreateInfo gpP = gpci;
+        gpP.pColorBlendState = &cbP;
+        VkPipeline pipeP[2];  // premultiplied, straight
+        for (int k = 0; k < 2; ++k) {
+            at.srcColorBlendFactor = k ? VK_BLEND_FACTOR_SRC_ALPHA : VK_BLEND_FACTOR_ONE;
+            CHECK(vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &gpP, nullptr, &pipeP[k]));
+        }
+        VkQueryPoolCreateInfo qp{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        qp.queryType = VK_QUERY_TYPE_TIMESTAMP, qp.queryCount = 2;
+        VkQueryPool qpool;
+        CHECK(vkCreateQueryPool(dev, &qp, nullptr, &qpool));
+        const float push[16] = {2.0f / 1280, 0, 0, 0, 0, 2.0f / 720, 0, 0, 0, 0, 1, 0, -1, -1, 0, 1};
+        double ms = 0;
+        auto frame = [&](std::vector<uint8_t>& out) -> VkResult {
+            VkResult r;
+            if ((r = vkBeginCommandBuffer(cb, &cbbi))) return r;
+            vkCmdResetQueryPool(cb, qpool, 0, 2);
+            VkClearValue clear{};
+            VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+            rb.renderPass = rp, rb.framebuffer = fbP, rb.renderArea = {{0, 0}, {TW, TH}};
+            rb.clearValueCount = 1, rb.pClearValues = &clear;
+            vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qpool, 0);
+            vkCmdBeginRenderPass(cb, &rb, VK_SUBPASS_CONTENTS_INLINE);
+            VkDeviceSize off = 0;
+            vkCmdBindVertexBuffers(cb, 0, 1, &vbP, &off);
+            vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_VERTEX_BIT, 0, 64, push);
+            VkViewport vpt{0, 0, (float)TW, (float)TH, 0, 1};
+            VkRect2D sc{{0, 0}, {TW, TH}};
+            vkCmdSetViewport(cb, 0, 1, &vpt);
+            vkCmdSetScissor(cb, 0, 1, &sc);
+            for (size_t i = 0; i < pics.size(); ++i) {
+                vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeP[pics[i].straight]);
+                vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pl, 0, 1, &pics[i].set, 0, nullptr);
+                vkCmdDraw(cb, 6, 1, (uint32_t)i * 6, 0);
+            }
+            vkCmdEndRenderPass(cb);
+            vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qpool, 1);
+            VkBufferImageCopy bic{};
+            bic.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            bic.imageExtent = {TW, TH, 1};
+            vkCmdCopyImageToBuffer(cb, tgt, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, rbP, 1, &bic);
+            if ((r = vkEndCommandBuffer(cb))) return r;
+            if ((r = vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE))) return r;
+            if ((r = vkDeviceWaitIdle(dev))) return r;
+            uint64_t t[2] = {};
+            if ((r = vkGetQueryPoolResults(dev, qpool, 0, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT))) return r;
+            ms = (t[1] - t[0]) * pp.limits.timestampPeriod / 1e6;
+            out.assign((uint8_t*)rbPtr, (uint8_t*)rbPtr + (size_t)TW * TH * 4);
+            return VK_SUCCESS;
+        };
+        // the pixels whose colour or alpha differs by more than `over` levels, in the rectangle (all: the whole image)
+        std::vector<uint8_t> f[4];
+        uint64_t n[5][4];
+        double t[4];
+        spCnt(n[0]);
+        for (int k = 0; k < 4; ++k) {
+            if (k == 3) CHECK(upload(pics.back().img, pics[pics.size() - 3].px, pics.back().w, pics.back().h));
+            CHECK(frame(f[k]));
+            t[k] = ms;
+            spCnt(n[k + 1]);
+        }
+        const uint64_t all = pics.size(), rd[4] = {n[1][0] - n[0][0], n[2][0] - n[1][0], n[3][0] - n[2][0], n[4][0] - n[3][0]};
+        const bool okN = rd[0] == 0 && rd[1] == all && rd[2] == all && rd[3] == all - 1 && n[4][3] == 0 && n[4][1] - n[0][1] == all;
+        failures += !okN;
+        printf("piccache count  pictures read from copies in frames A-D: %llu %llu %llu %llu of %llu, copies made %llu, failed %llu -> %s\n",
+               (unsigned long long)rd[0], (unsigned long long)rd[1], (unsigned long long)rd[2], (unsigned long long)rd[3],
+               (unsigned long long)all, (unsigned long long)(n[4][1] - n[0][1]), (unsigned long long)n[4][3], okN ? "ok" : "FAIL");
+        for (int k = 1; k < 3; ++k) {
+            uint64_t diff = 0;
+            int big = 0;
+            for (size_t i = 0; i < f[0].size(); ++i) {
+                const int d = abs((int)f[0][i] - (int)f[k][i]);
+                diff += d != 0, big = std::max(big, d);
+            }
+            failures += big > 2;
+            printf("piccache image  frame %c against A: %llu of %llu values differ, by at most %d -> %s\n", 'A' + k, (unsigned long long)diff,
+                   (unsigned long long)f[0].size(), big, big > 2 ? "FAIL" : "ok");
+        }
+        const Pic &pa = pics[pics.size() - 3], &pb = pics.back();  // (their middles: opaque)
+        int off = 0;
+        for (uint32_t y = pa.h; y < pa.h * 2; ++y)
+            for (uint32_t x = pa.w; x < pa.w * 2; ++x)
+                for (int c = 0; c < 3; ++c)
+                    off = std::max(off, abs((int)f[3][(((size_t)pa.y * K + y) * TW + pa.x * K + x) * 4 + c] -
+                                            (int)f[3][(((size_t)pb.y * K + y) * TW + pb.x * K + x) * 4 + c]));
+        failures += off > 2;
+        printf("piccache upload the picture uploaded again shows its new texels (off by at most %d) -> %s\n", off, off > 2 ? "FAIL" : "ok");
+        printf("piccache time   GPU ms: frame A %.2f, B %.2f, C %.2f\n", t[0], t[1], t[2]);
+        if (failures) return printf("%d FAILURE(S)\n", failures), 1;
+        printf("ALL TESTS PASSED\n");
+        return 0;
+    }
+    // edgebig: the world edge filters at full size (3840x2160, or OVTEST_SIZE=<w>x<h>): a world pass with an uploaded depth
+    // (a sloped ground with rough patches, 260 turned boxes standing on it with a crease down the front, some of them
+    // marked as piece ends) and the 1:1 copy, twice (the layer learns the depth in the first). The second copy goes to
+    // OVTEST_DUMP. OVTEST_PIC=<file> (raw RGBA, the same size) replaces the drawn picture. Prints the GPU time of the
+    // passes after the world pass and of the world copy, the best of 5.
+    if (!strcmp(argv[4], "edgebig")) {
+        DFN(vkCreateQueryPool);
+        DFN(vkCmdResetQueryPool);
+        DFN(vkCmdWriteTimestamp);
+        DFN(vkGetQueryPoolResults);
+        IFN(vkGetPhysicalDeviceProperties);
+        VkPhysicalDeviceProperties pp;
+        vkGetPhysicalDeviceProperties(pd, &pp);
+        uint32_t BW = 3840, BH = 2160;
+        if (const char* z = getenv("OVTEST_SIZE")) sscanf(z, "%ux%u", &BW, &BH);
+        std::vector<uint8_t> col((size_t)BW * BH * 4);
+        std::vector<float> dep((size_t)BW * BH);
+        auto hash = [](uint32_t a, uint32_t b) { return ((a * 73856093u) ^ (b * 19349663u)) * 1274126177u >> 16; };
+        for (uint32_t y = 0; y < BH; ++y)
+            for (uint32_t x = 0; x < BW; ++x) {
+                const size_t i = (size_t)y * BW + x;
+                const uint32_t h = hash(x / 3, y / 3);  // (the game's art: texels of 3 pixels)
+                const bool lawn = (x / 700 + y / 500) % 2 == 0;
+                dep[i] = 0.9f - 8e-5f * y + 1e-5f * x + (lawn ? (h & 255) * 1e-7f : 0.0f);
+                for (int c = 0; c < 3; ++c) col[i * 4 + c] = (uint8_t)(lawn ? 60 + 40 * (c == 1) + h % 48 : 150 + 10 * c + ((x / 96 + y / 96) % 2) * 20);
+                col[i * 4 + 3] = 255;
+            }
+        for (uint32_t b = 0; b < 260; ++b) {
+            const float cx = (float)(hash(b, 1) % BW), cy = (float)(hash(b, 2) % BH), a = (hash(b, 3) % 628) * 0.005f;
+            const float w = 20.0f + hash(b, 4) % 160, h = 20.0f + hash(b, 5) % 160, ca = cosf(a), sa = sinf(a);
+            const float d0 = 0.9f - 8e-5f * cy + 1e-5f * cx - 0.02f - (hash(b, 6) % 100) * 1e-4f;
+            const int r = (int)(w + h) + 1;
+            for (int y = (int)cy - r; y <= (int)cy + r; ++y)
+                for (int x = (int)cx - r; x <= (int)cx + r; ++x) {
+                    if (x < 0 || y < 0 || x >= (int)BW || y >= (int)BH) continue;
+                    const float u = (x - cx) * ca + (y - cy) * sa, v = (y - cy) * ca - (x - cx) * sa;
+                    if (fabsf(u) > w || fabsf(v) > h) continue;
+                    const size_t i = (size_t)y * BW + x;
+                    const float d = d0 + (u > 0 ? 3e-5f * u : -1e-5f * u);
+                    if (d >= dep[i]) continue;
+                    dep[i] = d;
+                    for (int c = 0; c < 3; ++c) col[i * 4 + c] = (uint8_t)(hash(b, 7 + c) % 170 + (u > 0 ? 70 : 10) + (((int)(v + 1000) / 24) & 1) * 12);
+                    col[i * 4 + 3] = b % 3 ? 255 : fabsf(u) > w - 2 ? (u > 0 ? 254 : 253) : 252;
+                }
+        }
+        if (const char* pf = getenv("OVTEST_PIC")) {
+            FILE* f = fopen(pf, "rb");
+            if (!f || fread(col.data(), 1, col.size(), f) != col.size()) return printf("FAIL OVTEST_PIC\n"), 1;
+            fclose(f);
+        }
+        VkImage cI, dI, tI;
+        VkImageView cV, dV, tV;
+        CHECK(makeImage(BW, BH, su | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, &cI, &cV));
+        CHECK(makeImage(BW, BH, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                        &dI, &dV, VK_FORMAT_D32_SFLOAT));
+        CHECK(makeImage(BW, BH, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, &tI, &tV));
+        CHECK(upload(cI, col, BW, BH));
+        VkAttachmentDescription wa[2] = {};
+        wa[0].format = VK_FORMAT_R8G8B8A8_UNORM, wa[0].samples = VK_SAMPLE_COUNT_1_BIT;
+        wa[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, wa[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        wa[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, wa[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        wa[0].initialLayout = wa[0].finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        wa[1] = wa[0];
+        wa[1].format = VK_FORMAT_D32_SFLOAT;
+        wa[1].initialLayout = wa[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        VkAttachmentReference cr{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}, dr{1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+        VkSubpassDescription ws{};
+        ws.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        ws.colorAttachmentCount = 1, ws.pColorAttachments = &cr, ws.pDepthStencilAttachment = &dr;
+        VkRenderPassCreateInfo wci{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+        wci.attachmentCount = 2, wci.pAttachments = wa, wci.subpassCount = 1, wci.pSubpasses = &ws;
+        VkRenderPass rpB;
+        CHECK(vkCreateRenderPass(dev, &wci, nullptr, &rpB));
+        VkImageView wv[2] = {cV, dV};
+        VkFramebufferCreateInfo wfi = fci;
+        wfi.renderPass = rpB, wfi.attachmentCount = 2, wfi.pAttachments = wv, wfi.width = BW, wfi.height = BH;
+        VkFramebuffer fbB, fbT;
+        CHECK(vkCreateFramebuffer(dev, &wfi, nullptr, &fbB));
+        wfi.renderPass = rp, wfi.attachmentCount = 1, wfi.pAttachments = &tV;
+        CHECK(vkCreateFramebuffer(dev, &wfi, nullptr, &fbT));
+        st[1].module = fsm;
+        VkPipeline pipeB;
+        CHECK(vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &gpci, nullptr, &pipeB));
+        VkBuffer dB, rbB, vbB;
+        void *dP, *rbQ, *vbQ;
+        CHECK(makeBuffer(dep.size() * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &dB, &dP));
+        CHECK(makeBuffer(col.size(), VK_BUFFER_USAGE_TRANSFER_DST_BIT, &rbB, &rbQ));
+        CHECK(makeBuffer(6 * sizeof(V), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &vbB, &vbQ));
+        memcpy(dP, dep.data(), dep.size() * 4);
+        auto vx = [](float x, float y) { return V{{x * 2 - 1, y * 2 - 1, 0}, {1, 1, 1, 1}, {x, y}}; };
+        const V q[6] = {vx(0, 0), vx(1, 0), vx(1, 1), vx(1, 1), vx(0, 1), vx(0, 0)};
+        memcpy(vbQ, q, sizeof q);
+        VkQueryPoolCreateInfo qp{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        qp.queryType = VK_QUERY_TYPE_TIMESTAMP, qp.queryCount = 3;
+        VkQueryPool qpool;
+        CHECK(vkCreateQueryPool(dev, &qp, nullptr, &qpool));
+        CHECK(allocSet());
+        writeSet(cV);
+        const float push[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        const int runs = getenv("OVTEST_RUNS") ? atoi(getenv("OVTEST_RUNS")) : 6;  // (100 or more for the time: the GPU clocks up)
+        double best[2] = {1e9, 1e9};
+        for (int run = 0; run < runs; ++run) {
+            CHECK(vkBeginCommandBuffer(cb, &cbbi));
+            vkCmdResetQueryPool(cb, qpool, 0, 3);
+            VkImageMemoryBarrier db{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            db.srcQueueFamilyIndex = db.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            db.image = dI, db.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+            db.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, db.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &db);
+            VkBufferImageCopy bic{};
+            bic.imageSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
+            bic.imageExtent = {BW, BH, 1};
+            vkCmdCopyBufferToImage(cb, dB, dI, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bic);
+            db.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, db.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            db.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            db.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT, 0, 0, nullptr, 0, nullptr, 1, &db);
+            VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+            rb.renderPass = rpB, rb.framebuffer = fbB, rb.renderArea = {{0, 0}, {BW, BH}};
+            vkCmdBeginRenderPass(cb, &rb, VK_SUBPASS_CONTENTS_INLINE);
+            vkCmdEndRenderPass(cb);
+            vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qpool, 0);
+            CHECK(vkEndCommandBuffer(cb));  // (edge_defer_copy=: the layer's passes are recorded here)
+            CHECK(vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE));
+            CHECK(vkDeviceWaitIdle(dev));
+            CHECK(vkBeginCommandBuffer(cb, &cbbi));
+            vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qpool, 1);
+            VkClearValue clear{};
+            rb.renderPass = rp, rb.framebuffer = fbT, rb.clearValueCount = 1, rb.pClearValues = &clear;
+            vkCmdBeginRenderPass(cb, &rb, VK_SUBPASS_CONTENTS_INLINE);
+            VkDeviceSize off = 0;
+            vkCmdBindVertexBuffers(cb, 0, 1, &vbB, &off);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pl, 0, 1, &set, 0, nullptr);
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeB);
+            vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_VERTEX_BIT, 0, 64, push);
+            VkViewport vpt{0, 0, (float)BW, (float)BH, 0, 1};
+            VkRect2D sc{{0, 0}, {BW, BH}};
+            vkCmdSetViewport(cb, 0, 1, &vpt);
+            vkCmdSetScissor(cb, 0, 1, &sc);
+            vkCmdDraw(cb, 6, 1, 0, 0);
+            vkCmdEndRenderPass(cb);
+            vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qpool, 2);
+            bic.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            vkCmdCopyImageToBuffer(cb, tI, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, rbB, 1, &bic);
+            CHECK(vkEndCommandBuffer(cb));
+            CHECK(vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE));
+            CHECK(vkDeviceWaitIdle(dev));
+            uint64_t t[3] = {};
+            CHECK(vkGetQueryPoolResults(dev, qpool, 0, 3, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
+            for (int k = 0; k < 2 && run; ++k) best[k] = std::min(best[k], (t[k + 1] - t[k]) * pp.limits.timestampPeriod / 1e6);
+        }
+        size_t moved = 0;
+        for (size_t i = 0; i < col.size(); ++i) moved += i % 4 != 3 && col[i] != ((uint8_t*)rbQ)[i];
+        if (const char* dump = getenv("OVTEST_DUMP")) {
+            FILE* f = fopen(dump, "wb");
+            if (!f || fwrite(rbQ, 1, col.size(), f) != col.size()) return printf("FAIL OVTEST_DUMP\n"), 1;
+            fclose(f);
+        }
+        printf("edgebig %ux%u  GPU ms: passes %.3f, world copy %.3f; %zu values moved by the filters -> %s\n", BW, BH, best[0], best[1],
+               moved, moved ? "ok" : "FAIL");
+        if (!moved) return 1;
+        printf("ALL TESTS PASSED\n");
+        return 0;
+    }
+    // spritebig: floors and walls as on a lot (3840x2160, or OVTEST_SIZE=<w>x<h>), at 2x with the game's #29/#21 and #29/#22: the
+    // screen full of 128x64 floor diamonds in four textures, 90 slanted 64x200 wall pieces with a window hole over them.
+    // Colour and depth of the last run go to OVTEST_DUMP. Prints the GPU time of the floors and of the walls, the best
+    // of OVTEST_RUNS (6).
+    if (!strcmp(argv[4], "spritebig")) {
+        if (argc < 10) return printf("FAIL spritebig needs the #29/#21/#22 shaders\n"), 1;
+        DFN(vkCreateQueryPool);
+        DFN(vkCmdResetQueryPool);
+        DFN(vkCmdWriteTimestamp);
+        DFN(vkGetQueryPoolResults);
+        IFN(vkGetPhysicalDeviceProperties);
+        VkPhysicalDeviceProperties pp;
+        vkGetPhysicalDeviceProperties(pd, &pp);
+        uint32_t BW = 3840, BH = 2160;
+        if (const char* z = getenv("OVTEST_SIZE")) sscanf(z, "%ux%u", &BW, &BH);
+        const float K = 2;
+        VkShaderModule m29, m2[2];
+        const int from[3] = {5, 6, 9};
+        for (int k = 0; k < 3; ++k) {
+            std::vector<uint32_t> c = ReadSpv(argv[from[k]]);
+            smci.codeSize = c.size() * 4, smci.pCode = c.data();
+            CHECK(vkCreateShaderModule(dev, &smci, nullptr, k ? &m2[k - 1] : &m29));
+        }
+        auto hash = [](uint32_t a, uint32_t b) { return ((a * 73856093u) ^ (b * 19349663u)) * 1274126177u >> 16; };
+        // textures: 0-3 floors, 4 the wall, 5 its mask (the shade in red, 0 = no wall there)
+        VkImage im[6];
+        VkImageView iv[6];
+        for (int t = 0; t < 6; ++t) {
+            const int w = t < 4 ? 128 : 64, h = t < 4 ? 64 : 200;
+            std::vector<uint8_t> px((size_t)w * h * 4);
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x) {
+                    const uint32_t n = hash(x + t * 131, y);
+                    const int top = x / 2;  // the wall's upper edge falls to the right, its lower one with it
+                    const bool in = t < 4 ? abs(2 * x - w + 1) + 2 * abs(2 * y - h + 1) <= w
+                                          : y >= top && y < top + 168 && !(x > 20 && x < 44 && y > top + 40 && y < top + 100);
+                    if (!in) continue;
+                    uint8_t* o = &px[((size_t)y * w + x) * 4];
+                    if (t == 5) o[0] = o[1] = o[2] = (uint8_t)(150 + n % 100);
+                    else for (int c = 0; c < 3; ++c) o[c] = (uint8_t)(60 + t * 25 + c * 15 + n % 40 + ((x / 8 + y / 8) % 2) * 40);
+                    o[3] = 255;
+                }
+            CHECK(makeImage(w, h, su, &im[t], &iv[t]));
+            CHECK(upload(im[t], px, w, h));
+        }
+        struct V22 {
+            float pos[3], wpos[3], amb[4], uv[2], z[2], l1[4], l2[4];
+        };
+        std::vector<V22> vb[5];
+        auto rect = [&](int t, float x, float y, float w, float h, float z) {
+            const float at[6][2] = {{0, 0}, {1, 0}, {1, 1}, {1, 1}, {0, 1}, {0, 0}};
+            for (auto& q : at)
+                vb[t].push_back(V22{{(x + q[0] * w) * K * 2 / BW - 1, (y + q[1] * h) * K * 2 / BH - 1, 0}, {0, 0, 0}, {.9f, .9f, .9f, 1},
+                                    {q[0], q[1]}, {z, z}, {0, 0, 0, 0}, {0, 0, 0, 0}});
+        };
+        const int nx = (int)(BW / K) / 128 + 2, ny = (int)(BH / K) / 32 + 2;
+        for (int j = -1; j < ny; ++j)
+            for (int i = -1; i < nx; ++i) rect((int)(hash(i + 9, j + 9) % 4), i * 128.0f + (j & 1) * 64, j * 32.0f, 128, 64, 0.9f - j * 1e-3f);
+        for (int i = 0; i < 90; ++i) {
+            const int j = i / 15;
+            rect(4, (float)(i % 15 * 64 + 100), (float)(i % 15 * 32 + j * 110 - 200), 64, 200, 0.8f - j * 1e-3f);
+        }
+        VkImage tI, dI;
+        VkImageView tV, dV;
+        CHECK(makeImage(BW, BH, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, &tI, &tV));
+        CHECK(makeImage(BW, BH, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, &dI, &dV, VK_FORMAT_D32_SFLOAT));
+        VkAttachmentDescription wa[2] = {};
+        wa[0].format = VK_FORMAT_R8G8B8A8_UNORM, wa[0].samples = VK_SAMPLE_COUNT_1_BIT;
+        wa[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, wa[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        wa[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, wa[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        wa[0].finalLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        wa[1] = wa[0];
+        wa[1].format = VK_FORMAT_D32_SFLOAT;
+        VkAttachmentReference cr{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}, dr{1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+        VkSubpassDescription ws{};
+        ws.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        ws.colorAttachmentCount = 1, ws.pColorAttachments = &cr, ws.pDepthStencilAttachment = &dr;
+        VkSubpassDependency dep{0, VK_SUBPASS_EXTERNAL,
+                                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, 0};
+        VkRenderPassCreateInfo wci{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+        wci.attachmentCount = 2, wci.pAttachments = wa, wci.subpassCount = 1, wci.pSubpasses = &ws;
+        wci.dependencyCount = 1, wci.pDependencies = &dep;
+        VkRenderPass rpB;
+        CHECK(vkCreateRenderPass(dev, &wci, nullptr, &rpB));
+        VkImageView wv[2] = {tV, dV};
+        VkFramebufferCreateInfo wfi = fci;
+        wfi.renderPass = rpB, wfi.attachmentCount = 2, wfi.pAttachments = wv, wfi.width = BW, wfi.height = BH;
+        VkFramebuffer fbB;
+        CHECK(vkCreateFramebuffer(dev, &wfi, nullptr, &fbB));
+        VkDescriptorSetLayout two[2] = {dsl, dsl};
+        VkPushConstantRange pcr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 80};
+        VkPipelineLayoutCreateInfo plB = plci;
+        plB.setLayoutCount = 2, plB.pSetLayouts = two, plB.pushConstantRangeCount = 1, plB.pPushConstantRanges = &pcr;
+        VkPipelineLayout pl2;
+        CHECK(vkCreatePipelineLayout(dev, &plB, nullptr, &pl2));
+        VkVertexInputBindingDescription vib{0, sizeof(V22), VK_VERTEX_INPUT_RATE_VERTEX};
+        VkVertexInputAttributeDescription via[7] = {
+            {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},     {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12},
+            {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 24}, {3, 0, VK_FORMAT_R32G32_SFLOAT, 40},
+            {4, 0, VK_FORMAT_R32G32_SFLOAT, 48},       {5, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 56},
+            {6, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 72}};
+        VkPipelineVertexInputStateCreateInfo visB = vis;
+        visB.pVertexBindingDescriptions = &vib, visB.vertexAttributeDescriptionCount = 7, visB.pVertexAttributeDescriptions = via;
+        VkPipelineColorBlendAttachmentState at{};
+        at.blendEnable = VK_TRUE, at.colorWriteMask = 0xf;
+        at.srcColorBlendFactor = at.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        at.dstColorBlendFactor = at.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        VkPipelineColorBlendStateCreateInfo cbB = cbs;
+        cbB.pAttachments = &at;
+        VkPipelineDepthStencilStateCreateInfo dsB{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        dsB.depthTestEnable = dsB.depthWriteEnable = VK_TRUE, dsB.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+        VkPipelineShaderStageCreateInfo stB[2] = {st[0], st[1]};
+        stB[0].module = m29;
+        VkGraphicsPipelineCreateInfo gpB = gpci;
+        gpB.pStages = stB, gpB.pVertexInputState = &visB, gpB.pColorBlendState = &cbB, gpB.pDepthStencilState = &dsB;
+        gpB.layout = pl2, gpB.renderPass = rpB;
+        VkPipeline pipe[2];
+        for (int k = 0; k < 2; ++k) {
+            stB[1].module = m2[k];
+            CHECK(vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &gpB, nullptr, &pipe[k]));
+        }
+        VkDescriptorPoolSize psB{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 6};
+        VkDescriptorPoolCreateInfo dpB{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        dpB.maxSets = 6, dpB.poolSizeCount = 1, dpB.pPoolSizes = &psB;
+        VkDescriptorPool poolB;
+        CHECK(vkCreateDescriptorPool(dev, &dpB, nullptr, &poolB));
+        VkDescriptorSet sets[6];
+        VkBuffer vbB[5], rbB[2];
+        void *vP, *rbQ[2];
+        for (int t = 0; t < 6; ++t) {
+            VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+            da.descriptorPool = poolB, da.descriptorSetCount = 1, da.pSetLayouts = &dsl;
+            CHECK(vkAllocateDescriptorSets(dev, &da, &sets[t]));
+            VkDescriptorImageInfo di{nearest, iv[t], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            w.dstSet = sets[t], w.descriptorCount = 1, w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w.pImageInfo = &di;
+            vkUpdateDescriptorSets(dev, 1, &w, 0, nullptr);
+            if (t == 5) break;
+            CHECK(makeBuffer(vb[t].size() * sizeof(V22), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &vbB[t], &vP));
+            memcpy(vP, vb[t].data(), vb[t].size() * sizeof(V22));
+        }
+        for (int k = 0; k < 2; ++k) CHECK(makeBuffer((VkDeviceSize)BW * BH * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &rbB[k], &rbQ[k]));
+        VkQueryPoolCreateInfo qp{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        qp.queryType = VK_QUERY_TYPE_TIMESTAMP, qp.queryCount = 3;
+        VkQueryPool qpool;
+        CHECK(vkCreateQueryPool(dev, &qp, nullptr, &qpool));
+        const float push[20] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 1, 0};
+        const int runs = getenv("OVTEST_RUNS") ? atoi(getenv("OVTEST_RUNS")) : 6;
+        double best[2] = {1e9, 1e9};
+        for (int run = 0; run < runs; ++run) {
+            CHECK(vkBeginCommandBuffer(cb, &cbbi));
+            vkCmdResetQueryPool(cb, qpool, 0, 3);
+            VkClearValue clear[2] = {};
+            clear[1].depthStencil.depth = 1;
+            VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+            rb.renderPass = rpB, rb.framebuffer = fbB, rb.renderArea = {{0, 0}, {BW, BH}}, rb.clearValueCount = 2, rb.pClearValues = clear;
+            vkCmdBeginRenderPass(cb, &rb, VK_SUBPASS_CONTENTS_INLINE);
+            VkViewport vpt{0, 0, (float)BW, (float)BH, 0, 1};
+            VkRect2D sc{{0, 0}, {BW, BH}};
+            vkCmdSetViewport(cb, 0, 1, &vpt);
+            vkCmdSetScissor(cb, 0, 1, &sc);
+            vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qpool, 0);
+            for (int t = 0; t < 5; ++t) {
+                VkDeviceSize off = 0;
+                vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe[t == 4]);
+                vkCmdPushConstants(cb, pl2, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 80, push);
+                const VkDescriptorSet both[2] = {sets[t], sets[5]};
+                vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pl2, 0, 2, both, 0, nullptr);
+                vkCmdBindVertexBuffers(cb, 0, 1, &vbB[t], &off);
+                vkCmdDraw(cb, (uint32_t)vb[t].size(), 1, 0, 0);
+                if (t >= 3) vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qpool, t - 2);
+            }
+            vkCmdEndRenderPass(cb);
+            for (int k = 0; k < 2 && run == runs - 1; ++k) {
+                VkBufferImageCopy bic{};
+                bic.imageSubresource = {(VkImageAspectFlags)(k ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT), 0, 0, 1};
+                bic.imageExtent = {BW, BH, 1};
+                vkCmdCopyImageToBuffer(cb, k ? dI : tI, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, rbB[k], 1, &bic);
+            }
+            CHECK(vkEndCommandBuffer(cb));
+            CHECK(vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE));
+            CHECK(vkDeviceWaitIdle(dev));
+            uint64_t t[3] = {};
+            CHECK(vkGetQueryPoolResults(dev, qpool, 0, 3, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
+            for (int k = 0; k < 2; ++k) best[k] = std::min(best[k], (t[k + 1] - t[k]) * pp.limits.timestampPeriod / 1e6);
+        }
+        size_t holes = 0;  // (inside the floor every pixel is drawn)
+        for (size_t i = 0; i < (size_t)BW * BH; ++i) holes += ((uint8_t*)rbQ[0])[i * 4] == 0;
+        if (const char* dump = getenv("OVTEST_DUMP")) {
+            FILE* f = fopen(dump, "wb");
+            for (int k = 0; k < 2; ++k)
+                if (!f || fwrite(rbQ[k], 4, (size_t)BW * BH, f) != (size_t)BW * BH) return printf("FAIL OVTEST_DUMP\n"), 1;
+            fclose(f);
+        }
+        printf("spritebig %ux%u  GPU ms: floors %.3f, walls %.3f; %zu pixels not drawn -> %s\n", BW, BH, best[0], best[1], holes,
+               holes ? "FAIL" : "ok");
+        if (holes) return 1;
+        printf("ALL TESTS PASSED\n");
+        return 0;
+    }
     // Pass 21 (upscale mode, ini upscale=15): FSR 1 EASU on magnified #15 draws, colour and alpha, with the magenta
     // colour key left out of the colour. An 8x5 texture drawn across 64 pixels (8x) at three heights: the target
     // rows must match a CPU model of the patch, row 1 (unpatched) nearest filtering; once through a blend-off
@@ -3421,17 +3974,25 @@ int main(int argc, char** argv) {
             return r;
         };
         if (edgedepthMode) {
-            // first copy: the layer learns which depth goes with the image and has no copy yet: edge_aa alone
+            // first copies: the layer learns which depth goes with the image and has no copy yet: the game's own pixels
+            // for 30 copies (kEdMissMax), then edge_aa alone
             CHECK(worldPass());
-            CHECK(drawFull(viewR, img));
             bool ok = true;
+            for (int k = 0; k < 30; ++k) {
+                CHECK(drawFull(viewR, img));
+                for (uint32_t i = 0; i < W * H * 4; ++i) ok &= i % 4 == 3 || abs(img[i] - R[i]) <= 1;
+            }
+            failures += !ok;
+            printf("%-15s first 30 copies (no depth copy yet) are the game's own -> %s\n", "19 edgedepth", ok ? "ok" : "FAIL");
+            CHECK(drawFull(viewR, img));
+            ok = true;
             for (uint32_t i = 0; i < W * H; ++i) {
                 float m[3];
                 edgePix((int)(i % W), (int)(i / W), m);
                 for (int ch = 0; ch < 3; ++ch) ok &= abs(img[i * 4 + ch] - (int)lroundf(fminf(fmaxf(m[ch], 0.0f), 1.0f) * 255)) <= 2;
             }
             failures += !ok;
-            printf("%-15s first copy (no depth copy yet) is edge_aa alone -> %s\n", "19 edgedepth", ok ? "ok" : "FAIL");
+            printf("%-15s next copy (still no depth copy) is edge_aa alone -> %s\n", "19 edgedepth", ok ? "ok" : "FAIL");
             CHECK(worldPass());  // now copied at the end of the pass
         }
         // edge_off_skip=: OVTEST_OFF=key (the key on) or plain (off): the override turned off (as by Ctrl+F11), a world pass
