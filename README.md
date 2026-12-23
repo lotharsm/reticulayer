@@ -76,10 +76,10 @@ Enlarged three times.
 |---|---|
 | ![Mouse pointers without Reticulayer](docs/screenshots/pointers-without.png) | ![Mouse pointers with Reticulayer](docs/screenshots/pointers-with.png) |
 
-### Neighborhood
+### Font rendering
 | Without Reticulayer | With Reticulayer |
 |---|---|
-| ![Neighborhood without Reticulayer](docs/screenshots/neighborhood-without.png) | ![Neighborhood with Reticulayer](docs/screenshots/neighborhood-with.png) |
+| ![Font rendering without Reticulayer](docs/screenshots/text-without.png) | ![Font rendering with Reticulayer](docs/screenshots/text-with.png) |
 
 ## What you get
 
