@@ -438,10 +438,21 @@ Unlike every other feature, `panel_scale` is not switched by Ctrl+F11; only `pan
 
 ### 1920x1080 at 1.5x
 
-Key `res_1080_15x`, applied by the proxy. The game's UI scale is a whole number, the screen height divided by 600 and
-rounded down, so 1920x1080 draws the UI at 1x. With `res_1080_15x`, the proxy gives the game's 1920x1080 mode the size
-1280x720: the game then lays out for 1280x720 and draws at 2x, and the result is shown at 1.5x on the 1080-line screen.
-The settings list still shows and saves 1920x1080.
+Key `res_1080_15x`, applied by the proxy. The game works with two whole numbers (1.10.7: window setup at VA 0x6F21A0):
+
+1. The layout: the selected mode's size divided by its height / 600, rounded down (at least 1). 3840x2160 (3), 2560x1440
+   (2) and 1280x720 (1) all give a layout of 1280x720; 1920x1080 (1) gives 1920x1080.
+2. The drawing scale, in fullscreen: the screen's size divided by the layout's (the smaller of width and height),
+   rounded up. The game draws into a picture of the layout times this number (VA 0x6FA6F0) and then fits it to the
+   screen (VA 0x6F9F70), shrinking it where the division was not even.
+
+So 1920x1080 on a 1080-line screen draws everything at 1x, while a 1280x720 mode on the same screen would be drawn at 2x
+(1080 / 720 = 1.5, rounded up; 2560x1440) and shown at 1.5x. The game does not offer that mode there: its list (VA
+0x6EFB20) holds the screen's own size and the heights 1080, 768 and 600 below it. With `res_1080_15x`, the proxy gives
+the game's 1920x1080 mode the size 1280x720 to get just that. The settings list still shows and saves 1920x1080.
+
+In a window, the drawing scale is the mode's size divided by the layout's instead, so there the 1920x1080 setting gives
+a 1280x720 window at 1x (read from the code, not tried).
 
 No game code is changed for this. The game's window setup (VA 0x6F21A0 in 1.10.7) builds its list of modes with
 `EnumDisplayMonitors`, whose callback gets the object that holds the list, and then reads the chosen mode's size from

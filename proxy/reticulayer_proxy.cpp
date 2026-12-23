@@ -419,11 +419,12 @@ static const char* CodeWrite(int n, BYTE* const at[], const BYTE* const bytes[],
 }
 
 // ---- res_1080_15x (res_1080_15x=0 turns it off): the 1920x1080 setting draws the UI at 1.5x ----
-// The game's UI scale is a whole number, floor(height / 600), and its layout (canvas) is the chosen mode divided by
-// it: 1920x1080 gives scale 1 and a 1920x1080 layout, everything at 1x. With the key, the game gets 1280x720 as the
-// mode's size whenever the chosen mode is 1920x1080 (the list still shows 1920x1080, and saves it by that name): the
-// 1280x720 layout the game uses at 4K, drawn at 2x (2560x1440) and shrunk to the screen, i.e. the UI at 1.5x. On a 4K
-// screen 1920x1080 then looks like 3840x2160.
+// The game works with two whole numbers. Its layout is the chosen mode's size divided by floor(height / 600): 1920x1080
+// gives a 1920x1080 layout, 1280x720 a 1280x720 one (as 3840x2160 does). In fullscreen it then draws at the screen's
+// size divided by the layout's, rounded up, and shrinks the picture to the screen. So on a 1080-line screen 1920x1080
+// is drawn at 1x, but 1280x720 (not in the game's list there) at 2x (1.5 rounded up, 2560x1440) and shown at 1.5x. With
+// the key, the game gets 1280x720 as the mode's size whenever the chosen mode is 1920x1080 (the list still shows
+// 1920x1080, and saves it by that name). On a 4K screen 1920x1080 then looks like 3840x2160.
 // No code is changed: the game's window setup (Sims.exe 1.10.7 VA 0x6F21A0) builds its mode list anew with
 // EnumDisplayMonitors (the callback's parameter is the object that holds the list), then reads the chosen mode's size
 // from it, the only place that does; everything else goes by the names. So the call is hooked in Sims.exe's import
