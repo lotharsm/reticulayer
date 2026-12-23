@@ -39,16 +39,6 @@ Taken on a 4K screen (3840x2160). Click a picture to see it at full size.
 |---|---|
 | ![Wall edges without Reticulayer](docs/screenshots/kitchen-without.png) | ![Wall edges with Reticulayer](docs/screenshots/kitchen-with.png) |
 
-### Dining patio
-| Without Reticulayer | With Reticulayer |
-|---|---|
-| ![Dining patio without Reticulayer](docs/screenshots/dining-without.png) | ![Dining patio with Reticulayer](docs/screenshots/dining-with.png) |
-
-### Walls and stairs
-| Without Reticulayer | With Reticulayer |
-|---|---|
-| ![Walls and stairs without Reticulayer](docs/screenshots/stairs-without.png) | ![Walls and stairs with Reticulayer](docs/screenshots/stairs-with.png) |
-
 ### Fences and plants
 | Without Reticulayer | With Reticulayer |
 |---|---|
