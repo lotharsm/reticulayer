@@ -356,6 +356,11 @@ call :sum "transfers on panels with a twin 0," "panel readback counted as a tran
 call :sum "read-backs of panels with the twin scaled into them first 1" "panel readback not scaled from the twin"
 call :clean
 
+echo === panel_scale=4 + a panel drawn once, then every twin remade (as the neighbourhood's house pictures): still shown and read back
+set OVTEST_PANEL_READBACK=1
+for %%O in (1 2) do for %%Q in (4 2.5) do call :ponce %%O %%Q
+set OVTEST_PANEL_READBACK=
+
 echo === panel_scale off (the same test without it: the panel at 1x, 20 coloured pixels, so the run must fail)
 call :ini
 %OVT% panel %GAME% >nul && (echo FAIL: the panel test passes without panel_scale: it does not see the twin& set FAIL=1)
@@ -541,6 +546,18 @@ rem %1 the mode, then the ini's keys: write the ini and run ovtest
 set SKIP=1
 call :ini %*
 %OVT% %1 %GAME% || set FAIL=1
+exit /b 0
+
+rem <1: the panel's framebuffer destroyed, 2: kept> <the remake's scale>: a panel drawn once at 4x survives the remake
+:ponce
+echo --- framebuffer %1, remade at %2x
+set OVTEST_PANEL_ONCE=%1
+call :run panel "panel_scale=4" "panel_scale_skip=64x3" "panel_remake=%2"
+set OVTEST_PANEL_ONCE=
+call :has "panel scale: UI scale %2x measured (twins were at 4x)" "no remake: the test checks nothing"
+call :sum "0 left on the game image)" "the panel read from the game image after a remake"
+call :sum "read-backs of panels with the twin scaled into them first 1" "panel readback after a remake not scaled from the twin"
+call :clean
 exit /b 0
 
 rem "text" "what failed": the log (:has, :hasr regex) or the summary (:sum, :sumr) must have the text

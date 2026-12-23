@@ -413,7 +413,9 @@ Some UI elements (tooltips, dialogs, the clock and needs panels, the event inset
 a twin at the UI scale, redirects the game's render passes into it (with viewports, scissors and clears scaled) and
 makes the draws that show it read the twin. The UI scale is the one measured on text drawn into a full-size target;
 before any text is measured, the swapchain height divided by 720 when that is whole. When the measured scale changes,
-the twins are made again (the old ones are freed some frames later). When the game destroys a panel, its twin is freed
+the twins at another scale are made again; one that was drawn stays readable until a pass has drawn into its successor,
+and one whose framebuffer is gone stays for good: the game draws the neighbourhood's house pictures once, destroys their
+framebuffers a few frames later and shows the pictures from then on. When the game destroys a panel, its twin is freed
 with it: the game may destroy an image only once the GPU has finished the work that uses it. Nothing waits longer, as
 the first-launch expansion import remakes its panels thousands of times while it shows few frames. When the game reads a
 panel back (a copy to a buffer or another image, or a blit from it: the lot and Sim pictures it saves into the user

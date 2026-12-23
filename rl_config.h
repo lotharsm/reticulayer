@@ -120,6 +120,7 @@ static int g_panelScale = 0;        // 0 = off, 1 = at the UI scale, 2 = at g_pa
 static uint32_t g_panelForceQ = 0;  // panel_scale=<1.25..8> (tests): that scale, q
 static uint32_t g_panelSkipW[16] = {}, g_panelSkipH[16] = {};  // panel_scale_skip=<W>x<H> ...: sizes left alone
 static int g_panelSkipN = 0;
+static uint32_t g_panelRemakeQ = 0;  // panel_remake=<1.25..8> (tests): drawn panels are remade at this scale
 struct RtImg {
     VkImage img = VK_NULL_HANDLE;
     VkDeviceMemory mem = VK_NULL_HANDLE;
@@ -512,8 +513,8 @@ static const wchar_t kDefCornerAlpha[] = L"26 27 28";    // objects: alpha from 
 static const wchar_t kDefHoleFill[] = L"26 27 28";       // objects: enclosed 1-2 pixel holes filled at 2.62x and more
 static const wchar_t kDefUpscaleSoft[] = L"0.3";         // softer UI and icon edges
 static const wchar_t kDefPortraits[] = L"0 0.4 180x135"; // family portraits: no sharpen, soft 0.4
-// Fixed values (Ini::Fix: end_bias, upscale_text_atlas, text_redraw_gate, text_redraw_atlas, panel_scale_skip) and
-// world_any_size are read only from [test].
+// Fixed values (Ini::Fix: end_bias, upscale_text_atlas, text_redraw_gate, text_redraw_atlas, panel_scale_skip,
+// panel_remake) and world_any_size are read only from [test].
 
 // reticulayer.ini. In the game's [filter] section the layer reads only enabled (0: the override starts off and
 // panel_scale is off), ui_redraw, verbose_log (InitPaths, rl_core.h) and the debug keys; every feature runs as built in
@@ -811,6 +812,9 @@ static void LoadConfig() {
             g_panelSkipW[g_panelSkipN] = w, g_panelSkipH[g_panelSkipN++] = h;
             p += used;
         }
+        wchar_t rb[32] = {};
+        ini.Fix(L"panel_remake", L"0", rb);  // test only: a remake (RescalePanels) at each command buffer
+        g_panelRemakeQ = ScaleQ((float)_wtof(rb));
         if (g_panelScale) {
             text += g_panelScale == 1 ? "; panel scale: small UI targets rendered at the UI scale"
                                       : "; panel scale: small UI targets rendered at " + QStr(g_panelForceQ) + "x (forced)";

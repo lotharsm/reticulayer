@@ -1039,6 +1039,9 @@ int main(int argc, char** argv) {
         const uint32_t PW = 16, PH = 10;
         const bool pd = getenv("OVTEST_PANEL_DEPTH") != nullptr;
         const bool prb = getenv("OVTEST_PANEL_READBACK") != nullptr;
+        // OVTEST_PANEL_ONCE: as the neighbourhood's house pictures, the panel is drawn in run 1 only and shown again in
+        // run 2, after the layer remade its twins (panel_remake=); 1: its framebuffer is destroyed in between, 2: kept
+        const char* once = getenv("OVTEST_PANEL_ONCE");
         // the game's panel depths have these too (usage 0x27 with the attachment bit), though it never reads them
         const VkImageUsageFlags kGameDepthUsage =
             VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -1152,6 +1155,7 @@ int main(int argc, char** argv) {
         vkUpdateDescriptorSets(dev, 2, wr, 0, nullptr);
         const uint8_t* want = texQData + 7 * 4;  // texel (1,1)
         for (int rep = 0; rep < 2; ++rep) {
+            if (rep && once && *once == '1') vkDestroyFramebuffer(dev, fbP, nullptr), fbP = VK_NULL_HANDLE;
             CHECK(vkBeginCommandBuffer(cb, &cbbi));
             VkClearValue clear{};
             VkRenderPassBeginInfo rpbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
@@ -1242,16 +1246,18 @@ int main(int argc, char** argv) {
                 rpbi.clearValueCount = 0;
                 rpbi.pClearValues = nullptr;
             }
-            vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
             VkDeviceSize off = 0;
-            vkCmdBindVertexBuffers(cb, 0, 1, &pvb, &off);
-            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pl, 0, 1, &sets[0], 0, nullptr);
-            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pd ? pipePD : pipeTarget);
-            vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_VERTEX_BIT, 0, 64, identity);
-            VkViewport pvp{0, 0, (float)PW, (float)PH, 0, 1};
-            vkCmdSetViewport(cb, 0, 1, &pvp);
-            vkCmdDraw(cb, 6, 1, 0, 0);
-            vkCmdEndRenderPass(cb);
+            if (!rep || !once) {
+                vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+                vkCmdBindVertexBuffers(cb, 0, 1, &pvb, &off);
+                vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pl, 0, 1, &sets[0], 0, nullptr);
+                vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pd ? pipePD : pipeTarget);
+                vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_VERTEX_BIT, 0, 64, identity);
+                VkViewport pvp{0, 0, (float)PW, (float)PH, 0, 1};
+                vkCmdSetViewport(cb, 0, 1, &pvp);
+                vkCmdDraw(cb, 6, 1, 0, 0);
+                vkCmdEndRenderPass(cb);
+            }
             rpbi.renderPass = rp;
             rpbi.framebuffer = fb;
             rpbi.renderArea = {{0, 0}, {W, H}};

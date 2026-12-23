@@ -1770,10 +1770,12 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkBeginCommandBuffer(VkCommandBuffer
     VkResult r = dd->BeginCommandBuffer(cb, bi);
     if (r == VK_SUCCESS) GtBegin(dd, cb);
     // panel_scale=: panel twins made again at the UI scale measured (outside any render pass)
-    if (r == VK_SUCCESS && g_panelScale == 1) {
+    if (r == VK_SUCCESS && (g_panelScale == 1 || g_panelRemakeQ)) {
         std::vector<std::string> lines;
         {
             std::lock_guard<std::mutex> l(g_st);
+            if (g_panelRemakeQ && std::any_of(g_rtImgs.begin(), g_rtImgs.end(), [](auto& kv) { return kv.second.drawn; }))
+                g_rtRescaleWant = g_panelForceQ = g_panelRemakeQ;
             if (g_rtRescaleWant && !g_secondaryCbs.count(cb)) {
                 if (g_rtRescaleWant == PanelQ()) RescalePanels(dd, g_rtRescaleWant, lines);
                 g_rtRescaleWant = 0, g_rtRescaleWait = 0;

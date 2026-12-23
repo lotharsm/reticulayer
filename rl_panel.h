@@ -54,7 +54,8 @@ static void RtReadBack(VkCommandBuffer cb, VkImage img, VkImageLayout il, const 
         std::lock_guard<std::mutex> l(g_st);
         auto t = g_rtImgs.find((uint64_t)img);
         if (t == g_rtImgs.end() || t->second.bad) return;
-        const RtImg& r = t->second;
+        auto pv = g_rtPrev.find((uint64_t)img);  // the twin from before a remake, while the new one is not drawn
+        const RtImg& r = !t->second.drawn && pv != g_rtPrev.end() ? pv->second : t->second;
         auto gi = g_images.find((uint64_t)img);
         if (!r.drawn || !r.inited || r.aspect != VK_IMAGE_ASPECT_COLOR_BIT || gi == g_images.end() ||
             !(gi->second.usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
@@ -281,22 +282,39 @@ static std::string MakeRtFb(DeviceData* dd, const VkFramebufferCreateInfo* ci, u
     return b;
 }
 
-// The UI scale measured differs from the one the panel twins were made at (for 10 frames): every panel twin is made
-// again at the new scale, also for the framebuffers that stayed at 1x for want of a scale. The old twins go to the
-// grave; a new twin is read only once a pass has drawn into it (until then the old twin if it was drawn, g_rtPrev, else
-// the game image). Called under g_st, at the start of a primary command buffer (outside any render pass).
+// The UI scale measured differs from the one the panel twins were made at (for 10 frames): every panel twin at another
+// scale is made again at the new one, also for the framebuffers that stayed at 1x for want of a scale. The old twins go
+// to the grave; a new twin is read only once a pass has drawn into it (until then the old twin if it was drawn,
+// g_rtPrev, else the game image). A drawn twin whose framebuffer is gone gets no new one and stays: the game draws the
+// neighbourhood's house pictures once and destroys their framebuffers. Called under g_st, at the start of a primary
+// command buffer (outside any render pass).
 static void RescalePanels(DeviceData* dd, uint32_t q, std::vector<std::string>& lines) {
-    for (auto& kv : g_rtFbs) g_rtFbGrave.emplace_back(g_frames + kGraveFrames, kv.second.fb);
-    g_rtFbs.clear();
-    for (auto& kv : g_rtImgs) {
-        auto p = g_rtPrev.find(kv.first);
-        if (kv.second.drawn && !kv.second.bad && !kv.second.shared) {  // its content stays readable until the new twin is drawn
-            if (p != g_rtPrev.end()) g_rtImgGrave.emplace_back(g_frames + kGraveFrames, p->second);
-            g_rtPrev[kv.first] = kv.second;
-        } else
-            g_rtImgGrave.emplace_back(g_frames + kGraveFrames, kv.second);
+    auto keeps = [&](uint64_t img) {
+        auto t = g_rtImgs.find(img);
+        return t != g_rtImgs.end() && t->second.q == q && !t->second.bad;
+    };
+    for (auto it = g_rtFbs.begin(); it != g_rtFbs.end();) {
+        const RtFb& rf = it->second;
+        if (rf.q == q && std::all_of(rf.imgs.begin(), rf.imgs.end(), keeps)) {
+            ++it;
+            continue;
+        }
+        g_rtFbGrave.emplace_back(g_frames + kGraveFrames, rf.fb);
+        it = g_rtFbs.erase(it);
     }
-    g_rtImgs.clear();
+    for (auto it = g_rtImgs.begin(); it != g_rtImgs.end();) {
+        if (keeps(it->first)) {
+            ++it;
+            continue;
+        }
+        const RtImg& t = it->second;
+        if (t.drawn && !t.bad && !t.shared) {  // its content stays readable until the new twin is drawn
+            BuryRtPrev(it->first);
+            g_rtPrev[it->first] = t;
+        } else
+            g_rtImgGrave.emplace_back(g_frames + kGraveFrames, t);
+        it = g_rtImgs.erase(it);
+    }
     StaleRtShadows();
     const uint32_t old = g_rtCurQ;
     const bool mixed = g_rtStale;
@@ -306,6 +324,7 @@ static void RescalePanels(DeviceData* dd, uint32_t q, std::vector<std::string>& 
     int made = 0;
     std::vector<std::pair<uint64_t, FbCi>> all(g_rtFbCi.begin(), g_rtFbCi.end());  // MakeRtFb records them again
     for (auto& kv : all) {
+        if (g_rtFbs.count(kv.first)) continue;  // kept
         VkFramebufferCreateInfo ci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
         ci.renderPass = (VkRenderPass)kv.second.rp;
         ci.attachmentCount = (uint32_t)kv.second.views.size();
@@ -314,6 +333,14 @@ static void RescalePanels(DeviceData* dd, uint32_t q, std::vector<std::string>& 
         std::string m = MakeRtFb(dd, &ci, kv.first);
         if (!m.empty()) lines.push_back(m);
         made += g_rtFbs.count(kv.first) ? 1 : 0;
+    }
+    for (auto it = g_rtPrev.begin(); it != g_rtPrev.end();) {  // no framebuffer left to make a new twin for
+        if (g_rtImgs.count(it->first)) {
+            ++it;
+            continue;
+        }
+        g_rtImgs[it->first] = it->second;
+        it = g_rtPrev.erase(it);
     }
     if (g_rtRescales <= 20) {
         char b[200];
@@ -393,9 +420,15 @@ static void MirrorRtBarriers(uint32_t n, const B* ib, std::vector<B>& out) {
             if (!rec || rec->owner != (uint64_t)ib[i].image || !t->second.drawn) continue;
         }
         B m = ib[i];
-        m.image = t->second.img;
         m.subresourceRange.levelCount = 1;
         m.subresourceRange.layerCount = 1;
+        auto pv = g_rtPrev.find((uint64_t)ib[i].image);
+        if (pv != g_rtPrev.end()) {  // the twin from before a remake is still read
+            if (out.empty()) out.assign(ib, ib + n);
+            m.image = pv->second.img;
+            out.push_back(m);
+        }
+        m.image = t->second.img;
         if (!t->second.inited) m.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         // shortcut: set at record time, so a recording dropped before its submit leaves the twin's real layout behind;
         // track it per submit if the game ever re-records a panel pass unsubmitted
