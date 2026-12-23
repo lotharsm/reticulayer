@@ -1586,7 +1586,10 @@ int main(int argc, char** argv) {
         mat[0] = 3.0f * w / W;
         cur = Draw{pipe, other, layout, &set, 1, vb, VK_SHADER_STAGE_VERTEX_BIT, 64, mat, rowVbs};
         writeSet(vp);
-        for (int rep = 0; rep < 3; ++rep) CHECK(render(img));
+        for (int rep = 0; rep < 3; ++rep) {
+            CHECK(render(img));
+            if (!rep && w == 74 && h == 37) Sleep(3000);  // a catalog icon: drawn on a thread of its own meanwhile
+        }
         // each row's quad one texel and three target rows high, so that the layer can measure 3x on that axis
         auto spread = [&](float half) {
             for (int row = 0; row < 3; ++row)
@@ -2374,7 +2377,7 @@ int main(int argc, char** argv) {
                        bad ? "FAIL" : "ok");
             }
         }
-        for (const char* name : {"picture.bin", "picture.bin2"})
+        for (const char* name : {"picture.bin", "picture.bin2", "picture.bin5"})
             if (pictureCheck(name, "21 picture", pipeTarget, pipeOther, pl, vbuf, rowVbU, 1, 1, rowVbUPtr)) return 1;
         // picture.bin4: only parts of it are redrawn (Create-a-Sim's bars, 800x600 at 3x; the target shows it around texel
         // 232, 64 pixels wide): row 0 through the tops of the bars, row 2 above them. The drawing where it is opaque, else

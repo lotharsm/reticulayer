@@ -447,11 +447,14 @@ if exist "..\UIGraphics\UIGraphics.far" (out\trtest.exe "..\UIGraphics\UIGraphic
 echo === ui_redraw: every picture of uipictures.h found and redrawn, then two and a speech bubble drawn through the layer (needs UIGraphics.far and Sprites.iff too)
 if not exist "..\UIGraphics\UIGraphics.far" (echo skipped: no UIGraphics.far& goto nopics)
 out\trtest.exe "..\UIGraphics\UIGraphics.far" pictures "%M%\picture.bin" || set FAIL=1
+echo === ui_redraw: every catalog icon of caticons.h found and drawn; one of them through the layer too (needs the game's files)
+out\trtest.exe "..\UIGraphics\UIGraphics.far" catalog "%M%\picture.bin5" || set FAIL=1
 if not exist "%M%\UIGraphics" mkdir "%M%\UIGraphics"
 rem a hard link where the folders share a drive (the archive is 55 MB)
 mklink /h "%M%\UIGraphics\UIGraphics.far" "..\UIGraphics\UIGraphics.far" >nul 2>nul || copy /y "..\UIGraphics\UIGraphics.far" "%M%\UIGraphics\" >nul
 if not exist "%M%\GameData" mkdir "%M%\GameData"
 copy /y "..\GameData\Sprites.iff" "%M%\GameData\" >nul
+copy /y "..\GameData\floors.iff" "%M%\GameData\" >nul
 set OBJ=GameData\Objects ExpansionShared ExpansionPack4 ExpansionPack6
 for %%d in (%OBJ%) do (
     if not exist "%M%\%%d" mkdir "%M%\%%d"
@@ -462,15 +465,16 @@ call :has "UI redraw: known UI pictures drawn from shapes" "ui_redraw config tex
 call :has "44x15 at 3x made, 132x45 (picture cpanel\Buttons\Speed1.bmp" "no picture twin"
 call :has "800x52 at 3x made, 2400x156 (picture NghUI\banner_neighborhood.bmp" "no twin of a picture as wide as a font atlas"
 call :has "800x600 at 3x made, 2400x1800 (picture Nbhd\CreateACharBack.BMP" "no twin of a picture redrawn in parts"
-rem each: four frames of two draws: the first frame before the twin is made, then never the filter (the last one stretched; the one in parts: three frames)
-call :sum "picture draws through a twin 16, through the filter instead 6" "picture draws filtered once the twin is there"
+rem each: four frames of two draws: the first frame before the twin is made, then never the filter (the last one stretched; the one in parts: three frames; the catalog icon: two before, as a thread draws it)
+call :sum "picture draws through a twin 20, through the filter instead 10; catalog icons drawn 1, left as they are 0" "picture draws filtered once the twin is there"
+call :has "74x37 at 3x made, 222x111 (catalog icon GameData\floors.iff 8" "no twin of a catalog icon"
 call :hasnot "known pictures are not in the game" "a known picture not found"
 call :clean
 call :run fsr "%SM8%" "outline=%L8%" "fsr=%L8%" "text_redraw=1" "ui_redraw=1"
 call :has "64x64 at 3x made, 192x192 (picture Sprites.iff\102-0" "no speech bubble twin"
 call :sum "picture draws through a twin 6, through the filter instead 3" "speech bubble filtered once the twin is there"
 call :clean
-del /q "%M%\picture.bin" "%M%\picture.bin2" "%M%\picture.bin3" "%M%\picture.bin4" "%M%\UIGraphics\UIGraphics.far" "%M%\GameData\Sprites.iff"
+del /q "%M%\picture.bin" "%M%\picture.bin2" "%M%\picture.bin3" "%M%\picture.bin4" "%M%\picture.bin5" "%M%\GameData\floors.iff" "%M%\UIGraphics\UIGraphics.far" "%M%\GameData\Sprites.iff"
 for %%d in (%OBJ%) do (
     del /q "%M%\%%d\%%~nd.far"
     rmdir "%M%\%%d"

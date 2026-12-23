@@ -54,6 +54,7 @@
 #include "spvpatch.h"
 #include "textredraw.h"
 #include "picredraw.h"
+#include "catalog.h"
 
 #include "rl_layer.h"
 #include "rl_outdir.h"
@@ -255,15 +256,17 @@ static VkPipeline OnDraw(DeviceData* dd, VkCommandBuffer cb, VkPipeline* restore
     // yet asks for a twin (the match) when drawn magnified, and keeps its look until then
     // ui_redraw=: a known picture reads its twin the same way (premultiplied: not where straight alpha is blended)
     // (known: whatever its shape, the bars are as wide as an atlas). laid: its twin has only parts of it (pr::Over)
-    bool bigFont = false, bigMaybe = false, known = false, picture = false, picFiltered = false, laid = false;
+    // icon: a catalog icon (its twin has the game's alpha, so any blending will do)
+    bool bigFont = false, bigMaybe = false, known = false, icon = false, picture = false, picFiltered = false, laid = false;
     const bool textShape = s.texW >= g_textMinW && s.texW >= g_textAspect * s.texH;
     if (!twinPipe && g_ovOn && g_redraw && s.altBound && s.texImg >= 0 && !s.texRT && s.texHandle) {
         auto ait = g_atlasSrc.find(s.texHandle);
-        known = ait != g_atlasSrc.end() && ait->second.pic;
+        icon = ait != g_atlasSrc.end() && ait->second.icon;
+        known = icon || (ait != g_atlasSrc.end() && ait->second.pic);
         if (known) {
             auto pit = g_pipes.find(s.pipe);
-            laid = pr::Over(*ait->second.pic);
-            picture = bigMaybe = pit != g_pipes.end() && (laid ? pit->second.over : !pit->second.straight);
+            laid = !icon && pr::Over(*ait->second.pic);
+            picture = bigMaybe = pit != g_pipes.end() && (laid ? pit->second.over : icon || !pit->second.straight);
             picFiltered = true;  // until it reads its twin or proves not magnified
         } else if (!textShape && ait != g_atlasSrc.end() && !ait->second.failed) {
             (ait->second.font ? bigFont : bigMaybe) = true;
@@ -324,7 +327,8 @@ static VkPipeline OnDraw(DeviceData* dd, VkCommandBuffer cb, VkPipeline* restore
         }
         if (twinQ && !UsableTwin(s.texHandle, twinQ, cb)) {
             auto ait = g_atlasSrc.find(s.texHandle);
-            if (ait != g_atlasSrc.end() && !ait->second.failed && ait->second.tried.insert(twinQ).second) {
+            if (ait != g_atlasSrc.end() && !ait->second.failed && (!icon || IconReady(ait->second, twinQ)) &&
+                ait->second.tried.insert(twinQ).second) {
                 g_twinWant.emplace_back(s.texHandle, twinQ);
             }
             if (textDraw) ++g_textNoTwinWait;
@@ -346,6 +350,7 @@ static VkPipeline OnDraw(DeviceData* dd, VkCommandBuffer cb, VkPipeline* restore
             *restore = RestorePipe(s);
             twinPipe = (VkPipeline)s.pipe;
             s.dirty = true;  // the next draw binds the game's sets again
+            if (icon) IconReady(g_atlasSrc[s.texHandle], twinQ);  // (shown: kept)
             if (picture) {
                 ++g_picDraws;
                 picFiltered = false;
@@ -2491,6 +2496,7 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyDevice(VkDevice device, const V
             for (auto& t : kv.second) FreeTwin(dd, t);
         g_twins.clear();
         g_atlasSrc.clear();
+        g_icons.clear();
         g_twinWant.clear();
         for (auto& g : g_twinGrave) FreeTwin(dd, g.second);
         g_twinGrave.clear();

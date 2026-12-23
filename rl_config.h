@@ -21,7 +21,7 @@ enum RedrawMode { kRedrawOff = 0, kRedrawCopy = 1, kRedrawFonts = 2 };
 static int g_redraw = kRedrawOff;
 static float g_redrawGate = 0.15f;  // text_redraw_gate=<0..1>: how far a glyph may differ from its outline and still be redrawn
 static bool g_redrawSimoleon = false;  // text_redraw_simoleon= (built in 1): the game's Simoleon ('$') from its own outline
-static bool g_picRedraw = false;  // ui_redraw= (built in 1): known UI pictures drawn from shapes (picredraw.h)
+static bool g_picRedraw = false;  // ui_redraw= (built in 1): known UI pictures drawn from shapes (picredraw.h), catalog icons (catalog.h)
 static const uint32_t kRedrawMaxScale = 8;
 // scales (text twins, panel twins) are fixed point: kQ per 1x. Whole scales are k * kQ; a fractional one is the
 // measured scale rounded to 1/kQ (the game keeps fullscreen modes at whole scales: 1364x768 on 4K renders 4092x2304 at 3x). Twins are made from kMinScale up.
@@ -65,6 +65,7 @@ struct AtlasSrc {
     uint64_t hash = 0;
     bool failed = false;  // no font matched (or another error): no twin at any scale
     const pr::Pic* pic = nullptr;  // ui_redraw=: the picture it shows (then never text)
+    bool icon = false;    // ui_redraw=: an icon of the Buy or Build catalog, its drawing in g_icons
     bool font = false;    // a font was matched (text_redraw=1): its draws are text, whatever the atlas's shape
     std::set<uint32_t> tried;  // the scales a twin was attempted at
 };
@@ -75,6 +76,11 @@ static float g_redrawAspect = 4.0f;  // text_redraw_atlas=<min aspect> (tests)
 static const uint32_t kRedrawMinW = 384, kRedrawMaxH = 256;
 static std::unordered_map<uint64_t, std::vector<AtlasTwin>> g_twins;  // game image -> its twins (one per scale)
 static std::unordered_map<uint64_t, AtlasSrc> g_atlasSrc;             // game image -> its texels
+// ui_redraw=: the drawings of catalog icons (catalog.h) by content (AtlasSrc::hash) and scale, made once for all the
+// game's images of an icon; those not shown for longest go once there are more than kIconBytes (IconReady)
+struct IconDrawing { std::shared_ptr<ct::Job> job; uint64_t lastUse = 0; };
+static std::map<std::pair<uint64_t, uint32_t>, IconDrawing> g_icons;
+static const size_t kIconBytes = 32 << 20;  // about 340 icons at 3x
 static std::vector<std::pair<uint64_t, uint32_t>> g_twinWant;         // (image, scale): make at the next command buffer start
 // resources of the layer's own that recorded work may still read are destroyed this many presents later (Reap)
 static const uint64_t kGraveFrames = 120;

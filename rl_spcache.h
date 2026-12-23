@@ -433,21 +433,10 @@ static void SpPresent(DeviceData* dd, uint64_t frame) {
     for (auto& x : g_spSkip) x = 0;
 }
 
-// sprite_cache=: the game's vertex memory is uncached for the CPU, where memcpy is slow and 16-byte streaming loads
-// (SSE4.1) are fast: those, over the 16-byte blocks the range touches (within the mapping: its start is 16-byte aligned
-// and blocks do not cross pages)
-static bool SpSse41() {
-    static int has = -1;
-    if (has < 0) {
-        int r[4];
-        __cpuid(r, 1);
-        has = (r[2] & (1 << 19)) != 0;
-    }
-    return has != 0;
-}
-
+// sprite_cache=: streaming loads (FastCopy) over whole 16-byte blocks, those the range touches (within the mapping: its
+// start is 16-byte aligned and blocks do not cross pages)
 static bool SpStreamCopy(uint8_t* dst, const uint8_t* src, size_t n) {
-    if (!SpSse41()) return false;
+    if (!HasSse41()) return false;
     const uintptr_t a = (uintptr_t)src & ~(uintptr_t)15, e = ((uintptr_t)src + n + 15) & ~(uintptr_t)15;
     __declspec(align(16)) uint8_t tmp[96 * 64 + 32];
     if (e - a > sizeof tmp) return false;
@@ -480,7 +469,7 @@ static uint32_t SpDrawScale(const CbState& s, const PipeInfo& pi, uint32_t first
     uint8_t v[96 * 64];
     if (need > sizeof v) return 0;
     const uint8_t* src = mi->second.ptr + (at - mi->second.off);
-    const bool stream = ((uintptr_t)src & ~(uintptr_t)15) >= (uintptr_t)mi->second.ptr && SpSse41();
+    const bool stream = ((uintptr_t)src & ~(uintptr_t)15) >= (uintptr_t)mi->second.ptr && HasSse41();
     const double tr = SpNowMs();
     const bool got = stream ? SpStreamCopy(v, src, (size_t)need) : SafeCopy(v, src, (size_t)need);
     g_spCpuRead += SpNowMs() - tr, ++g_spReadVN[stream ? 0 : 1];

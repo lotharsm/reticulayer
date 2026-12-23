@@ -813,6 +813,25 @@ static void Chunks(const std::vector<uint8_t>& b, Got got) {
     }
 }
 
+// The rows of an SPR# picture (q: after its size; end: of the file), each texel given to put(x, y, colour).
+template <class Put>
+static void SprRows(const uint8_t* q, const uint8_t* end, Put put) {
+    for (int y = 0; q + 1 < end && *q != 5; q += 2) {  // 5: end
+        if (*q == 9) y += q[1];                        // empty rows
+        if (*q != 4) continue;
+        int x = 0;  // a row: 1 = nothing, 2 = one colour n times (and a filler byte), 3 = n colours (to an even count)
+        const uint8_t* const next = std::min(end, q + std::max<int>(q[1], 2));
+        for (q += 2; q + 1 < next;) {
+            const int op = q[0], n = q[1];
+            q += 2;
+            if (op == 1) x += n;
+            for (int k = 0; op > 1 && k < n && q + (op == 2 ? 0 : k) < end; ++k) put(x++, y, q[op == 2 ? 0 : k]);
+            q += op == 1 ? 0 : op == 2 ? 2 : n + (n & 1);
+        }
+        q = next - 2, ++y;
+    }
+}
+
 // The sprites of kPics from the game's Sprites.iff, checked by hash, into all (as Originals).
 static void ReadSprites(const std::wstring& path, std::vector<std::vector<uint32_t>>& all) {
     FILE* f = _wfsopen(path.c_str(), L"rb", _SH_DENYNO);  // (the game may have it open)
@@ -841,22 +860,9 @@ static void ReadSprites(const std::wstring& path, std::vector<std::vector<uint32
         const std::vector<uint8_t>& pal = palettes[U32(&s[8])];  // 16 bytes, then 256 x r, g, b
         if (pal.size() < 16 + 768) continue;
         all[i].assign((size_t)p.w * p.h, 0xff00ff);
-        const uint8_t* q = &s[U32(&s[12 + 4 * size]) + 8];
-        for (int y = 0; *q != 5; q += 2) {  // 5: end
-            if (*q == 9) y += q[1];         // empty rows
-            if (*q != 4) continue;
-            int x = 0;  // a row: 1 = nothing, 2 = one colour n times (and a filler byte), 3 = n colours (to an even count)
-            const uint8_t* const end = q + q[1];
-            auto put = [&](uint8_t c) { all[i][(size_t)y * p.w + x++] = pal[16 + c * 3] << 16 | pal[17 + c * 3] << 8 | pal[18 + c * 3]; };
-            for (q += 2; q < end;) {
-                const int op = q[0], n = q[1];
-                q += 2;
-                if (op == 1) x += n;
-                for (int k = 0; op > 1 && k < n; ++k) put(q[op == 2 ? 0 : k]);
-                q += op == 1 ? 0 : op == 2 ? 2 : n + (n & 1);
-            }
-            q = end - 2, ++y;
-        }
+        SprRows(&s[U32(&s[12 + 4 * size]) + 8], s.data() + s.size(), [&](int x, int y, uint8_t c) {
+            all[i][(size_t)y * p.w + x] = pal[16 + c * 3] << 16 | pal[17 + c * 3] << 8 | pal[18 + c * 3];
+        });
     }
 }
 

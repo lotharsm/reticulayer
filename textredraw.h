@@ -93,6 +93,25 @@ static bool ParseFfn(const std::string& name, std::vector<uint8_t>&& raw, Font& 
     return !f.g.empty();
 }
 
+// the directory of a FAR (version 1) archive; false = it is not one
+struct FarEntry { std::string name; uint32_t size, off; };
+static bool FarList(FILE* fp, std::vector<FarEntry>& list) {
+    auto rd = [&](void* p, size_t n) { return fread(p, 1, n, fp) == n; };
+    char sig[8];
+    uint32_t ver = 0, mo = 0, n = 0;
+    if (!rd(sig, 8) || memcmp(sig, "FAR!byAZ", 8) || !rd(&ver, 4) || !rd(&mo, 4) || ver != 1 || fseek(fp, (long)mo, SEEK_SET) || !rd(&n, 4))
+        return false;
+    bool ok = true;
+    for (uint32_t i = 0; i < n && ok; ++i) {
+        uint32_t s1, s2, off, nl;
+        ok = rd(&s1, 4) && rd(&s2, 4) && rd(&off, 4) && rd(&nl, 4) && nl < 1024;
+        std::string nm(ok ? nl : 0, '\0');
+        ok = ok && rd(&nm[0], nl);
+        if (ok) list.push_back(FarEntry{nm, s1, off});
+    }
+    return true;
+}
+
 // the files of a FAR (version 1) archive that want(name) asks for, each given to got(name, bytes)
 template <class Want, class Got>
 static bool ReadFar(const std::wstring& farPath, Want want, Got got, std::string& err) {
@@ -101,28 +120,16 @@ static bool ReadFar(const std::wstring& farPath, Want want, Got got, std::string
         err = "UIGraphics.far not found";
         return false;
     }
-    auto rd = [&](void* p, size_t n) { return fread(p, 1, n, fp) == n; };
-    char sig[8];
-    uint32_t ver = 0, mo = 0, n = 0;
-    bool ok = rd(sig, 8) && !memcmp(sig, "FAR!byAZ", 8) && rd(&ver, 4) && rd(&mo, 4) && ver == 1 && !fseek(fp, (long)mo, SEEK_SET) &&
-              rd(&n, 4);
-    if (!ok) {
+    std::vector<FarEntry> list;
+    if (!FarList(fp, list)) {
         fclose(fp);
         err = "UIGraphics.far: not a FAR version 1 archive";
         return false;
     }
-    struct Entry { std::string name; uint32_t size, off; };
-    std::vector<Entry> list;
-    for (uint32_t i = 0; i < n && ok; ++i) {
-        uint32_t s1, s2, off, nl;
-        ok = rd(&s1, 4) && rd(&s2, 4) && rd(&off, 4) && rd(&nl, 4) && nl < 1024;
-        std::string nm(ok ? nl : 0, '\0');
-        ok = ok && rd(&nm[0], nl);
-        if (ok && want(nm)) list.push_back(Entry{nm, s1, off});
-    }
     for (auto& e : list) {
+        if (!want(e.name)) continue;
         std::vector<uint8_t> raw(e.size);
-        if (fseek(fp, (long)e.off, SEEK_SET) || !rd(raw.data(), raw.size())) continue;
+        if (fseek(fp, (long)e.off, SEEK_SET) || fread(raw.data(), 1, raw.size(), fp) != raw.size()) continue;
         got(e.name, std::move(raw));
     }
     fclose(fp);

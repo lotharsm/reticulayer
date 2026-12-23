@@ -1,4 +1,4 @@
-// rl_text.h: text_redraw= (font atlas twins), ui_redraw= (twins of known UI pictures and speech bubbles).
+// rl_text.h: text_redraw= (font atlas twins), ui_redraw= (twins of known UI pictures, speech bubbles and catalog icons).
 // Part of reticulayer.cpp's one translation unit, included there only.
 #pragma once
 
@@ -124,6 +124,49 @@ static void MakeTwinPixels(const uint8_t* src, uint32_t w, uint32_t h, uint32_t 
     }
 }
 
+// ui_redraw=: whether the drawing of the catalog icon `as` at scale q is there; asks for it if nobody has yet. An icon that
+// stays as it is gets marked failed. Called under g_st.
+static bool IconReady(AtlasSrc& as, uint32_t q) {
+    const auto it = g_icons.find({as.hash, q});
+    if (it != g_icons.end()) {
+        it->second.lastUse = g_frames;
+        ct::Job& job = *it->second.job;
+        const int state = job.state.load(std::memory_order_acquire);
+        if (state == 2) as.icon = false, as.failed = true;
+        if (state && !job.src.empty()) {  // seen for the first time
+            std::vector<uint8_t>().swap(job.src);
+            g_deferLog.push_back((state == 1 ? "catalog icon drawn: " : "catalog icon keeps its look: ") + job.note);
+        }
+        return state == 1;
+    }
+    size_t bytes = 0;
+    for (auto& kv : g_icons)
+        if (kv.second.job->state == 1) bytes += kv.second.job->px.size();
+    while (bytes > kIconBytes) {
+        auto old = g_icons.end();
+        for (auto k = g_icons.begin(); k != g_icons.end(); ++k)
+            if (k->second.job->state == 1 && (old == g_icons.end() || k->second.lastUse < old->second.lastUse)) old = k;
+        if (old == g_icons.end() || old->second.lastUse + kGraveFrames > g_frames) break;  // all on screen
+        for (auto& kv : g_atlasSrc) {  // its twins go too; a later draw asks again
+            if (!kv.second.icon || kv.second.hash != old->first.first) continue;
+            kv.second.tried.clear();
+            auto tw = g_twins.find(kv.first);
+            if (tw == g_twins.end()) continue;
+            for (auto& t : tw->second) g_twinGrave.emplace_back(g_frames + kGraveFrames, t);
+            g_twins.erase(tw);
+        }
+        StaleTwinShadows();
+        bytes -= old->second.job->px.size();
+        g_icons.erase(old);
+    }
+    auto job = std::make_shared<ct::Job>();
+    job->game = g_dllDir + L"\\", job->src = as.px, job->sc = QS(q);
+    job->bgr = as.fmt == VK_FORMAT_B8G8R8A8_UNORM || as.fmt == VK_FORMAT_B8G8R8A8_SRGB;
+    g_icons[{as.hash, q}] = IconDrawing{job, g_frames};
+    ct::Post(job);
+    return false;
+}
+
 // returns a log line ("" = nothing to report). Called under g_st.
 static std::string BuildTwin(DeviceData* dd, VkCommandBuffer cb, uint64_t img, uint32_t q, bool withImage = false) {
     auto ait = g_atlasSrc.find(img);
@@ -137,7 +180,7 @@ static std::string BuildTwin(DeviceData* dd, VkCommandBuffer cb, uint64_t img, u
     char b[200];
     std::vector<uint8_t> px;
     const uint32_t W = tr::Scaled(as.w, QS(q)), H = tr::Scaled(as.h, QS(q));
-    if (!as.pic) MakeTwinPixels(as.px.data(), as.w, as.h, q, px);  // a picture is drawn whole, without the game's texels
+    if (!as.pic && !as.icon) MakeTwinPixels(as.px.data(), as.w, as.h, q, px);  // a picture is drawn whole, without the game's texels
     std::string note;
     if (as.pic) {
         // the drawings, kept: some take 0.2 s, and the game may upload a picture again as a new image
@@ -152,6 +195,11 @@ static std::string BuildTwin(DeviceData* dd, VkCommandBuffer cb, uint64_t img, u
         px.resize((size_t)W * H * 4);  // (a bubble may be less high than its image)
         snprintf(b, sizeof b, "picture %s, drawn in %llu ms", as.pic->name, (unsigned long long)(GetTickCount64() - t0));
         note = b;
+    } else if (as.icon) {
+        const auto d = g_icons.find({as.hash, q});
+        if (d == g_icons.end() || d->second.job->state != 1) return as.tried.erase(q), "";
+        px = d->second.job->px;
+        note = "catalog icon " + d->second.job->note;
     } else if (g_redraw == kRedrawFonts) {
         // the fonts, once; the result per atlas content and scale (the game uploads some atlases again as new images)
         static std::vector<tr::Font> fonts;
@@ -296,7 +344,8 @@ static std::string MakeTwin(DeviceData* dd, VkCommandBuffer cb, VkBuffer buf, Vk
     const bool atlas = im.w >= (std::min)(g_textMinW, kRedrawMinW) && im.w >= (std::min)(g_textAspect, g_redrawAspect) * im.h &&
                        im.h <= kRedrawMaxH;
     const bool pic = g_picRedraw && pr::HasSize(im.w, im.h);
-    if (!Is32BitColour(im.fmt) || (!atlas && !pic)) return "";
+    const bool icon = g_picRedraw && im.w == ct::kN * 2 && im.h == ct::kN;
+    if (!Is32BitColour(im.fmt) || (!atlas && !pic && !icon)) return "";
     char b[200];
     const VkBufferImageCopy& r = rg[0];
     if (n != 1 || r.imageOffset.x || r.imageOffset.y || r.imageExtent.width != im.w || r.imageExtent.height != im.h ||
@@ -327,11 +376,11 @@ static std::string MakeTwin(DeviceData* dd, VkCommandBuffer cb, VkBuffer buf, Vk
     }
     std::vector<uint8_t> src(im.w * 4);
     // (this memory is slow to read: other images of a picture's size are told by one row)
-    if (mapped && !atlas && SafeCopy(src.data(), up + (size_t)rl * (im.h / 4) * 4, src.size()) &&
+    if (mapped && !atlas && !icon && FastCopy(src.data(), up + (size_t)rl * (im.h / 4) * 4, src.size()) &&
         !pr::RowFits(farPath, src.data(), im.w, im.h, bgr))
         return "";
     src.resize((size_t)need);
-    if (!mapped || !SafeCopy(src.data(), up, (size_t)need)) {
+    if (!mapped || !FastCopy(src.data(), up, (size_t)need)) {
         snprintf(b, sizeof b, "text redraw: I%d %ux%u: staging memory NOT readable: no twin", im.id, im.w, im.h);
         return b;
     }
@@ -342,7 +391,7 @@ static std::string MakeTwin(DeviceData* dd, VkCommandBuffer cb, VkBuffer buf, Vk
     if (pic) {
         std::string why;
         as.pic = pr::Find(farPath, as.px.data(), im.w, im.h, bgr, why);
-        if (!as.pic && !atlas) {
+        if (!as.pic && !atlas && !icon) {
             if (why.empty()) return "";
             static std::set<uint64_t> told;  // once per size
             if (!told.insert((uint64_t)im.w << 32 | im.h).second) return "";
@@ -353,7 +402,8 @@ static std::string MakeTwin(DeviceData* dd, VkCommandBuffer cb, VkBuffer buf, Vk
     uint64_t hsh = 1469598103934665603ull ^ ((uint64_t)im.w << 32 | im.h);
     for (size_t i = 0; i < as.px.size(); ++i) hsh = (hsh ^ as.px[i]) * 1099511628211ull;
     as.hash = hsh;
-    g_atlasSrc[(uint64_t)img] = std::move(as);
+    as.icon = icon && !as.pic;
+    AtlasSrc& kept = g_atlasSrc[(uint64_t)img] = std::move(as);
     uint32_t q = g_lastScale;
     if (!q) {
         uint32_t k = 0;
@@ -365,5 +415,6 @@ static std::string MakeTwin(DeviceData* dd, VkCommandBuffer cb, VkBuffer buf, Vk
                  im.w, im.h);
         return b;
     }
+    if (kept.icon && !IconReady(kept, q)) return "";  // drawn on a thread of its own: its twin is made once a draw finds it ready
     return BuildTwin(dd, cb, (uint64_t)img, q, true);
 }

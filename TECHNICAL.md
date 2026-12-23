@@ -323,11 +323,48 @@ within 12 of 255 per channel. Frames equal to another sprite's need no entry of 
 Reading the files takes about 0.2 seconds, once, when the first such image is uploaded. Drawing a picture takes up to
 0.4 seconds at 3x (the sheet with the large career symbols; most take under 0.1), once per upload.
 
-Not redrawn: photos and painted scenes (the objects of the Buy catalog, the trolley bus, the limousine, the aquarium,
-the faces, the map and others), the frames of message boxes (soft already), `UniversalBack` (the upscale filter already
-shows it smooth, as its edges are soft) and the Japanese logo (no large version of it exists). Of `Sprites.iff`: the
-sprites that no object uses (104 to 123, 301, 500 to 507, 624 to 626, 628, 629, 632, 901, 902), the developers' red text
-labels (600 to 614, 620 to 623, 627) and the pizza (619).
+Not redrawn: photos and painted scenes (the trolley bus, the limousine, the aquarium, the faces, the map and others; the
+catalog's objects have a way of their own, next section), the frames of message boxes (soft already), `UniversalBack`
+(the upscale filter already shows it smooth, as its edges are soft) and the Japanese logo (no large version of it
+exists). Of `Sprites.iff`: the sprites that no object uses (104 to 123, 301, 500 to 507, 624 to 626, 628, 629, 632, 901,
+902), the developers' red text labels (600 to 614, 620 to 623, 627) and the pizza (619).
+
+### Catalog icons (`ui_redraw`)
+
+The objects in the Buy and Build catalogs are shown by icons of 37x37 texels, twice side by side in one `BMP_` chunk of
+74x37 (normal and highlighted). Nearly all are the object's own pictures of the closest zoom, shrunk until the larger
+side is 37 texels. Those pictures are in the same file, so the layer builds the icon again from them and shrinks them
+less: to 111 pixels at 3x. Nothing is invented and no picture is shipped. The code is in `catalog.h`.
+
+1. **Recognize.** `caticons.h` lists 1,103 icons: 839 of the Buy catalog, 205 of Build mode, and the base game's 29
+   floors and 30 wallpapers. A line has the icon's file, a signature (the mean red and blue of its quarters), which
+   pictures make it (direction, state, and sprites left out or added where the icon differs from the plain object), and
+   where they lie. An uploaded 74x37 image whose signature is near is compared with the icon in the game's file; each
+   colour must be within 8 of 255.
+2. **Put together.** The object's sprites are drawn over each other at full size as in the game, by the depth stored
+   with each pixel, and averaged down to the UI scale.
+3. **Fit to the icon.** The background and the shadow come from the icon, enlarged with EASU on the CPU. The
+   difference between the shrunk object and the icon, averaged over 3x3 texels, corrects the colours. Where the two
+   differ a lot (an effect or a part that the pictures do not have), the enlarged icon stays. The highlighted half gets
+   its own contrast, measured on the object's texels. For 16 icons that show an older look of their object or another
+   state of it (`o` in the list), the object is drawn over the plain background instead.
+4. **Swap.** The result becomes the image's twin and is drawn as the other pictures' twins are, without the filter.
+
+Icons of downloaded objects are not in the list. For an unknown 74x37 image the layer reads the `.iff` and `.far` files
+under `Downloads` and `GameData\UserObjects` once per session and looks for the icon there. It then tries the usual way
+(direction 16, the whole object, centred, each state, shifts of up to one texel) and uses the result only if it matches
+the icon: a mean difference below 12 of 255 and no 5x5 patch off by 30 or more. Tried on the 122 icons that the
+game's own `Downloads` folder has, 66 pass; the others would keep the filter.
+
+All of this runs on a thread of its own, below normal priority, which exists only while there is work: about 15 ms per
+icon at 3x. Until an icon is ready, the filter draws it. The `Downloads` files are read one at a time while no other
+icon waits. A drawing is kept by the icon's content and scale, so opening a catalog again, or a new image of the same
+icon, does not draw it again; above 32 MB (about 340 icons at 3x) those not shown for longest are dropped. An icon that
+cannot be drawn is tried once.
+
+Not in the list: 42 Buy icons (most belong to small objects whose pictures are no larger than the icon), five fences and
+the plain wall. The icons of the expansion packs' floors and wallpapers are not `BMP_` chunks: the game draws them
+itself.
 
 ### Mouse cursors (`ui_redraw`)
 
@@ -573,7 +610,7 @@ the feature's full value (shader lists, strengths, fixed values); a missing key 
 | `upscale_branch` | skip the filter where not magnified | `upscale` |
 | `text_redraw` | UI text from the font outline | `upscale` (its twin is what the draws bind) |
 | `text_redraw_simoleon` | the Simoleon from its own outline | `text_redraw` |
-| `ui_redraw` | known UI pictures and speech bubbles from shapes | `text_redraw`; the bubbles also `smooth` for `#23` |
+| `ui_redraw` | known UI pictures and speech bubbles from shapes, catalog icons from the objects' pictures | `text_redraw`; the bubbles also `smooth` for `#23` |
 | `panel_scale` | small UI targets at the UI scale | |
 | `edge_aa` | edge smoothing on the world copy | |
 | `edge_aa_energy` | energy-weighted tensor | `edge_aa` |
@@ -668,6 +705,8 @@ The layer is one translation unit: `reticulayer.cpp` holds the Vulkan hooks and 
 | `textredraw.h` | the glyph redraw |
 | `picredraw.h` | the picture redraw |
 | `uipictures.h` | the pictures' shapes |
+| `catalog.h` | the catalog icons |
+| `caticons.h` | what each catalog icon is made of |
 | `known_shaders.h` | the game's 33 shaders |
 
 The proxy is one too: `proxy\reticulayer_proxy.cpp` includes `cursors.h` (the mouse cursors) and `cursorart.h` (their
@@ -693,11 +732,12 @@ script also checks the layer's log for the expected lines. The setups cover:
 `trtest.exe selftest` then redraws the game's fonts at whole and fractional scales and checks the Simoleon; it needs the
 game's `UIGraphics\UIGraphics.far` one folder up and is skipped without it. The same goes for `trtest.exe pictures`,
 which finds and redraws every picture of `uipictures.h` and hands three (one of them a speech bubble) to `ovtest` to
-draw through the layer; it also needs `GameData\Sprites.iff` and the four object archives. `ratest.exe` runs the proxy's
-`fast_sprites` check against a stand-in for the game's conversion, the code search on made-up code, `res_1080_15x` on a
-made-up mode list, and `native_res`: its names for a few screen sizes, and both its steps on `ratest.exe` itself (a copy
-of the game's fallback function). It also loads every cursor file of the game through the hook, and compares each
-drawing with its file. The run ends with `ALL TESTS PASSED`.
+draw through the layer; it also needs `GameData\Sprites.iff` and the four object archives. `trtest.exe catalog` draws
+every icon of `caticons.h` from the game's files, compares it with the icon, and hands one to `ovtest`. `ratest.exe`
+runs the proxy's `fast_sprites` check against a stand-in for the game's conversion, the code search on made-up code,
+`res_1080_15x` on a made-up mode list, and `native_res`: its names for a few screen sizes, and both its steps on
+`ratest.exe` itself (a copy of the game's fallback function). It also loads every cursor file of the game through the
+hook, and compares each drawing with its file. The run ends with `ALL TESTS PASSED`.
 
 The harness is set apart by environment variables: `RETICULAYER_FORCE=1` activates the layer outside `Sims.exe` and
 makes it read `[test]`; with `RETICULAYER_GAME_INI=1` it reads `[filter]` as the game does. The test copy loads through

@@ -32,6 +32,37 @@ static bool SafeCopy(void* dst, const void* src, size_t n) {
     }
 }
 
+static bool HasSse41() {
+    static int has = -1;
+    if (has < 0) {
+        int r[4];
+        __cpuid(r, 1);
+        has = (r[2] & (1 << 19)) != 0;
+    }
+    return has != 0;
+}
+
+// SafeCopy for the memory the game writes for the GPU, which is uncached for the CPU: memcpy is slow there, 16-byte
+// streaming loads (SSE4.1) are fast
+static bool FastCopy(void* dst, const void* src, size_t n) {
+    uint8_t* d = (uint8_t*)dst;
+    const uint8_t* s = (const uint8_t*)src;
+    const bool stream = HasSse41();
+    __try {
+        if (stream) {
+            size_t head = (0 - (uintptr_t)s) & 15;
+            if (head > n) head = n;
+            memcpy(d, s, head);
+            d += head, s += head, n -= head;
+            for (; n >= 16; d += 16, s += 16, n -= 16) _mm_storeu_si128((__m128i*)d, _mm_stream_load_si128((__m128i*)s));
+        }
+        memcpy(d, s, n);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 static bool TrackUploads() { return g_redraw || g_panelScale || g_spCache; }
 
 // a pipeline's vertex position (its first 2-4 float attribute; *posN: 2 or 3 floats of it are read) and uv (the next
@@ -103,7 +134,7 @@ static bool MeasureScale(const CbState& s, const PipeInfo& pi, uint32_t first, u
     const uint64_t at = bi->second.off + s.vbOff + (uint64_t)first * pi.vStride, need = (uint64_t)nv * pi.vStride;
     if (at < mi->second.off || (mi->second.size != VK_WHOLE_SIZE && at + need > mi->second.off + mi->second.size)) return false;
     uint8_t v[6 * 128];
-    if (need > sizeof v || !SafeCopy(v, mi->second.ptr + (at - mi->second.off), (size_t)need)) return false;
+    if (need > sizeof v || !FastCopy(v, mi->second.ptr + (at - mi->second.off), (size_t)need)) return false;
     float x0 = 1e30f, x1 = -1e30f, y0 = 1e30f, y1 = -1e30f, u0 = 1e30f, u1 = -1e30f, w0 = 1e30f, w1 = -1e30f;
     for (uint32_t i = 0; i < nv; ++i) {
         float p[2], t[2];

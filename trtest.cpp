@@ -1,4 +1,4 @@
-// trtest: self-tests of the text redraw (textredraw.h) and the picture redraw (picredraw.h).
+// trtest: self-tests of the text redraw (textredraw.h), the picture redraw (picredraw.h) and the catalog icons (catalog.h).
 // usage: trtest <UIGraphics.far> selftest [png folder]: packs Fonts\variablesans_08/16/18/20/48.ffn as the game does and redraws
 //        them at 3x, 3.001x and 2.8125x (1364x768 on a 4K screen: fractional scales), optionally saving each as PNG; then
 //        the Simoleon (text_redraw_simoleon) off and on for several fonts and scales
@@ -6,7 +6,9 @@
 //        trtest <UIGraphics.far> pictures <picture.bin> [png folder]: every picture of uipictures.h is found and
 //        redrawn at 3x and 2.8125x, changed ones are refused; picture.bin gets one of them for ovtest (width, height,
 //        texels, texels at 3x)
-#include "picredraw.h"
+//        trtest <UIGraphics.far> catalog <picture.bin> [png folder]: every icon of caticons.h is found in the game's files
+//        and drawn at 3x, a changed one is refused, and the icons in the Downloads folder are tried the usual way
+#include "catalog.h"
 #pragma comment(lib, "gdiplus.lib")
 
 static bool PngClsid(CLSID* id) {
@@ -243,6 +245,88 @@ static bool PictureCheck(const wchar_t* farPath, const wchar_t* bin, const wchar
     return every;
 }
 
+static bool CatalogCheck(const std::wstring& farPath, const wchar_t* bin, const wchar_t* pngDir) {
+    ct::Files files;
+    files.game = farPath.substr(0, farPath.rfind(L"UIGraphics\\"));
+    bool every = true;
+    std::vector<uint8_t> up, px, other, changed;
+    std::string note;
+    const ULONGLONG start = GetTickCount64();
+    int n = 0, good = 0;
+    for (auto& k : ct::kIcons) {
+        const std::string name = ct::FileOf(k);
+        const ct::File& f = files.Get(std::wstring(name.begin(), name.end()));
+        const auto it = f.bmp.find(k.id);
+        bool ok = it != f.bmp.end() && ct::Files::Upload(it->second, up);
+        ok = ok && ct::Near(k.sig, ct::Signature(up.data(), true)) && ct::Draw(files, up.data(), true, 3, px, note) && px.size() == up.size() * 9;
+        // averaged per texel it must give the icon again
+        double off = 0;
+        for (size_t i = 0; ok && i < up.size(); ++i) {
+            const size_t x = i / 4 % 74, y = i / 4 / 74;
+            int sum = 0;
+            for (size_t s = 0; s < 9; ++s) sum += px[((y * 3 + s / 3) * 222 + x * 3 + s % 3) * 4 + i % 4];
+            off += fabs(sum / 9.0 - up[i]);
+        }
+        off /= up.size();
+        // (those over the plain background show another look of the object)
+        ok = ok && (strchr(k.how, 'o') || off < 8);
+        if (!ok || pngDir) printf("catalog: %d %s %d: %.1f of 255 from the icon at 1x (%s) -> %s\n", n, name.c_str(), k.id, off, note.c_str(), ok ? "ok" : "FAIL");
+        good += ok;
+        if (ok && pngDir) {
+            other.resize(px.size() * 2);  // the icon's texels above, the drawing below
+            for (size_t i = 0; i < px.size(); ++i) other[i] = up[(i / 888 / 3 * 74 + i % 888 / 12) * 4 + i % 4], other[px.size() + i] = px[i];
+            Gdiplus::Bitmap bm(222, 222, 888, PixelFormat32bppARGB, other.data());
+            CLSID png;
+            if (!PngClsid(&png) || bm.Save((std::wstring(pngDir) + L"\\" + std::to_wstring(n) + L".png").c_str(), &png) != Gdiplus::Ok)
+                printf("catalog: png not written\n");
+        }
+        ++n;
+        if (strcmp(name.c_str(), "GameData\\floors.iff") || k.id != 8) continue;
+        // one icon more closely: red first gives the same, a fractional scale its size, and a changed icon stays as it is
+        other = up;
+        for (size_t t = 0; t < other.size(); t += 4) std::swap(other[t], other[t + 2]);
+        std::vector<uint8_t> red;
+        ok = ct::Draw(files, other.data(), false, 3, red, note) && red.size() == px.size();
+        for (size_t t = 0; ok && t < px.size(); t += 4) ok = px[t] == red[t + 2] && px[t + 1] == red[t + 1] && px[t + 2] == red[t] && px[t + 3] == 255;
+        ok = ok && ct::Draw(files, up.data(), true, 2.8125f, red, note) && red.size() == (size_t)tr::Scaled(74, 2.8125f) * tr::Scaled(37, 2.8125f) * 4;
+        changed = up;
+        changed[changed.size() / 2] ^= 0x40;
+        ok = ok && !ct::Draw(files, changed.data(), true, 3, red, note) && !note.empty();
+        printf("catalog: red first, 2.8125x, a changed icon refused -> %s\n", ok ? "ok" : "FAIL");
+        every = every && ok;
+        FILE* o = nullptr;  // for ovtest
+        const uint32_t wh[2] = {74, 37};
+        if (_wfopen_s(&o, bin, L"wb") || !o) return printf("catalog: %ls not written -> FAIL\n", bin), false;
+        fwrite(wh, 4, 2, o);
+        fwrite(up.data(), 1, up.size(), o);
+        fwrite(px.data(), 1, px.size(), o);
+        fclose(o);
+    }
+    every = every && good == n;
+    printf("catalog: %d of %d icons drawn in %llu ms -> %s\n", good, n, (unsigned long long)(GetTickCount64() - start), good == n ? "ok" : "FAIL");
+    // the same through the thread, an unknown icon first: it waits until the Downloads folder is read, the known one does not
+    auto unknown = std::make_shared<ct::Job>(), known = std::make_shared<ct::Job>();
+    unknown->game = known->game = files.game, unknown->sc = known->sc = 3, known->src = up, unknown->src = changed;
+    ct::Post(unknown), ct::Post(known);
+    for (int i = 0; i < 6000 && (!unknown->state || !known->state); ++i) Sleep(10);
+    const bool thread = known->state == 1 && known->px == px && unknown->state == 2;
+    printf("catalog: through the thread (%s; %s) -> %s\n", known->note.c_str(), unknown->note.c_str(), thread ? "ok" : "FAIL");
+    every = every && thread;
+    // the game's own Downloads folder as if it held unknown objects
+    const ULONGLONG t0 = GetTickCount64();
+    int fit = 0;
+    for (auto& k : files.own) {
+        const ct::File& f = files.Get(k.file);
+        ct::Image s;
+        ct::Spot at;
+        fit += ct::Files::Upload(f.bmp.at(k.id), up) && ct::Usual(f, k.id, up.data(), true, s, at);
+    }
+    const bool usual = files.own.size() < 60 || fit >= 45;  // (fewer files: some were removed)
+    printf("catalog: %d of the %d icons in Downloads fit the usual way, %llu ms -> %s\n", fit, (int)files.own.size(),
+           (unsigned long long)(GetTickCount64() - t0), usual ? "ok" : "FAIL");
+    return every && usual;
+}
+
 int wmain(int argc, wchar_t** argv) {
     {  // the vendored outline font: <this exe's folder>\..\fonts\ (the source folder's when run from out\)
         wchar_t exe[MAX_PATH] = {};
@@ -333,6 +417,10 @@ int wmain(int argc, wchar_t** argv) {
         tr::StartGdiplus();
         return PictureCheck(argv[1], argv[3], argc == 5 ? argv[4] : nullptr) ? 0 : 1;
     }
-    printf("usage: trtest <far> selftest [png folder] | simoleon-installed | pictures <picture.bin> [png folder]\n");
+    if ((argc == 4 || argc == 5) && !wcscmp(argv[2], L"catalog")) {
+        tr::StartGdiplus();
+        return CatalogCheck(argv[1], argv[3], argc == 5 ? argv[4] : nullptr) ? 0 : 1;
+    }
+    printf("usage: trtest <far> selftest [png folder] | simoleon-installed | pictures | catalog <picture.bin> [png folder]\n");
     return 2;
 }
