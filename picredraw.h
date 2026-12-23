@@ -21,6 +21,9 @@
 //              *<expr>: with the picture itself too, but only its texels inside this paint (a shape's own shading);
 //              !<expr>: with the colour of its brightest texels (thin light lines, blurred in the picture)
 //   #          adds the thin edge around everything painted that most cut-out buttons have (Rim)
+// Before all others: % = a symbol inside a bubble, ink on white: the white becomes transparent. Instead of shapes:
+//   =s-n       the shapes of Sprites.iff\s-n (another colour of it)
+//   @s-n a x y  Sprites.iff\s-n itself, a times as large, then moved by x y (its size for the farther zoom)
 #pragma once
 #include "textredraw.h"
 #include <map>
@@ -169,7 +172,7 @@ struct Shapes {
     std::map<char, std::vector<Term>> exprs;
     struct Paint { std::vector<Term> e; bool grad, pic, own, bright; };  // ~ ^ * !
     std::vector<Paint> paint;
-    bool edge = false, ok = true;
+    bool edge = false, ink = false, ok = true;
 };
 
 struct Parser {
@@ -252,9 +255,19 @@ static bool ParsePath(Parser& in, std::vector<std::vector<Pt>>& out) {
     return !out.empty();
 }
 
+// the sprite that = or @ names: its place in kPics (SIZE_MAX: none)
+static size_t Named(const char* text) {
+    const size_t n = strcspn(text + 1, " ");
+    for (size_t i = 0; i < sizeof kPics / sizeof kPics[0]; ++i)
+        if (!strncmp(kPics[i].name, "Sprites.iff\\", 12) && !strncmp(kPics[i].name + 12, text + 1, n) && !kPics[i].name[12 + n]) return i;
+    return SIZE_MAX;
+}
+
 static Shapes Parse(const char* text) {
     Shapes s;
+    if (*text == '=' && Named(text) != SIZE_MAX) return Parse(kPics[Named(text)].shapes);
     Parser in{text};
+    if (*text == '%') s.ink = true, ++in.p;
     auto expr = [&]() {
         std::vector<Term> e;
         char op = '|';
@@ -540,12 +553,32 @@ static void Rim(const Pic& p, float sc, const std::vector<float>& rim, std::vect
         }
 }
 
-// Redraws src (p.w x p.h texels of 4 bytes, alpha last, premultiplied, rows not padded) at scale sc into px (W x H,
-// tr::Scaled). *err: the mean difference per channel (0..255) between src and the drawing at 1x (without its edge, Rim).
-static bool Draw(const Pic& p, const uint8_t* src, float sc, std::vector<uint8_t>& px, float* err) {
+static const std::vector<std::vector<uint32_t>>& Originals(const std::wstring& farPath);
+
+// Redraws src (p.w x p.h texels of 4 bytes, alpha last, premultiplied, rows not padded; bgr: blue first) at scale sc into
+// px (W x H, tr::Scaled). *err: the mean difference per channel (0..255) between src and the drawing at 1x (without its
+// edge, Rim). size: of the image instead of p's (then p is drawn from ox, oy of it, in p's texels)
+static bool Draw(const Pic& p, const uint8_t* src, bool bgr, float sc, std::vector<uint8_t>& px, float* err, const Pic* size = nullptr,
+                 float size_sc = 0, float ox = 0, float oy = 0) {
+    if (*p.shapes == '@') {
+        const size_t i = Named(p.shapes);
+        if (i == SIZE_MAX || Originals(L"")[i].empty()) return false;
+        Parser in{strchr(p.shapes, ' ')};
+        const float a = in.Num(), x = in.Num(), y = in.Num();
+        std::vector<uint8_t> t;
+        for (uint32_t c : Originals(L"")[i])
+            for (int e = 0; e < 4; ++e) t.push_back(c == 0xff00ff ? 0 : e == 3 ? 255 : (uint8_t)(c >> (bgr || e == 1 ? 8 * e : 16 - 8 * e)));
+        return Draw(kPics[i], t.data(), bgr, sc * a, px, err, &p, sc, x / a, y / a);
+    }
     const Shapes s = Parse(p.shapes);
     const int cw = p.w / p.nx, ch = p.h / p.ny, np = (int)s.paint.size();
     if (!s.ok || np > 60) return false;
+    std::vector<uint8_t> white;  // a symbol on the bubble's white, where the paints leave it
+    if (s.ink) {
+        white.assign(src, src + (size_t)p.w * p.h * 4);
+        for (size_t t = 0; t < white.size(); ++t) white[t] = t % 4 == 3 ? 255 : (uint8_t)std::min(255, white[t] + 255 - src[t | 3]);
+        src = white.data();
+    }
     // each paint's share of each texel of a cell, then per cell the colours: 1 unknown per paint, 3 with a gradient
     const int F = 8;
     std::vector<float> cov((size_t)cw * ch * (np + 1));
@@ -582,7 +615,7 @@ static bool Draw(const Pic& p, const uint8_t* src, float sc, std::vector<uint8_t
         }
     };
     auto shown = [&](int cell, int x, int y, int e) {  // what ^, * and ! paints add to a texel
-        float v = 0;
+        float v = s.ink ? cov[((size_t)y * cw + x) * (np + 1)] * 255 : 0;
         for (int k = 0; k < np; ++k) {
             const float c = cov[((size_t)y * cw + x) * (np + 1) + k + 1];
             if (s.paint[k].bright) v += c * colour[((size_t)cell * nu + col[k]) * 4 + e];
@@ -680,7 +713,7 @@ static bool Draw(const Pic& p, const uint8_t* src, float sc, std::vector<uint8_t
     }
     if (err) *err = (float)(diff / ((double)p.w * p.h * 4));
     // the drawing: F x F samples per output texel
-    const uint32_t W = tr::Scaled(p.w, sc), H = tr::Scaled(p.h, sc);
+    const uint32_t W = tr::Scaled(size ? size->w : p.w, size ? size_sc : sc), H = tr::Scaled(size ? size->h : p.h, size ? size_sc : sc);
     px.assign((size_t)W * H * 4, 0);
     std::vector<float> acc((size_t)W * 4);
     std::vector<uint8_t> cellTop;
@@ -688,19 +721,19 @@ static bool Draw(const Pic& p, const uint8_t* src, float sc, std::vector<uint8_t
     for (uint32_t Y = 0; Y < H; ++Y) {
         std::fill(acc.begin(), acc.end(), 0.0f);
         for (uint32_t X = 0; ns && X < W; ++X) {
-            const float x = (X + 0.5f) / sc, y = (Y + 0.5f) / sc;
+            const float x = (X + 0.5f) / sc - ox, y = (Y + 0.5f) / sc - oy;
             const int cx = std::min((int)(x / cw), p.nx - 1), cy = std::min((int)(y / ch), p.ny - 1);
             for (int i = 0; i < ns; ++i)
                 Smooth(back[(size_t)(cy * p.nx + cx) * ns + i].data(), cw, ch, x - cx * cw, y - cy * ch, &soft[((size_t)i * W + X) * 3]);
         }
         for (int f = 0; f < F; ++f) {
-            const float y = (Y + (f + 0.5f) / F) / sc;
+            const float y = (Y + (f + 0.5f) / F) / sc - oy;
             const int cy = std::min((int)(y / ch), p.ny - 1);
             float was = 0;
             for (int cx = 0; cx < p.nx; ++cx) {
-                const int a = (int)ceilf(cx * cw * sc * F - 0.5f), b = std::min((int)W * F, (int)ceilf((cx + 1) * cw * sc * F - 0.5f));
+                const int a = (int)ceilf(cx * cw * sc * F - 0.5f), b = size ? (int)W * F : std::min((int)W * F, (int)ceilf((cx + 1) * cw * sc * F - 0.5f));
                 if (b <= a) continue;
-                const float x0 = a / (sc * F) - cx * cw;
+                const float x0 = a / (sc * F) - cx * cw - ox;
                 if (!cx || (int)cellTop.size() != b - a || x0 != was) {  // else as in the cell before (whole scales)
                     cellTop.resize(b - a);
                     Top(s, y - cy * ch, x0, sc * F, cellTop);
@@ -721,7 +754,7 @@ static bool Draw(const Pic& p, const uint8_t* src, float sc, std::vector<uint8_t
                         for (int e = 0; e < 3; ++e) o[e] += n * soft[((size_t)slot[k] * W + at) * 3 + e];
                         o[3] += n * 255.0f;
                     } else if (s.paint[k].grad) {
-                        const float gx = ((i + 0.5f) / (sc * F) - cx * cw) / cw - 0.5f;
+                        const float gx = ((i + 0.5f) / (sc * F) - cx * cw - ox) / cw - 0.5f;
                         for (int e = 0; e < 4; ++e) o[e] += std::min(255.0f, std::max(0.0f, c[e] + gx * c[4 + e] + gy * c[8 + e]));
                     } else {
                         for (int e = 0; e < 4; ++e) o[e] += n * std::min(255.0f, std::max(0.0f, c[e]));
@@ -732,11 +765,18 @@ static bool Draw(const Pic& p, const uint8_t* src, float sc, std::vector<uint8_t
         for (uint32_t i = 0; i < W * 4; ++i) px[(size_t)Y * W * 4 + i] = (uint8_t)lroundf(acc[i] / (F * F));
     }
     if (s.edge) Rim(p, sc, rim, px, (int)W, (int)H);
+    for (size_t t = 0; s.ink && t < px.size(); t += 4) {  // over white again, then as little alpha as gives that colour
+        uint8_t* q = &px[t];
+        const int rest = 255 - q[3], least = std::min({q[0], q[1], q[2]}) + rest;
+        for (int e = 0; e < 3; ++e) q[e] = (uint8_t)(q[e] + rest - least);
+        q[3] = (uint8_t)(255 - least);
+    }
     return true;
 }
 
 // whether p is a size of a sprite (which one) in GameData\Sprites.iff
 static bool IsSprite(const Pic& p, int& id, int& size) { return sscanf_s(p.name, "Sprites.iff\\%d-%d", &id, &size) == 2; }
+static bool IsSprite(const Pic& p) { return !strncmp(p.name, "Sprites.iff\\", 12); }
 
 static uint32_t U32(const uint8_t* p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 
@@ -801,8 +841,7 @@ static void ReadSprites(const std::wstring& path, std::vector<std::vector<uint32
 
 // whether an image of w x h texels can hold p: its size, or for a sprite up to a square (the rows below it empty)
 static bool Holds(const Pic& p, uint32_t w, uint32_t h) {
-    int id, size;
-    return p.w == w && (p.h == h || (p.h < h && h <= w && IsSprite(p, id, size)));
+    return p.w == w && (p.h == h || (p.h < h && h <= w && IsSprite(p)));
 }
 
 static bool HasSize(uint32_t w, uint32_t h) {
@@ -876,8 +915,13 @@ static const std::vector<std::vector<uint32_t>>& Originals(const std::wstring& f
 }
 
 // whether an uploaded texel q (4 bytes, alpha last; bgr: blue first) shows the archive's colour c: within 8 (the game
-// may round it) and fully opaque, or nothing where the file has its colour key (magenta)
-static bool Same(uint32_t c, const uint8_t* q, bool bgr) {
+// may round it) and fully opaque, or nothing where the file has its colour key (magenta). A sprite may as well come with
+// its light colours as transparency: both must look alike on white.
+static bool Same(uint32_t c, const uint8_t* q, bool bgr, bool sprite) {
+    if (sprite) {
+        const int rest = 255 - q[3], k = c == 0xff00ff ? 0xffffff : (int)c;
+        return abs(q[bgr ? 2 : 0] + rest - (k >> 16)) <= 12 && abs(q[1] + rest - (k >> 8 & 255)) <= 12 && abs(q[bgr ? 0 : 2] + rest - (k & 255)) <= 12;
+    }
     if (c == 0xff00ff) return !(q[0] | q[1] | q[2] | q[3]);
     return q[3] == 255 && abs(q[bgr ? 2 : 0] - (int)(c >> 16)) <= 8 && abs(q[1] - (int)(c >> 8 & 255)) <= 8 && abs(q[bgr ? 0 : 2] - (int)(c & 255)) <= 8;
 }
@@ -888,10 +932,11 @@ static bool RowFits(const std::wstring& farPath, const uint8_t* row, uint32_t w,
     const auto& all = Originals(farPath);
     for (size_t i = 0; i < all.size(); ++i) {
         if (!Holds(kPics[i], w, h) || all[i].empty()) continue;
+        const bool sprite = IsSprite(kPics[i]);
         uint32_t same = 0, n = 0, empty = 0;  // n: the texels the picture has there (some rows have none)
         for (uint32_t x = 0; x < w; ++x) {
             const uint32_t c = all[i][(size_t)(h / 4) * w + x];
-            const bool is = Same(c, &row[x * 4], bgr);
+            const bool is = Same(c, &row[x * 4], bgr, sprite);
             if (c == 0xff00ff) empty += is;
             else ++n, same += is;
         }
@@ -907,11 +952,12 @@ static const Pic* Find(const std::wstring& farPath, const uint8_t* src, uint32_t
     size_t best = SIZE_MAX;
     for (size_t i = 0; i < all.size(); ++i) {
         if (!Holds(kPics[i], w, h) || all[i].empty()) continue;
+        const bool sprite = IsSprite(kPics[i]);
         size_t bad = 0, first = 0;
         auto at = [&](size_t t) { return t < all[i].size() ? all[i][t] : 0xff00ffu; };
         for (size_t t = 0; t < (size_t)w * h; ++t) {
             const uint32_t c = at(t);
-            if (!Same(c, &src[t * 4], bgr) && !bad++) first = t;
+            if (!Same(c, &src[t * 4], bgr, sprite) && !bad++) first = t;
         }
         if (!bad) return &kPics[i];
         if (bad < best) {

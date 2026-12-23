@@ -71,12 +71,12 @@ Taken on a 4K screen (3840x2160). Click a picture to see it at full size.
 - **Fewer jagged edges.** Long straight edges, the outlines of objects and the corners of walls are smoothed. You no
   longer see hard lines where two pieces of wall or floor meet.
 - **Sharper pictures.** Objects, the neighborhood, buttons and icons stay sharp when they are made bigger.
-- **Clean speech bubbles.** Speech and thought bubbles are drawn fresh with smooth outlines, and the little pictures in
-  them look smoother too.
+- **Clean speech bubbles.** Speech and thought bubbles and the little pictures in them are drawn fresh with smooth
+  outlines.
 - **Crisp text.** Every letter is drawn fresh at the right size for your screen, in the game's own font.
-- **A sharper interface.** The control panel (except the Buy catalog), the buttons and bars of the neighborhood
-  screens, and the buttons, scroll bars and most pictures of message boxes are drawn fresh with smooth lines. Small
-  panels such as the clock and the needs are sharp too.
+- **A sharper interface.** The buttons and symbols of the control panel (with the Buy catalog, the camera and the
+  album), of the neighborhood and family screens and of message boxes are drawn fresh with smooth lines. Photos and
+  painted pictures stay as they are. Small panels such as the clock and the needs are sharp too.
 - **Bigger buttons and text at 1920x1080.** Everything is 1.5 times as large, so it is easier to see and click.
 - **The right screen size from the start.** The first time you play, the game starts at the size of your screen. If you
   choose another size in the game's options, it stays that way.

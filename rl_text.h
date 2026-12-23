@@ -144,7 +144,7 @@ static std::string BuildTwin(DeviceData* dd, VkCommandBuffer cb, uint64_t img, u
         static std::map<std::pair<const pr::Pic*, uint32_t>, std::vector<uint8_t>> drawn;
         std::vector<uint8_t>& d = drawn[{as.pic, q}];
         const ULONGLONG t0 = GetTickCount64();
-        if (d.empty() && !pr::Draw(*as.pic, as.px.data(), QS(q), d, nullptr)) {
+        if (d.empty() && !pr::Draw(*as.pic, as.px.data(), as.fmt == VK_FORMAT_B8G8R8A8_UNORM || as.fmt == VK_FORMAT_B8G8R8A8_SRGB, QS(q), d, nullptr)) {
             as.pic = nullptr, as.failed = true;
             return "WARNING UI redraw: shapes not readable";
         }

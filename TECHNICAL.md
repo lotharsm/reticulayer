@@ -67,7 +67,7 @@ The game samples its textures with `NEAREST` filtering, so magnified art shows h
 ## Features
 
 Every feature runs as built in; the key in brackets switches it only in the test harness (see [Settings](#settings)).
-Only the three proxy features have a player setting.
+Only the three proxy features and `ui_redraw` have a player setting.
 
 ### Sprites (`#21`, `#22`, `#23`, `#26`, `#27`, `#28`, `#31`)
 
@@ -224,7 +224,7 @@ layer replaces a picture only in graphics memory, while the game runs.
 The rest of this section has the details. The code is in `picredraw.h` (recognizing and drawing) and `rl_text.h` (the
 twins, shared with the UI text above).
 
-279 pictures are drawn again this way, and the speech bubbles (below):
+447 pictures are drawn again this way, and the speech bubbles with the symbols in them (below):
 
 - the control panel in live mode: its buttons, the six tabs and the mood tab, the frame, the arm, the mood bars and the
   panel's background `PanelBack` (33);
@@ -235,6 +235,14 @@ twins, shared with the UI text above).
   panel's parts, the build tools with undo and redo, the terrain, pool, water and roof tools and the empty frame around
   a roof pattern, the options symbols with the check box, the round choice button and the slider, and the two scroll
   arrows;
+- the Buy catalog (102): the symbols of its categories (26), of the groups inside them (51) and the round back buttons
+  (25);
+- the camera and the album (18): the frame sizes, the qualities, the album button, the round choice buttons and the
+  album page's buttons;
+- the family and Create-a-Sim screens (22): the buttons, the personality lamp and the bar of points left;
+- the rest of the control panel and the lots (26): the rotate and zoom diamonds (8), the 13 triangles that mark
+  community lots, the arrow of the tutorial, the marker of the current house, the head of the personality tab, the
+  no-vacancy sign and the red crosshair;
 - the neighborhood screens: the round buttons of the bar with the versions of Downtown, Vacation Island, Studio Town and
   Magic Town, the 13 filter buttons, the arrows, the internet button, the picture of the number 1, the five bars
   behind the buttons, the logo in English, German, French and Spanish, and the Vacation Island badge that pulses over a
@@ -251,19 +259,20 @@ The pictures of objects are not in `UIGraphics.far`: each is a `BMP_` chunk (a w
 file. The layer reads the seven files it needs from `GameData\Objects\Objects.far`, `ExpansionShared.far`,
 `ExpansionPack4.far` and `ExpansionPack6.far` and takes the chunks whose hash is known; `uipictures.h` calls them
 `<file>.iff\<number>.bmp` (the five languages of the tutorial's logo share a number). Copies of the same picture in
-other objects are found too, as an upload is compared by its colours.
+other objects are found too, as an upload is compared by its colours; so are the three pictures of the interface that
+equal another one (the plus sign of the rooms and the two house bars).
 
 `uipictures.h` holds the shapes as paths in texels (`picredraw.h` explains how they are written), without colours: each
 shape's colour is solved from the picture itself (least squares, so that the drawing averaged per texel gives the
 picture), which also gives every button state its own. For the shaded parts (`PanelBack`, the bars, and the piece of the
 bar that each of its buttons contains) only the outline is a shape: the shading is the picture itself, smoothly
 enlarged, with its dithering averaged out along the row. The Vacation Island logo keeps the soft shading inside its
-shapes the same way, each shape from its own texels. 85 pictures (`#` in their shapes) get a thin edge half a texel
+shapes the same way, each shape from its own texels. 93 pictures (`#` in their shapes) get a thin edge half a texel
 wide: in the originals the outermost texels are blended with the panel the picture was painted on, which reads as a dark
 outline on anything lighter, most visibly around disabled buttons.
 
-The logo's letters have no shapes of their own (only the English ™ has): the game's setup screens (`Other\setup.bmp` and
-its language versions in the same archive) show it ten times as large, so the layer reads the letters' outlines from
+The logo's letters have no shapes of their own (only the English ™ has): the game's setup screens (`Other\setup.bmp`
+and its language versions in the same archive) show it ten times as large, so the layer reads the letters' outlines from
 there (the mostly white areas ringed in red) and places them as in the small picture. The tutorial's logos do the same.
 If that file is missing or changed, the logo keeps the upscale filter.
 
@@ -282,32 +291,44 @@ The speech, thought and scream bubble and the red cross over a symbol ("not") ar
 and the middle zoom (8 pictures). They come from `GameData\Sprites.iff` (sprites 100 to 103, checked by hash), are drawn
 on the lot with `#23`, and get their twin at the scale measured there. Their uploads may be padded with empty rows up to
 a square. `#23` then multiplies red and blue by 263/255 and green by 259/255, since the game uploads sprites with
-colours cut to 5 and 6 bits. What a bubble shows is drawn separately and keeps its filter. The world copy's edge
-smoothing still runs over the bubbles.
+colours cut to 5 and 6 bits. The world copy's edge smoothing still runs over the bubbles.
+
+The symbols inside the bubbles, and those that float over a Sim without a bubble, are sprites of the same file (336
+pictures: each symbol for two zoom levels, some in several colours or steps). Three things differ from the other
+pictures, all marked at the start of their shapes:
+
+- `%`: the sprite is a symbol painted on the bubble's white. It is drawn on white, and what is left white becomes
+  transparent, so that the bubble under it shows its own smooth white.
+- `=s-n`: the shapes of another sprite, in this one's own colours (the same symbol in another colour).
+- `@s-n a x y`: the drawing for the closer zoom, made smaller, for the farther zoom. The small sprites are the same
+  symbols with fewer texels, too few to draw from.
+
+The game may upload a symbol with its light colours as transparency, so an upload is compared as it looks on white,
+within 12 of 255 per channel. Frames equal to another sprite's need no entry of their own.
 
 Reading the files takes about 0.2 seconds, once, when the first such image is uploaded. Drawing a picture takes up to
 0.4 seconds at 3x (the sheet with the large career symbols; most take under 0.1), once per upload.
 
-Not redrawn: the symbols of the Buy catalog, the frames of message boxes (soft already) and photo-like pictures of
-objects in them (the trolley bus, the limousine, the aquarium and others), the game's grey default sliders, drop-down
-list and dialog edge (nothing found that shows them), the family and Create-a-Sim screens, the camera and album, the red
-crosshair `TrackingTarget`, `UniversalBack` (the upscale filter already shows it smooth, as its edges are soft), the
-Japanese logo (no large version of it exists) and the map.
+Not redrawn: photos and painted scenes (the objects of the Buy catalog, the trolley bus, the limousine, the aquarium,
+the faces, the map and others), the frames of message boxes (soft already), `UniversalBack` (the upscale filter already
+shows it smooth, as its edges are soft) and the Japanese logo (no large version of it exists). Of `Sprites.iff`: the
+sprites that no object uses (104 to 123, 301, 500 to 507, 624 to 626, 628, 629, 632, 901, 902), the developers' red text
+labels (600 to 614, 620 to 623, 627) and the pizza (619).
 
 ### UI panels (`panel_scale`)
 
 Some UI elements (tooltips, dialogs, the clock and needs panels, the event inset) are drawn into small render targets at
-1x and then shown magnified. For every framebuffer smaller than 1280x720 that is not a swapchain image, the layer makes a
-twin at the UI scale, redirects the game's render passes into it (with viewports, scissors and clears scaled) and makes
-the draws that show it read the twin. The UI scale is the one measured on text drawn into a full-size target; before
-any text is measured, the swapchain height divided by 720 when that is whole. When the measured scale changes, the
-twins are made again (the old ones are freed some frames later). When the game destroys a panel, its twin is freed with
-it: the game may destroy an image only once the GPU has finished the work that uses it. Nothing waits longer, as the
-first-launch expansion import remakes its panels thousands of times while it shows few frames. When the game reads a
+1x and then shown magnified. For every framebuffer smaller than 1280x720 that is not a swapchain image, the layer makes
+a twin at the UI scale, redirects the game's render passes into it (with viewports, scissors and clears scaled) and
+makes the draws that show it read the twin. The UI scale is the one measured on text drawn into a full-size target;
+before any text is measured, the swapchain height divided by 720 when that is whole. When the measured scale changes,
+the twins are made again (the old ones are freed some frames later). When the game destroys a panel, its twin is freed
+with it: the game may destroy an image only once the GPU has finished the work that uses it. Nothing waits longer, as
+the first-launch expansion import remakes its panels thousands of times while it shows few frames. When the game reads a
 panel back (a copy to a buffer or another image, or a blit from it: the lot and Sim pictures it saves into the user
 data), the twin is first scaled into the game image (nearest, so the magenta colour key is not blended), so the saved
-picture shows what was drawn. For that, small colour targets the game can read back get the transfer-destination
-usage too. Details: `rl_panel.h`.
+picture shows what was drawn. For that, small colour targets the game can read back get the transfer-destination usage
+too. Details: `rl_panel.h`.
 
 Unlike every other feature, `panel_scale` is not switched by Ctrl+F11; only `panel_scale=0` or `enabled=0` turn it off.
 
@@ -368,9 +389,10 @@ matches; so does a game on another monitor than the primary one (the `monitor` c
 ### Finding the game's code
 
 `fast_sprites` and `native_res` find every place they change or rely on by its bytes in `Sims.exe`'s code (its `.text`
-section; `native_res`'s name: `.rdata`), not at a fixed address, so they survive an update that only moves the code. Only the bytes the loader or the linker sets (absolute addresses, call and jump targets) may
-differ; the rest must match exactly, including the struct and stack offsets the proxy's code relies on. Each pattern
-must be found exactly once, otherwise that patch is left out and the log says why. On top of that:
+section; `native_res`'s name: `.rdata`), not at a fixed address, so they survive an update that only moves the code.
+Only the bytes the loader or the linker sets (absolute addresses, call and jump targets) may differ; the rest must match
+exactly, including the struct and stack offsets the proxy's code relies on. Each pattern must be found exactly once,
+otherwise that patch is left out and the log says why. On top of that:
 
 - `fast_sprites`: the whole conversion (every offset `FastPix` reads, the pixel arithmetic, and that it writes only the
   output), the whole colour-key test and the thunk that calls it, and exactly one call of the conversion in all the
@@ -378,11 +400,11 @@ must be found exactly once, otherwise that patch is left out and the log says wh
 - `native_res`: the name `1024x768 (4:3)` with its ending zero in `.rdata`, and the whole fallback function (a
   `push` of exactly that name's address, the call that makes the text, the return) in `.text`.
 
-The search takes about 17 ms, once, at the game's first display call. In `Sims.exe` 1.10.7 it finds the same places
-as the fixed addresses used before (VA 0x679C30, 0x67A7F0, 0x7396B0, 0x406070); checked once by hand, the same with the image relocated to another base. `native_res`'s patterns match once each, at VA
-0x97EDAC and 0x4325E0. The builds tried so far: see [Tested game
-versions](#tested-game-versions). The test harness (`ratest.exe`) places the patterns in made-up code: found where
-placed, and refused with each rule broken once.
+The search takes about 17 ms, once, at the game's first display call. In `Sims.exe` 1.10.7 it finds the same places as
+the fixed addresses used before (VA 0x679C30, 0x67A7F0, 0x7396B0, 0x406070); checked once by hand, the same with the
+image relocated to another base. `native_res`'s patterns match once each, at VA 0x97EDAC and 0x4325E0. The builds tried
+so far: see [Tested game versions](#tested-game-versions). The test harness (`ratest.exe`) places the patterns in
+made-up code: found where placed, and refused with each rule broken once.
 
 ## Tested game versions
 
@@ -419,10 +441,10 @@ Sims: Seasons (which ships the loader) are built on it. Reticulayer runs next to
 The loader hashes the game's code at the game's first `winmm` call, found by its return address in the game's code. If
 the code was changed, it loads no mod, shows a message and never checks again in that run. `fast_sprites` and
 `native_res` change the game's code, so just before patching, the proxy calls the game's imported `timeGetTime` once,
-returning through a `ret` byte in the game's code: the loader checks the code unpatched, then the patches go in.
-Without the loader, or once it has checked, the call does nothing more. Checked in the game (2026-12-12, loader 1.4.7 with the mods of The Sims:
-Seasons): the hash matches, every mod loads, the patch is applied. The proxy and SimsModLoader use different DLL names
-(`msvfw32.dll` or `version.dll`, and `winmm.dll`), so both can be installed.
+returning through a `ret` byte in the game's code: the loader checks the code unpatched, then the patches go in. Without
+the loader, or once it has checked, the call does nothing more. Checked in the game (2026-12-12, loader 1.4.7 with the
+mods of The Sims: Seasons): the hash matches, every mod loads, the patch is applied. The proxy and SimsModLoader use
+different DLL names (`msvfw32.dll` or `version.dll`, and `winmm.dll`), so both can be installed.
 
 ## Three swapchain images
 
@@ -476,7 +498,7 @@ game's bytes. Measured 2026-12-13 at 4K on the Mayer lot (zooming across all lev
 | Key | Read by | Effect of `0` |
 |---|---|---|
 | `enabled` | the layer, when the game creates its device | the filters start off (Ctrl+F11 still turns them on), and `panel_scale` is off |
-| `ui_redraw` | the layer, when the game creates its device | the pictures of the control panel, the neighborhood screens and the message boxes go through the upscale filter, the speech bubbles through the one of `#23` |
+| `ui_redraw` | the layer, when the game creates its device | the pictures of the control panel, the neighborhood screens and the message boxes go through the upscale filter, the speech bubbles and their symbols through the one of `#23` |
 | `res_1080_15x` | the proxy, at start | the 1920x1080 setting keeps the game's small 1x UI |
 | `native_res` | the proxy, at start | with no resolution saved, the game starts at 1024x768 |
 | `fast_sprites` | the proxy, at start | the game converts its sprite pixels itself |
@@ -568,7 +590,8 @@ exports `wine_get_version`, the proxy therefore also:
   messages to `reticulayer\vulkan_loader.log`.
 
 `reticulayer-wine.dll` has no code: it carries `vendor\vulkan-loader\vulkan-1.dll`, the Khronos Vulkan loader 1.3.250.0
-for 32-bit Windows, unchanged (so its signature still holds), and its licence as resources (`proxy\reticulayer-wine.rc`).
+for 32-bit Windows, unchanged (so its signature still holds), and its licence as resources
+(`proxy\reticulayer-wine.rc`).
 
 ## Build and test
 
@@ -583,10 +606,10 @@ for 32-bit Windows, unchanged (so its signature still holds), and its licence as
 - `ratest.exe` from `proxy\ratest.cpp`;
 - `reticulayer-wine.dll` from `proxy\reticulayer-wine.rc` (only needed under Wine / Proton).
 
-The two DLLs are the files to install, plus `reticulayer-wine.dll` under Wine / Proton. The DLLs use `/O2 /MT` with the C
-runtime from Windows' `ucrtbase.dll`, so nothing has to be installed with them. The script finds the newest Visual Studio
-with the C++ x86 tools through `vswhere.exe` and calls its `vcvars32.bat`; run from an x86 developer command prompt, it
-uses that one.
+The two DLLs are the files to install, plus `reticulayer-wine.dll` under Wine / Proton. The DLLs use `/O2 /MT` with the
+C runtime from Windows' `ucrtbase.dll`, so nothing has to be installed with them. The script finds the newest Visual
+Studio with the C++ x86 tools through `vswhere.exe` and calls its `vcvars32.bat`; run from an x86 developer command
+prompt, it uses that one.
 
 The layer is one translation unit: `reticulayer.cpp` holds the Vulkan hooks and includes the rest.
 
@@ -622,18 +645,19 @@ script also checks the layer's log for the expected lines. The setups cover:
 - each world filter and each of its passes (the passes must give the same pixels as without them);
 - upscale with its options, the portraits and the font atlas rule;
 - text redraw candidates and twins (as nearest copies, so the pixels are exact);
-- panel scale at whole and fractional scales, with a depth attachment, panels made and destroyed with no present, a panel read back, and off;
+- panel scale at whole and fractional scales, with a depth attachment, panels made and destroyed with no present, a
+  panel read back, and off;
 - the sprite cache (frames read from copies must match the frame drawn with the twin);
 - the filters off, `defaults=0`, no ini, the shipped `reticulayer.ini`, and the game's `[filter]` reading (feature keys
   ignored, `enabled=0`).
 
 `trtest.exe selftest` then redraws the game's fonts at whole and fractional scales and checks the Simoleon; it needs the
 game's `UIGraphics\UIGraphics.far` one folder up and is skipped without it. The same goes for `trtest.exe pictures`,
-which finds and redraws every picture of `uipictures.h` and hands three (one of them a speech
-bubble) to `ovtest` to draw through the layer; it also needs `GameData\Sprites.iff` and the four object archives.
-`ratest.exe` runs the proxy's `fast_sprites` check against a stand-in for the game's conversion, the code search on
-made-up code, `res_1080_15x` on a made-up mode list, and `native_res`: its names for a few screen sizes, and both its steps on
-`ratest.exe` itself (a copy of the game's fallback function). The run ends with `ALL TESTS PASSED`.
+which finds and redraws every picture of `uipictures.h` and hands three (one of them a speech bubble) to `ovtest` to
+draw through the layer; it also needs `GameData\Sprites.iff` and the four object archives. `ratest.exe` runs the proxy's
+`fast_sprites` check against a stand-in for the game's conversion, the code search on made-up code, `res_1080_15x` on a
+made-up mode list, and `native_res`: its names for a few screen sizes, and both its steps on `ratest.exe` itself (a copy
+of the game's fallback function). The run ends with `ALL TESTS PASSED`.
 
 The harness is set apart by environment variables: `RETICULAYER_FORCE=1` activates the layer outside `Sims.exe` and
 makes it read `[test]`; with `RETICULAYER_GAME_INI=1` it reads `[filter]` as the game does. The test copy loads through

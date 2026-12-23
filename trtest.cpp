@@ -145,7 +145,9 @@ static bool PictureCheck(const wchar_t* farPath, const wchar_t* bin, const wchar
             for (int e = 0; e < 4; ++e) up.push_back(c == 0xff00ff ? 0 : e == 3 ? 255 : (uint8_t)(c >> (8 * e)));
         std::string note;
         bool ok = pr::Find(farPath, up.data(), p.w, p.h, true, note) == &p && pr::RowFits(farPath, &up[(size_t)(p.h / 4) * p.w * 4], p.w, p.h, true);
-        ok = ok && !pr::RowFits(farPath, std::vector<uint8_t>(p.w * 4, 0x55).data(), p.w, p.h, true);  // some other image
+        std::vector<uint8_t> green(p.w * 4, 255);  // some other image
+        for (size_t t = 0; t < green.size(); t += 2) green[t] = 0;
+        ok = ok && !pr::RowFits(farPath, green.data(), p.w, p.h, true);
         std::vector<uint8_t> five = up, other = up;  // colours cut to 5 bits: still it; one texel changed: not it
         for (size_t t = 0; t < five.size(); ++t)
             if (t % 4 != 3) five[t] &= 0xf8;
@@ -155,32 +157,56 @@ static bool PictureCheck(const wchar_t* farPath, const wchar_t* bin, const wchar
         int id = 0, size = 0;
         std::vector<uint8_t> square = up;  // a sprite in a square image, the rows below it empty: still it; not empty: not it
         if (pr::IsSprite(p, id, size)) {
-            square.resize((size_t)p.w * p.w * 4);
-            ok = ok && pr::HasSize(p.w, p.w) && pr::RowFits(farPath, &square[(size_t)(p.w / 4) * p.w * 4], p.w, p.w, true) &&
-                 pr::Find(farPath, square.data(), p.w, p.w, true, note) == &p;
+            square.resize((size_t)p.w * std::max(p.w, p.h) * 4);
+            ok = ok && (p.h > p.w || (pr::HasSize(p.w, p.w) && pr::RowFits(farPath, &square[(size_t)(p.w / 4) * p.w * 4], p.w, p.w, true) &&
+                 pr::Find(farPath, square.data(), p.w, p.w, true, note) == &p));
             std::vector<uint8_t> full = square;
             full.back() = 255;
-            ok = ok && (p.h == p.w || !pr::Find(farPath, full.data(), p.w, p.w, true, note));
+            ok = ok && (p.h >= p.w || !pr::Find(farPath, full.data(), p.w, p.w, true, note));
+            std::vector<uint8_t> clear = up;  // its light colours as transparency: still it
+            for (size_t t = 0; t < clear.size(); t += 4) {
+                const uint8_t least = clear[t + 3] ? std::min({clear[t], clear[t + 1], clear[t + 2]}) : 0;
+                for (int e = 0; e < 4; ++e) clear[t + e] -= least;
+            }
+            ok = ok && pr::Find(farPath, clear.data(), p.w, p.h, true, note) == &p;
         }
         // the mean difference includes the outline of keyed pictures (hard in the file, smooth here): a wide limit; the
         // logos leave out the piece of the bar around them, and small symbols are mostly outline; so are the thin line
-        // drawings of the message boxes
+        // drawings of the message boxes; most of the catalog's and the camera's symbols are all outline
         const bool box = strstr(p.name, ".iff\\") || strstr(p.name, "Popup") || strstr(p.name, "Dialog");
-        const float limit = strstr(p.name, "TheSimsLogo") || p.h <= 26 || box ? 28.0f : 15.0f;
+        const bool fine = strstr(p.name, "\\Catalog\\") || strstr(p.name, "\\Buttons\\cam");
+        const float limit = fine ? 40.0f : strstr(p.name, "TheSimsLogo") || p.h <= 26 || box ? 28.0f : 15.0f;
         float err = 0, err2 = 0;
         const ULONGLONG t0 = GetTickCount64();
-        ok = ok && pr::Draw(p, up.data(), 3, px, &err) && px.size() == (size_t)p.w * p.h * 36 && err < limit;
+        ok = ok && pr::Draw(p, up.data(), true, 3, px, &err) && px.size() == (size_t)p.w * p.h * 36 && err < limit;
         const ULONGLONG ms = GetTickCount64() - t0;
-        ok = ok && pr::Draw(p, up.data(), 2.8125f, frac, &err2) && frac.size() == (size_t)tr::Scaled(p.w, 2.8125f) * tr::Scaled(p.h, 2.8125f) * 4;
-        if (const char* mark = strchr(p.shapes, '#')) {  // its thin edge: every button state covers more with it
+        if (ok && *p.shapes == '@') {  // drawn as another picture, smaller: the difference from its own file, both on white
+            double off = 0;
+            for (int i = 0; i < p.w * p.h * 3; ++i) {
+                const int x = i / 3 % p.w, y = i / 3 / p.w, e = i % 3;
+                int sum = 0;
+                for (int s = 0; s < 9; ++s) {
+                    const uint8_t* q = &px[((size_t)(y * 3 + s / 3) * p.w * 3 + x * 3 + s % 3) * 4];
+                    sum += q[e] + 255 - q[3];
+                }
+                off += fabs(sum / 9.0 - (up[(size_t)i / 3 * 4 + e] + 255 - up[(size_t)i / 3 * 4 + 3]));
+            }
+            err = (float)(off / (p.w * p.h * 3));
+        }
+        ok = ok && pr::Draw(p, up.data(), true, 2.8125f, frac, &err2) && frac.size() == (size_t)tr::Scaled(p.w, 2.8125f) * tr::Scaled(p.h, 2.8125f) * 4;
+        if (const char* mark = strchr(p.shapes, '#')) {  // its thin edge: every button state covers more with it (or is empty)
             const std::string bare(p.shapes, mark);
             pr::Pic q = p;
             q.shapes = bare.c_str();
             std::vector<uint8_t> without;
-            std::vector<long long> more(p.nx);
-            ok = ok && pr::Draw(q, up.data(), 3, without, &err2);
-            for (size_t t = 0; ok && t < px.size() / 4; ++t) more[t % (p.w * 3) / (p.w / p.nx * 3)] += px[t * 4 + 3] - without[t * 4 + 3];
-            for (long long m : more) ok = ok && m > 0;
+            std::vector<long long> more(p.nx), ink(p.nx);
+            ok = ok && pr::Draw(q, up.data(), true, 3, without, &err2);
+            for (size_t t = 0; ok && t < px.size() / 4; ++t) {
+                const size_t state = t % (p.w * 3) / (p.w / p.nx * 3);
+                more[state] += px[t * 4 + 3] - without[t * 4 + 3];
+                ink[state] += px[t * 4 + 3];
+            }
+            for (int c = 0; c < p.nx; ++c) ok = ok && (more[c] > 0 || !ink[c]);
         }
         // premultiplied: no channel above the alpha
         for (size_t t = 0; ok && t < px.size(); t += 4) ok = px[t] <= px[t + 3] && px[t + 1] <= px[t + 3] && px[t + 2] <= px[t + 3];
