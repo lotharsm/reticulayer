@@ -445,7 +445,7 @@ the values the proxy writes as the second line of `reticulayer_proxy.log`, plus 
 | `fast_sprites` (proxy) | the sprite conversion, the colour-key test and its thunk (`.text`) | in game: 0 pixels differ from the game's conversion (2026-12-13, again 2026-12-17) | in game: 0 pixels differ (2026-12-19) |
 | `native_res` (proxy) | the default mode name (`.rdata`) and the fallback that gives it (`.text`) | in game under Proton: the first start at the screen's resolution (2026-12-18); both found once, at VA 0x97EDAC and 0x4325E0 (2026-12-18) | in game on Windows: the first start at the screen's 1920x1080, confirmed working (2026-12-19) |
 | SimsModLoader call (proxy) | a `ret` byte in `.text`, the `winmm` import `timeGetTime` | in game with SimsModLoader 1.4.7: every mod loads (2026-12-12) | not tested |
-| mouse cursors (proxy) | the import `LoadCursorFromFileA` and the cursor files (by hash) | all 50 files known and drawn by the test harness (2026-12-23); not yet run in game | the cursor files are the same; not yet run in game |
+| mouse cursors (proxy) | the import `LoadCursorFromFileA` and the cursor files (by hash) | all 50 files known and drawn by the test harness; seen in the game (2026-12-23) | the cursor files are the same; not yet run in game |
 | shader recognition (layer) | the 33 SPIR-V modules in `Sims.exe` (`known_shaders.h`) | in game: all 33 recognised | in game: all 33 recognised (2026-12-19) |
 
 On build B the patches' import hooks are found through the game's original import table (EA's copy protection fills

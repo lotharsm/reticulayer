@@ -59,6 +59,23 @@ Taken on a 4K screen (3840x2160). Click a picture to see it at full size.
 |---|---|
 | ![Control panel without Reticulayer](docs/screenshots/clock-without.png) | ![Control panel with Reticulayer](docs/screenshots/clock-with.png) |
 
+### Mood bars and tabs
+| Without Reticulayer | With Reticulayer |
+|---|---|
+| ![Mood bars and tabs without Reticulayer](docs/screenshots/mood-without.png) | ![Mood bars and tabs with Reticulayer](docs/screenshots/mood-with.png) |
+
+### Buy catalog
+| Without Reticulayer | With Reticulayer |
+|---|---|
+| ![Buy catalog without Reticulayer](docs/screenshots/catalog-without.png) | ![Buy catalog with Reticulayer](docs/screenshots/catalog-with.png) |
+
+### Mouse pointers
+Enlarged three times.
+
+| Without Reticulayer | With Reticulayer |
+|---|---|
+| ![Mouse pointers without Reticulayer](docs/screenshots/pointers-without.png) | ![Mouse pointers with Reticulayer](docs/screenshots/pointers-with.png) |
+
 ### Neighborhood
 | Without Reticulayer | With Reticulayer |
 |---|---|
