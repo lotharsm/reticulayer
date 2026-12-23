@@ -596,7 +596,7 @@ write in its own folder:
 | `reticulayer_summary.txt` | a table of the draws by shader, sampler and texture size, with counts per feature. Rewritten every 600 frames and at exit. |
 | `reticulayer_proxy.log` | what the proxy did. Rewritten at each start. |
 | `vulkan_loader.log` | Wine / Proton only: the Vulkan loader's messages. Rewritten at each start, at most 1 MiB. |
-| `vulkan-1.dll` | Wine / Proton only: the official Vulkan loader, unpacked from `reticulayer-wine.dll`. Rewritten only when it differs. |
+| `vulkan-1.dll` | Wine / Proton only: the official Vulkan loader, unpacked from `reticulayer-wine-addon.dll`. Rewritten only when it differs. |
 
 ## Wine / Proton
 
@@ -615,15 +615,15 @@ exports `wine_get_version`, the proxy therefore also:
 
 - writes `HKLM\SOFTWARE\Khronos\Vulkan\ExplicitLayers`, value `<path of VkLayer_reticulayer.json>` = 0 (`REG_DWORD`,
   32-bit view, in the game's prefix), unless it is already there;
-- unpacks the official 32-bit loader from `reticulayer-wine.dll` to `reticulayer\vulkan-1.dll` (only when that file
-  differs) and loads it by its full path, so that the game's later load of `vulkan-1.dll` gets that module instead of
-  Wine's (modules are matched by name, so the file must be called `vulkan-1.dll`);
+- unpacks the official 32-bit loader from `reticulayer-wine-addon.dll` to `reticulayer\vulkan-1.dll` (only when that
+  file differs) and loads it by its full path, so that the game's later load of `vulkan-1.dll` gets that module instead
+  of Wine's (modules are matched by name, so the file must be called `vulkan-1.dll`);
 - logs the Vulkan drivers registered in the prefix, sets `VK_LOADER_DEBUG=error,warn,layer` and copies the loader's
   messages to `reticulayer\vulkan_loader.log`.
 
-`reticulayer-wine.dll` has no code: it carries `vendor\vulkan-loader\vulkan-1.dll`, the Khronos Vulkan loader 1.3.250.0
-for 32-bit Windows, unchanged (so its signature still holds), and its licence as resources
-(`proxy\reticulayer-wine.rc`).
+`reticulayer-wine-addon.dll` has no code: it carries `vendor\vulkan-loader\vulkan-1.dll`, the Khronos Vulkan loader
+1.3.250.0 for 32-bit Windows, unchanged (so its signature still holds), and its licence as resources
+(`proxy\reticulayer-wine-addon.rc`).
 
 ## Build and test
 
@@ -636,12 +636,12 @@ for 32-bit Windows, unchanged (so its signature still holds), and its licence as
 - `ovtest.exe` from `ovtest.cpp`;
 - `trtest.exe` from `trtest.cpp`;
 - `ratest.exe` from `proxy\ratest.cpp`;
-- `reticulayer-wine.dll` from `proxy\reticulayer-wine.rc` (only needed under Wine / Proton).
+- `reticulayer-wine-addon.dll` from `proxy\reticulayer-wine-addon.rc` (only needed under Wine / Proton).
 
-The two DLLs are the files to install, plus `reticulayer-wine.dll` under Wine / Proton. The DLLs use `/O2 /MT` with the
-C runtime from Windows' `ucrtbase.dll`, so nothing has to be installed with them. The script finds the newest Visual
-Studio with the C++ x86 tools through `vswhere.exe` and calls its `vcvars32.bat`; run from an x86 developer command
-prompt, it uses that one.
+The two DLLs are the files to install, plus `reticulayer-wine-addon.dll` under Wine / Proton. The DLLs use `/O2 /MT`
+with the C runtime from Windows' `ucrtbase.dll`, so nothing has to be installed with them. The script finds the newest
+Visual Studio with the C++ x86 tools through `vswhere.exe` and calls its `vcvars32.bat`; run from an x86 developer
+command prompt, it uses that one.
 
 The layer is one translation unit: `reticulayer.cpp` holds the Vulkan hooks and includes the rest.
 

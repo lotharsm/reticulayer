@@ -114,8 +114,8 @@ must support a technology called Vulkan).
 3. Open the game folder: in Steam, right-click The Sims Legacy Collection and choose **Manage > Browse local files**;
    for the EA app it is `C:\Program Files\EA Games\The Sims Legacy` unless you chose another folder. Copy
    `msvfw32.dll`, `reticulayer.dll` and `reticulayer.ini` into that folder, next to `Sims.exe`.
-4. **Linux only:** also copy `reticulayer-wine.dll`, and set the game's launch options (Steam: right-click the game >
-   **Properties > General**) to:
+4. **Linux only:** also copy `reticulayer-wine-addon.dll`, and set the game's launch options (Steam: right-click the
+   game > **Properties > General**) to:
 
        WINEDLLOVERRIDES="msvfw32=n,b;vulkan-1=n,b" %command%
 

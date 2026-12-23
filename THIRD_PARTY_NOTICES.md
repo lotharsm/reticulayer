@@ -38,7 +38,7 @@ License 2.0 (SPDX-License-Identifier: Apache-2.0). The full text is in `include/
 This file is only used on Linux. `vendor/vulkan-loader/vulkan-1.dll` is the 32-bit Windows version of the Khronos
 Vulkan loader ("Vulkan Runtime" 1.3.250.0, Copyright (C) 2015-2023, https://github.com/KhronosGroup/Vulkan-Loader). It
 is unchanged: the same signed file that graphics card drivers install on Windows. Its licence is the Apache License 2.0;
-the full text is in `vendor/vulkan-loader/LICENSE.txt`. Both are included in `reticulayer-wine.dll`.
+the full text is in `vendor/vulkan-loader/LICENSE.txt`. Both are included in `reticulayer-wine-addon.dll`.
 
 ## Comic Sans MS
 

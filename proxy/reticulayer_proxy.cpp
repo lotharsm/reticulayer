@@ -9,9 +9,9 @@
 // The Vulkan loader only finds layers through manifest files, so the manifest is part of this DLL: each start
 // writes it to <game>\VkLayer_reticulayer.json (only when its content differs), pointing at .\reticulayer.dll,
 // i.e. <game>\reticulayer.dll. Nothing to install besides the two DLLs and reticulayer.ini, all next to Sims.exe
-// (under Wine / Proton also reticulayer-wine.dll, see below). Where the game cannot write in its folder (installed
-// under Program Files), the manifest goes to %LOCALAPPDATA%\Reticulayer with the layer's full path, and so do the logs
-// of both DLLs (rl_outdir.h).
+// (under Wine / Proton also reticulayer-wine-addon.dll, see below). Where the game cannot write in its folder
+// (installed under Program Files), the manifest goes to %LOCALAPPDATA%\Reticulayer with the layer's full path, and so
+// do the logs of both DLLs (rl_outdir.h).
 // The file exports the functions of both DLLs, each forwarded to its own system DLL, whatever name it has. Installed
 // under both names, only the first copy loaded does anything; the other only forwards.
 //
@@ -23,8 +23,8 @@
 // loader ignores VK_ADD_LAYER_PATH and finds layers only through HKLM. There the proxy also
 //   - writes HKLM\SOFTWARE\Khronos\Vulkan\ExplicitLayers: <manifest path> = 0 (REG_DWORD; the 32-bit view, in the
 //     game's own Wine prefix; only when it is not already there),
-//   - unpacks the official loader from <game>\reticulayer-wine.dll to <game>\reticulayer\vulkan-1.dll (only when that
-//     file differs) and loads it by its full path, so that the game's later LoadLibrary("vulkan-1.dll") gets that
+//   - unpacks the official loader from <game>\reticulayer-wine-addon.dll to <game>\reticulayer\vulkan-1.dll (only when
+//     that file differs) and loads it by its full path, so that the game's later LoadLibrary("vulkan-1.dll") gets that
 //     module instead of Wine's (needs vulkan-1=n,b in WINEDLLOVERRIDES, or Wine 11 loads its own anyway; logged),
 //   - logs the registered Vulkan drivers, sets VK_LOADER_DEBUG=error,warn,layer and copies the loader's messages
 //     (OutputDebugString) to <game>\reticulayer\vulkan_loader.log (overwritten each start, at most 1 MiB).
@@ -230,13 +230,14 @@ static LONG CALLBACK DebugStringToLog(EXCEPTION_POINTERS* e) {
     return EXCEPTION_CONTINUE_EXECUTION;
 }
 
-// The bundled loader: <game>\reticulayer-wine.dll carries it as resource VULKAN_LOADER (proxy\reticulayer-wine.rc, no
-// code). It is written to <outDir>\vulkan-1.dll unless that file already holds exactly those bytes; the file must keep
-// the name vulkan-1.dll, as the game's LoadLibrary("vulkan-1.dll") matches loaded modules by name. Returns its path, or
-// an empty string when there is no loader to load.
+// The bundled loader: <game>\reticulayer-wine-addon.dll carries it as resource VULKAN_LOADER
+// (proxy\reticulayer-wine-addon.rc, no code). It is written to <outDir>\vulkan-1.dll unless that file
+// already holds exactly those bytes; the file must keep the name vulkan-1.dll, as the game's
+// LoadLibrary("vulkan-1.dll") matches loaded modules by name. Returns its path, or an empty string when there is no
+// loader to load.
 template <class Say>
 static std::wstring UnpackLoader(const std::wstring& dir, const std::wstring& outDir, Say say) {
-    const std::wstring pack = dir + L"\\reticulayer-wine.dll", loader = outDir + L"\\vulkan-1.dll";
+    const std::wstring pack = dir + L"\\reticulayer-wine-addon.dll", loader = outDir + L"\\vulkan-1.dll";
     HMODULE h = LoadLibraryExW(pack.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
     if (!h) {
         say(L"%ls could not be opened (error %lu): the game gets Wine's own vulkan-1.dll, which loads no layers",

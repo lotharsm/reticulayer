@@ -51,7 +51,7 @@ Copy these files from the zip into the game folder, next to `Sims.exe`:
 - `reticulayer.dll`
 - `reticulayer.ini` (the settings; without this file, everything is simply switched on)
 
-**Linux (Proton) only:** also copy `reticulayer-wine.dll`, then tell Proton to use Reticulayer's files: in Steam,
+**Linux (Proton) only:** also copy `reticulayer-wine-addon.dll`, then tell Proton to use Reticulayer's files: in Steam,
 right-click the game, choose **Properties > General**, and type this into **Launch options**:
 
     WINEDLLOVERRIDES="msvfw32=n,b;vulkan-1=n,b" %command%
@@ -104,7 +104,7 @@ have a problem with the game, try turning these off first.
 2. If you changed any settings, write them down: the new `reticulayer.ini` replaces your old one.
 3. Close the game.
 4. Download the new zip file, unzip it and copy the files into the game folder, as when you installed it. Let them
-   replace the old ones. On Linux, copy `reticulayer-wine.dll` too; the launch options stay as they are.
+   replace the old ones. On Linux, copy `reticulayer-wine-addon.dll` too; the launch options stay as they are.
 
 ## Other mods
 
@@ -119,7 +119,7 @@ have a problem with the game, try turning these off first.
 Close the game and delete these from the game folder:
 
 - `msvfw32.dll` (or `version.dll`, if you renamed it because of another mod)
-- `reticulayer.dll`, `reticulayer.ini`, and on Linux `reticulayer-wine.dll`
+- `reticulayer.dll`, `reticulayer.ini`, and on Linux `reticulayer-wine-addon.dll`
 - `VkLayer_reticulayer.json` (Reticulayer creates this file by itself)
 - the `reticulayer` folder (the log files)
 
