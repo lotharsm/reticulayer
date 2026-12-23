@@ -19,6 +19,7 @@
 //              ^<expr>: with the picture itself, smoothly enlarged and without its dithering (soft shading), as if
 //              the other shapes were not there;
 //              *<expr>: with the picture itself too, but only its texels inside this paint (a shape's own shading);
+//              ^*<expr>: as ^, but only from the texels inside this paint;
 //              !<expr>: with the colour of its brightest texels (thin light lines, blurred in the picture)
 //   #          adds the thin edge around everything painted that most cut-out buttons have (Rim)
 // Before all others: % = a symbol inside a bubble, ink on white: the white becomes transparent. Instead of shapes:
@@ -170,7 +171,7 @@ struct Shapes {
     std::map<char, std::vector<std::vector<Pt>>> paths;
     std::map<char, std::map<int, std::vector<Edge>>> rows;  // per path, per whole y: the edges that reach it
     std::map<char, std::vector<Term>> exprs;
-    struct Paint { std::vector<Term> e; bool grad, pic, own, bright; };  // ~ ^ * !
+    struct Paint { std::vector<Term> e; bool grad, pic, own, bright; };  // ~ ^ * ! (^*: pic and own)
     std::vector<Paint> paint;
     bool edge = false, ink = false, ok = true;
 };
@@ -304,8 +305,8 @@ static Shapes Parse(const char* text) {
         } else if (*at == '#') {
             s.edge = true, ++in.p;
         } else if (*at) {
-            const bool grad = *at == '~', pic = *at == '^', own = *at == '*', bright = *at == '!';
-            in.p += grad || pic || own || bright;
+            const bool grad = *at == '~', pic = *at == '^', own = at[pic] == '*', bright = *at == '!';
+            in.p += (grad || pic || own || bright) + (pic && own);
             s.paint.push_back(Shapes::Paint{expr(), grad, pic, own, bright});
         }
         if (*in.p == ';') ++in.p;
@@ -440,8 +441,9 @@ static void Spread(std::vector<float>& b, std::vector<uint8_t>& known, int cw, i
 
 // The part of a cell (cw x ch texels at t, rows of w) that ^ paints show: its texels where no other paint is near (cov:
 // the shares, see Draw), carried on over short gaps in a row (the bars' stripes), then in a column (a tile's edge),
-// then spread into the rest, without its dithering. 3 floats per texel
-static std::vector<float> Backdrop(const Shapes& s, const std::vector<float>& cov, const uint8_t* t, int w, int cw, int ch) {
+// then spread into the rest, without its dithering. 3 floats per texel. only: the ^* paint whose texels count (-1: ^)
+static std::vector<float> Backdrop(const Shapes& s, const std::vector<float>& cov, const uint8_t* t, int w, int cw, int ch,
+                                   int only) {
     const int np = (int)s.paint.size();
     std::vector<float> b((size_t)cw * ch * 3);
     std::vector<uint8_t> known((size_t)cw * ch);
@@ -450,11 +452,19 @@ static std::vector<float> Backdrop(const Shapes& s, const std::vector<float>& co
         for (int k = 0; k < np; ++k) o += s.paint[k].pic ? 0 : cov[((size_t)y * cw + x) * (np + 1) + k + 1];
         return o > 0.02f;
     };
+    auto mostly = [&](int x, int y) {  // whether other paints than only cover most of it
+        if (x < 0 || y < 0 || x >= cw || y >= ch) return false;
+        const float* c = &cov[((size_t)y * cw + x) * (np + 1)];
+        return 1 - c[0] - c[only + 1] > 0.6f;
+    };
     for (int y = 0; y < ch; ++y)
         for (int x = 0; x < cw; ++x) {
             const uint8_t* q = &t[((size_t)y * w + x) * 4];
             bool ok = q[3] != 0;
-            for (int j = std::max(0, y - 1); j <= std::min(ch - 1, y + 1); ++j)
+            if (only >= 0)
+                ok = ok && cov[((size_t)y * cw + x) * (np + 1) + only + 1] > 0.97f && !mostly(x - 1, y) &&
+                     !mostly(x + 1, y) && !mostly(x, y - 1) && !mostly(x, y + 1);
+            for (int j = std::max(0, y - 1); only < 0 && j <= std::min(ch - 1, y + 1); ++j)
                 for (int i = std::max(0, x - 1); i <= std::min(cw - 1, x + 1); ++i) ok = ok && !other(i, j);
             known[(size_t)y * cw + x] = ok;
             for (int e = 0; ok && e < 3; ++e) b[((size_t)y * cw + x) * 3 + e] = q[e];
@@ -595,12 +605,12 @@ static bool Draw(const Pic& p, const uint8_t* src, bool bgr, float sc, std::vect
     std::vector<int> part;          // the paint each part belongs to
     for (int k = 0, shared = -1; k < np; ++k) {
         if (!s.paint[k].pic && !s.paint[k].own) continue;
-        if (s.paint[k].pic && shared >= 0) {
+        if (s.paint[k].pic && !s.paint[k].own && shared >= 0) {
             slot[k] = shared;
             continue;
         }
         slot[k] = (int)part.size();
-        if (s.paint[k].pic) shared = slot[k];
+        if (s.paint[k].pic && !s.paint[k].own) shared = slot[k];
         part.push_back(k);
     }
     const int ns = (int)part.size();
@@ -627,7 +637,9 @@ static bool Draw(const Pic& p, const uint8_t* src, bool bgr, float sc, std::vect
         const int ox = cell % p.nx * cw, oy = cell / p.nx * ch;
         for (int i = 0; i < ns; ++i) {
             const uint8_t* t = &src[((size_t)oy * p.w + ox) * 4];
-            back[(size_t)cell * ns + i] = s.paint[part[i]].pic ? Backdrop(s, cov, t, p.w, cw, ch) : Own(cov, np, part[i], t, p.w, cw, ch);
+            const Shapes::Paint& q = s.paint[part[i]];
+            back[(size_t)cell * ns + i] = q.pic ? Backdrop(s, cov, t, p.w, cw, ch, q.own ? part[i] : -1)
+                                                : Own(cov, np, part[i], t, p.w, cw, ch);
         }
         // each paint is opaque or absent (the colour key; a disabled button has no shadow), as most of its texels are
         std::vector<double> vote(np);
