@@ -2,7 +2,7 @@
 // usage: trtest <UIGraphics.far> selftest [png folder]: packs Fonts\variablesans_08/16/18/20/48.ffn as the game does and redraws
 //        them at 3x, 3.001x and 2.8125x (1364x768 on a 4K screen: fractional scales), optionally saving each as PNG; then
 //        the Simoleon (text_redraw_simoleon) off and on for several fonts and scales
-//        trtest <UIGraphics.far> simoleon-installed: the Simoleon with the installed Comic Sans MS
+//        (with the bundled Comic Relief; selftest-installed: the same with the installed Comic Sans MS)
 //        trtest <UIGraphics.far> pictures <picture.bin> [png folder]: every picture of uipictures.txt is found and
 //        redrawn at 3x and 2.8125x, changed ones are refused; picture.bin gets one of them for ovtest (width, height,
 //        texels, texels at 3x)
@@ -358,17 +358,15 @@ static bool CatalogCheck(const std::wstring& farPath, const wchar_t* bin, const 
 }
 
 int wmain(int argc, wchar_t** argv) {
-    {  // the vendored outline font: <this exe's folder>\..\fonts\ (the source folder's when run from out\)
-        wchar_t exe[MAX_PATH] = {};
-        GetModuleFileNameW(nullptr, exe, MAX_PATH);
-        std::wstring dir = exe;
-        dir.resize(dir.find_last_of(L"\\/") + 1);
-        tr::SetFontFile(dir + L"..\\fonts\\ComicRelief-Regular.ttf");
-    }
-    if ((argc == 3 || argc == 4) && !wcscmp(argv[2], L"selftest")) {
+    const bool installed = argc >= 3 && !wcscmp(argv[2], L"selftest-installed");
+    if ((argc == 3 || argc == 4) && (installed || !wcscmp(argv[2], L"selftest"))) {
         std::vector<tr::Font> fonts;
-        std::string err;
+        std::string err, src;
         if (!tr::LoadFonts(argv[1], fonts, err)) return printf("fonts: %s\n", err.c_str()), 1;
+        const auto font = tr::Resource(L"COMIC_TTF");
+        if (!installed) tr::SetFontMemory(font.first, font.second, true);
+        if (!tr::StartGdiplus() || !tr::OutlineFamily(src))
+            return printf("%ls: %s (%s)\n", argv[2], installed ? "skipped" : "FAIL", src.c_str()), installed ? 0 : 1;
         bool all = true;
         // the small label font and the big ones (message boxes, headings: atlases only 5-10x as wide as high) and the
         // 48 pt "Pause" font (16 letters, a 248 px wide sheet, the advance in the first metric field)
@@ -402,10 +400,10 @@ int wmain(int argc, wchar_t** argv) {
             }
             const double ink = InkPerTexel(px, s);
             if (s == 3.0f) ink3 = ink;
-            // the outline must come from the vendored file, not from the font installed in Windows; no letter cut off
+            // the outline must come from the font under test; no letter cut off
             bool ok = rep.font == f->name && rep.matched == (int)f->g.size() &&
                       rep.redrawn >= (f->g.size() > 100 ? 200 : (int)f->g.size()) &&
-                      rep.outline == "vendored Comic Relief" && rep.clipped.empty();
+                      rep.outline == (installed ? "installed Comic Sans MS" : "bundled Comic Relief") && rep.clipped.empty();
             char inkNote[64] = "";
             if (s != 3.0f) {
                 ok = ok && ink3 > 0 && fabs(ink / ink3 - 1) < (s < 3.0f ? 0.06 : 0.01);
@@ -417,8 +415,9 @@ int wmain(int argc, wchar_t** argv) {
                 swprintf(fn, MAX_PATH, L"%s\\%hs_%g.png", argv[3], base ? base + 1 : name, s);
                 if (!SavePng(px, W, H, fn)) printf("selftest: %ls not written\n", fn);
             }
-            printf("selftest: %s (%ux%u) at %gx (%ux%u), outline from %s, %d of %d glyphs found, %d redrawn%s, %.0f ms -> %s\n",
-                   rep.font.c_str(), w, h, s, W, H, rep.outline.c_str(), rep.matched, (int)f->g.size(), rep.redrawn, inkNote, rep.ms,
+            printf("selftest: %s (%ux%u) at %gx (%ux%u), outline from %s, %d of %d glyphs found, %d redrawn%s, kept %s, cut off %s, %.0f ms -> %s\n",
+                   rep.font.c_str(), w, h, s, W, H, rep.outline.c_str(), rep.matched, (int)f->g.size(), rep.redrawn, inkNote,
+                   rep.kept.empty() ? "none" : rep.kept.c_str(), rep.clipped.empty() ? "none" : rep.clipped.c_str(), rep.ms,
                    ok ? "ok" : "FAIL");
             all = all && ok;
         }
@@ -433,15 +432,6 @@ int wmain(int argc, wchar_t** argv) {
         all = SimoleonCheck(fonts, "Fonts\\variablesans_20.ffn", 2.8125f, true, dir) && all;
         all = SimoleonCheck(fonts, "Fonts\\Russian\\variablesans_20.ffn", 3.0f, false, dir) && all;
         return all ? 0 : 1;
-    }
-    if (argc == 3 && !wcscmp(argv[2], L"simoleon-installed")) {
-        tr::SetFontFile(L"");
-        std::vector<tr::Font> fonts;
-        std::string err, src;
-        if (!tr::LoadFonts(argv[1], fonts, err)) return printf("fonts: %s\n", err.c_str()), 1;
-        if (!tr::StartGdiplus() || !tr::OutlineFamily(src)) return printf("simoleon-installed: skipped (%s)\n", src.c_str()), 0;
-        printf("simoleon-installed: outline from %s\n", src.c_str());
-        return SimoleonCheck(fonts, "Fonts\\variablesans_20.ffn", 3.0f, true, nullptr) ? 0 : 1;
     }
     if ((argc == 4 || argc == 5) && !wcscmp(argv[2], L"pictures")) {
         tr::StartGdiplus();

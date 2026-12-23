@@ -284,7 +284,7 @@ call :clean
 
 echo === text_redraw=1 without the game's fonts (the atlas is not redrawn: no twin, the plain upscale twin)
 call :run upscale "upscale=15" "upscale_sharp=1" "upscale_text_atlas=8 1" "text_redraw=1" "text_redraw_gate=0.2"
-call :has "text redraw: Comic Relief at the UI scale (1.25-8x, measured per draw) (gate 0.2)" "text_redraw=1 config text"
+call :has "text redraw: from the font outline at the UI scale (1.25-8x, measured per draw) (gate 0.2)" "text_redraw=1 config text"
 call :hasr "WARNING text redraw: .* not redrawn (UIGraphics.far not found, " "no fallback message"
 call :hasnot "text redraw: twin of" "a twin without fonts"
 call :clean
@@ -464,7 +464,7 @@ call :fresh
 set RETICULAYER_GAME_INI=1
 %OVT% nearest >nul
 set RETICULAYER_GAME_INI=
-call :has "text redraw: Comic Relief" "game ini: text redraw off with ui_redraw=0"
+call :has "text redraw: from the font outline" "game ini: text redraw off with ui_redraw=0"
 call :hasnot "UI redraw: known" "game ini: ui_redraw=0 not read"
 rem the log in the game: short by default (setup and problems), every line with verbose_log=1
 call :fresh
@@ -522,8 +522,8 @@ for %%d in (%OBJ%) do (
 )
 rmdir "%M%\UIGraphics" "%M%\GameData"
 :nopics
-echo === the Simoleon with the installed Comic Sans MS (the sign has its own outline: drawn there too)
-if exist "..\UIGraphics\UIGraphics.far" (out\trtest.exe "..\UIGraphics\UIGraphics.far" simoleon-installed || set FAIL=1) else echo skipped: no UIGraphics.far
+echo === the text redraw with the installed Comic Sans MS (skipped where it is not installed)
+if exist "..\UIGraphics\UIGraphics.far" (out\trtest.exe "..\UIGraphics\UIGraphics.far" selftest-installed || set FAIL=1) else echo skipped: no UIGraphics.far
 echo === proxy code patches: the fast_sprites check against the game's sprite conversion; the search for the patched code; res_1080_15x on a made-up mode list; native_res; the output folder for a read-only game folder; the original import table; the mouse cursors
 out\ratest.exe || set FAIL=1
 
@@ -798,7 +798,7 @@ call :has "(gate 0.15), Simoleon from its own outline; UI redraw: known UI pictu
 call :has " on 180x135); edge AA 1 along straight edges (coherence 0.6-0.8 energy-weighted, energy 0.0003-0.001) on the world copy (not the UI)" "built-in defaults, part 6e missing"
 call :has ", and creases 1 (angle 0.17), depth flags from a compute pass, edge AA products from a compute pass (16-bit), blur weights from a compute pass (16-bit), the flag and mask passes reading through group tiles, the depth copy recorded late" "built-in defaults, part 7 of 8 missing"
 call :has ", the depth copy recorded late (dropped when the world pass repeats), the depth copy and its passes left out while the override is off, and seams blended where two marked piece ends meet, and enclosed 1-2 pixel holes filled;" "built-in defaults, part 7a missing"
-call :has "holes filled; text redraw: Comic Relief at the UI scale (1.25-8x, measured per draw)" "built-in defaults, part 7b missing"
+call :has "holes filled; text redraw: from the font outline at the UI scale (1.25-8x, measured per draw)" "built-in defaults, part 7b missing"
 call :has "edge_skip_1x: the world edge filters are skipped where the game draws at 1x" "built-in defaults, edge_skip_1x missing"
 call :has "sprite cache: #21 #22 #26 copies per texture (16-bit colour)" "built-in defaults, sprite_cache missing"
 call :has "drawn from shapes; panel scale: small UI targets rendered at the UI scale (reticulayer.ini, Ctrl+F11 toggles)" "built-in defaults, part 8 of 8 missing"

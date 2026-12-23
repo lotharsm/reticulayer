@@ -227,13 +227,14 @@ through the game's own pipeline. The twin's upload is recorded right after the g
 soon as it may read the atlas: while the save dialog of a lot without a family is open, the game uploads a new atlas
 every frame. The redraw is in `textredraw.h`; the twins are managed in `rl_text.h`.
 
-The outline font is Comic Relief (`fonts\ComicRelief-Regular.ttf`, SIL Open Font License), built into `reticulayer.dll`
-as a resource and loaded privately from memory; if that fails, an installed Comic Sans MS is used. Comic Relief has the
-metrics of Comic Sans MS, but some of its letters differ a little. So in a font whose letters fit well as a whole, a
-glyph may miss by 1.5 times `text_redraw_gate`, and the period and the colon are always drawn. Ink that would reach past
-the glyph's cell, which the game would cut off, is squeezed into it (the `t` is 8% taller than in the bitmaps).
-`text_redraw_simoleon` draws the game's Simoleon sign (the font's `$`), which neither font has, from an outline in
-`textredraw.h`.
+The outline font is Comic Sans MS if it is installed (checked by name and by its metrics, since Wine can let another
+font answer to a name). Otherwise it is Comic Relief (`fonts\ComicRelief-Regular.ttf`, SIL Open Font License), built
+into `reticulayer.dll` as a resource and loaded privately from memory; the log line of each redrawn atlas names the
+font. Comic Relief has the metrics of Comic Sans MS, but some of its letters differ a little. So in a font whose letters
+fit well as a whole, a glyph may miss by 1.5 times `text_redraw_gate`, and the period and the colon are always drawn.
+Ink that would reach past the glyph's cell, which the game would cut off, is squeezed into it (the `t` is 8% taller than
+in the bitmaps). `text_redraw_simoleon` draws the game's Simoleon sign (the font's `$`), which neither font has, from an
+outline in `textredraw.h`.
 
 ### UI pictures (`ui_redraw`)
 

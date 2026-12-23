@@ -196,9 +196,10 @@ Reticulayer (60 instead of often only 30 pictures per second). On a computer wit
 many laptops, the game can become slower. To compare, press Ctrl+F11 while you play.
 
 **Which font does Reticulayer use?**
-The game's own letters are drawn in Comic Sans. Reticulayer draws them with Comic Relief, a free font that looks almost
-the same and takes up the same space. Some letters differ slightly, for example the C and the E. The font comes with
-Reticulayer, so you don't have to install it.
+The game's own letters are drawn in Comic Sans, so Reticulayer uses Comic Sans too if your computer has it. Windows
+computers normally do. If yours does not, as is common on Linux, Reticulayer uses Comic Relief, a free font that looks
+almost the same and takes up the same space. Some letters differ slightly, for example the C and the E. Comic Relief comes
+with Reticulayer, so you don't have to install anything.
 
 **Does it work with the expansion packs?**
 Yes. Reticulayer was made for and tested with the Legacy Collection, which includes all expansion packs.

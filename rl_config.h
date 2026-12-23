@@ -505,7 +505,7 @@ static const wchar_t kDefEdgeCrease[] = L"1";   // edge_crease (creases from the
 // picture_cache (built in): still pictures enlarged once, 8-bit
 // edge_off_skip (built in): no depth copy or passes with the override off; same image
 static const wchar_t kDefSeamBlend[] = L"21 22 26 27 28";  // seam_blend on floors, walls and objects
-static const wchar_t kDefTextRedraw[] = L"1";            // UI text redrawn from Comic Relief at the UI scale
+static const wchar_t kDefTextRedraw[] = L"1";            // UI text redrawn from a font outline at the UI scale
 static const wchar_t kDefPanelScale[] = L"1";            // small UI targets drawn at the UI scale
 // text_redraw_simoleon (built in): the game's Simoleon sign from its own outline
 static const wchar_t kDefFsrAlpha[] = L"23";            // bubble icons: EASU alpha, no grey hatch on the ink
@@ -768,7 +768,7 @@ static void LoadConfig() {
             char tb[260], sc[64];
             snprintf(sc, sizeof sc, "at the UI scale (%g-%ux, measured per draw)", kMinScale, kRedrawMaxScale);
             if (g_redraw == kRedrawFonts)
-                snprintf(tb, sizeof tb, "; text redraw: Comic Relief %s (gate %g)%s", sc, g_redrawGate,
+                snprintf(tb, sizeof tb, "; text redraw: from the font outline %s (gate %g)%s", sc, g_redrawGate,
                          g_redrawSimoleon ? ", Simoleon from its own outline" : "");
             else
                 snprintf(tb, sizeof tb, "; text redraw: copy (debug) %s", sc);

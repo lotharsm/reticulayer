@@ -209,7 +209,7 @@ static std::string BuildTwin(DeviceData* dd, VkCommandBuffer cb, uint64_t img, u
         if (!loaded) {
             loaded = true;
             if (!tr::LoadFonts(g_dllDir + L"\\UIGraphics\\UIGraphics.far", fonts, fontErr)) fonts.clear();
-            {  // the vendored outline font, carried in this DLL (resource COMIC_TTF, reticulayer.rc), else the installed one
+            {  // the bundled outline font (resource COMIC_TTF, reticulayer.rc), used when Comic Sans MS is not installed
                 const auto font = tr::Resource(L"COMIC_TTF");
                 if (font.first) tr::SetFontMemory(font.first, font.second);
             }

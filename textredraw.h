@@ -222,61 +222,49 @@ static std::pair<const void*, DWORD> Resource(const wchar_t* name) {
     return {p, p ? SizeofResource(self, r) : 0};
 }
 
-// The outline font: the vendored Comic Relief (made to the metrics of Comic Sans MS, the font of the bitmaps), from
-// memory (SetFontMemory: reticulayer.dll carries it as a resource) or from a file (SetFontFile: trtest), loaded
-// privately (not installed in Windows), else Comic Sans MS as installed. Set one before the first Redraw; the memory
-// wins.
-static std::wstring& FontFile() {
-    static std::wstring path;
-    return path;
-}
-static void SetFontFile(const std::wstring& path) { FontFile() = path; }
-static std::pair<const void*, DWORD>& FontMemory() {
-    static std::pair<const void*, DWORD> m{nullptr, 0};
+// The outline font: Comic Sans MS, the font of the bitmaps, if it is installed; else the bundled Comic Relief (made to
+// its metrics), loaded privately from memory. Set the memory before the first Redraw; it must stay valid for the
+// process's lifetime (a resource of the DLL does). bundledOnly: trtest, on a PC with Comic Sans MS.
+struct BundledFont {
+    const void* p = nullptr;
+    DWORD n = 0;
+    bool bundledOnly = false;
+};
+static BundledFont& FontMemory() {
+    static BundledFont m;
     return m;
 }
-// the bytes must stay valid for the process's lifetime (a resource of the DLL does)
-static void SetFontMemory(const void* p, DWORD n) { FontMemory() = {p, n}; }
-// the family to draw with, or nullptr; src says where it came from (or why the vendored file was not used)
+static void SetFontMemory(const void* p, DWORD n, bool bundledOnly = false) { FontMemory() = {p, n, bundledOnly}; }
+// the family to draw with, or nullptr; src says which one it is (or why there is none)
 static const Gdiplus::FontFamily* OutlineFamily(std::string& src) {
     static bool done = false;
     static std::string from;
     static const Gdiplus::FontFamily* fam = nullptr;
     if (!done) {
         done = true;
-        static Gdiplus::PrivateFontCollection* pfc = nullptr;  // kept for the process's lifetime
-        static Gdiplus::FontFamily vendored;
-        std::string why;
-        const bool mem = FontMemory().first && FontMemory().second;
-        const char* what = mem ? "embedded Comic Relief" : "vendored Comic Relief";
-        if (!mem && FontFile().empty()) {
-            why = "no vendored font set";
-        } else if (!mem && GetFileAttributesW(FontFile().c_str()) == INVALID_FILE_ATTRIBUTES) {
-            why = "vendored Comic Relief not found";
-        } else {
-            pfc = new Gdiplus::PrivateFontCollection;
-            INT found = 0;
-            const Gdiplus::Status st = mem ? pfc->AddMemoryFont(FontMemory().first, (INT)FontMemory().second)
-                                           : pfc->AddFontFile(FontFile().c_str());
-            if (st != Gdiplus::Ok || pfc->GetFamilyCount() < 1 ||
-                pfc->GetFamilies(1, &vendored, &found) != Gdiplus::Ok || found < 1) {
-                why = std::string(what) + " did not load";
-            } else {
-                WCHAR name[LF_FACESIZE] = {};
-                vendored.GetFamilyName(name);
-                if (wcscmp(name, L"Comic Relief") || !vendored.IsStyleAvailable(Gdiplus::FontStyleRegular))
-                    why = std::string(what) + " is not Comic Relief regular";
-                else
-                    fam = &vendored, from = what;
-            }
-        }
-        if (!fam) {
+        const BundledFont& mem = FontMemory();
+        const auto is = [](const Gdiplus::FontFamily& f, const wchar_t* want) {
+            WCHAR name[LF_FACESIZE] = {};
+            return f.GetLastStatus() == Gdiplus::Ok && f.GetFamilyName(name) == Gdiplus::Ok && !wcscmp(name, want) &&
+                   f.IsStyleAvailable(Gdiplus::FontStyleRegular);
+        };
+        if (!mem.bundledOnly) {
             static Gdiplus::FontFamily installed(L"Comic Sans MS");
-            if (installed.GetLastStatus() == Gdiplus::Ok && installed.IsStyleAvailable(Gdiplus::FontStyleRegular))
-                fam = &installed, from = "installed Comic Sans MS (" + why + ")";
-            else
-                from = why + ", and Comic Sans MS is not installed";
+            const auto st = Gdiplus::FontStyleRegular;
+            // the metrics too: Wine can let another font answer to a name
+            if (is(installed, L"Comic Sans MS") && installed.GetEmHeight(st) == 2048 && installed.GetCellAscent(st) == 2257 &&
+                installed.GetCellDescent(st) == 597)
+                fam = &installed, from = "installed Comic Sans MS";
         }
+        static Gdiplus::PrivateFontCollection* pfc = nullptr;  // kept for the process's lifetime
+        static Gdiplus::FontFamily bundled;
+        INT found = 0;
+        if (!fam && mem.p) pfc = new Gdiplus::PrivateFontCollection;
+        if (pfc && pfc->AddMemoryFont(mem.p, (INT)mem.n) == Gdiplus::Ok &&
+            pfc->GetFamilies(1, &bundled, &found) == Gdiplus::Ok && found == 1 && is(bundled, L"Comic Relief"))
+            fam = &bundled, from = "bundled Comic Relief";
+        else if (!fam)
+            from = "Comic Sans MS is not installed and the bundled Comic Relief did not load";
     }
     src = from;
     return fam;
