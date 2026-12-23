@@ -252,7 +252,7 @@ layer replaces a picture only in graphics memory, while the game runs.
 The rest of this section has the details. The code is in `picredraw.h` (recognizing and drawing) and `rl_text.h` (the
 twins, shared with the UI text above).
 
-449 pictures are drawn again this way, and the speech bubbles with the symbols in them (below):
+451 pictures are drawn again this way, and the speech bubbles with the symbols in them (below):
 
 - the control panel in live mode: its buttons, the six tabs and the mood tab, the frame, the arm, the mood bars and the
   panel's background `PanelBack` (33);
@@ -263,8 +263,9 @@ twins, shared with the UI text above).
   panel's parts, the build tools with undo and redo, the terrain, pool, water and roof tools and the empty frame around
   a roof pattern, the options symbols with the check box, the round choice button and the slider, and the two scroll
   arrows;
-- the Buy catalog (102): the symbols of its categories (26), of the groups inside them (51) and the round back buttons
-  (25);
+- the Buy catalog (104): the symbols of its categories (26), of the groups inside them (51), the round back buttons
+  (25), and the frame behind each icon of the Buy and Build catalogs (2), whose dark blue corners the game makes
+  transparent;
 - the camera and the album (18): the frame sizes, the qualities, the album button, the round choice buttons and the
   album page's buttons;
 - the family and Create-a-Sim screens (23): the buttons, the lit personality bars, the bar of points left, and the unlit
@@ -365,17 +366,18 @@ The objects in the Buy and Build catalogs are shown by icons of 37x37 texels, tw
 side is 37 texels. Those pictures are in the same file, so the layer builds the icon again from them and shrinks them
 less: to 111 pixels at 3x. Nothing is invented and no picture is shipped. The code is in `catalog.h`.
 
-1. **Recognize.** `caticons.h` lists 1,103 icons: 839 of the Buy catalog, 205 of Build mode, and the base game's 29
-   floors and 30 wallpapers. A line has the icon's file, a signature (the mean red and blue of its quarters), which
-   pictures make it (direction, state, and sprites left out or added where the icon differs from the plain object), and
-   where they lie. An uploaded 74x37 image whose signature is near is compared with the icon in the game's file; each
-   colour must be within 8 of 255.
+1. **Recognize.** `caticons.h` lists 1,132 icons: 839 of the Buy catalog, 229 of Build mode, and the base game's 29
+   floors, 30 wallpapers, plain wall and four fences. A line has the icon's file, a signature (the mean red and blue of
+   its quarters), which pictures make it (direction, state, and sprites left out or added where the icon differs from
+   the plain object), and where they lie. An uploaded 74x37 image whose signature is near is compared with the icon in
+   the game's file; each colour must be within 8 of 255.
 2. **Put together.** The object's sprites are drawn over each other at full size as in the game, by the depth stored
-   with each pixel, and averaged down to the UI scale.
+   with each pixel, and averaged down to the UI scale. Walls and fences are the front view of `walls.iff`, a fence cut
+   out by the mask that the game keeps next to it.
 3. **Fit to the icon.** The background and the shadow come from the icon, enlarged with EASU on the CPU. The
    difference between the shrunk object and the icon, averaged over 3x3 texels, corrects the colours. Where the two
    differ a lot (an effect or a part that the pictures do not have), the enlarged icon stays. The highlighted half gets
-   its own contrast, measured on the object's texels. For 16 icons that show an older look of their object or another
+   its own contrast, measured on the object's texels. For 18 icons that show an older look of their object or another
    state of it (`o` in the list), the object is drawn over the plain background instead.
 4. **Swap.** The result becomes the image's twin and is drawn as the other pictures' twins are, without the filter.
 
@@ -391,9 +393,9 @@ read one at a time by one of the threads while no other icon waits. A drawing is
 so opening a catalog again, or a new image of the same icon, does not draw it again; above 32 MB (about 340 icons at 3x)
 those not shown for longest are dropped. An icon that cannot be drawn is tried once.
 
-Not in the list: 42 Buy icons (most belong to small objects whose pictures are no larger than the icon), five fences and
-the plain wall. The icons of the expansion packs' floors and wallpapers are not `BMP_` chunks: the game draws them
-itself.
+Not in the list: 42 Buy icons (most belong to small objects whose pictures are no larger than the icon), three
+wallpapers without a matching picture, and what no catalog sells (gifts, awards, souvenirs, magic charms). The icons of
+the expansion packs' floors and wallpapers are not `BMP_` chunks: the game draws them itself.
 
 ### Mouse cursors (`ui_redraw`)
 

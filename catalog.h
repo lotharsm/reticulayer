@@ -12,7 +12,8 @@
 //   d<n>  the direction    s<n>[,<n>...]  the state, of all tiles or of each    x<n>  without sprite n
 //   a<tile>,<state>,<n>    also layer n of that state    l<n>  pixels per floor for objects two floors high
 //   o     over the plain background: the icon shows an older look of the object, or another state
-//   f<n>  floor: sprite n alone    w<n>  wallpaper: the third picture of sprite n (SPR#) alone
+//   f<n>  floor: sprite n alone    w<n>[,<m>]  wallpaper: the third picture of sprite n (SPR#) alone, or a fence: only
+//                                              where that of sprite m has something
 #pragma once
 #include "picredraw.h"
 #include <process.h>
@@ -192,7 +193,7 @@ static std::vector<Layer> Layers(const File& f, int id, int dir) {
 }
 
 struct How {
-    int dir = 16, floor = 0, sprite = 0;
+    int dir = 16, floor = 0, sprite = 0, mask = 0;
     char kind = 0;  // o, f or w
     std::vector<int> state{0}, without;
     std::vector<std::array<int, 3>> also;
@@ -215,7 +216,7 @@ static How ReadHow(const char* t) {
         else if (c == 'x') h.without.push_back(n[0]);
         else if (c == 'a' && n.size() == 3) h.also.push_back({n[0], n[1], n[2]});
         else if (c == 'l') h.floor = n[0];
-        else h.kind = c, h.sprite = n[0];
+        else h.kind = c, h.sprite = n[0], h.mask = n.size() > 1 ? n[1] : 0;
     }
     return h;
 }
@@ -223,7 +224,13 @@ static How ReadHow(const char* t) {
 // the object whose icon is BMP_ chunk `icon`, put together at full size; false = it has no such pictures
 static bool Compose(const File& f, int icon, const How& how, Image& o) {
     if (how.kind == 'f') return Sprite(f, how.sprite, 0, o);
-    if (how.kind == 'w') return Wallpaper(f, how.sprite, 2, o);
+    if (how.kind == 'w') {
+        Image m;
+        if (!Wallpaper(f, how.sprite, 2, o) || !how.mask) return o.w > 0;
+        if (!Wallpaper(f, how.mask, 2, m) || m.w != o.w || m.h != o.h) return false;
+        for (size_t i = 0; i < m.d.size(); ++i) o.d[i] *= m.d[i / 4 * 4 + 3];
+        return true;
+    }
     const Object* main = nullptr;
     for (auto& q : f.obj)
         if (!main && q.icon == icon && (!q.group || q.sub == 0xffff)) main = &q;

@@ -1058,6 +1058,9 @@ static const std::vector<std::vector<uint32_t>>& Originals(const std::wstring& f
                 if (!_stricmp(Pics()[i].name, name.c_str()) && Fnv(raw) == Pics()[i].hash &&
                     (!ReadBmp(raw, w, h, all[i]) || w != Pics()[i].w || h != Pics()[i].h))
                     all[i].clear();
+                if (strstr(Pics()[i].name, "\\ThumbTemplate"))  // (the game makes its dark blue corners transparent)
+                    for (auto& c : all[i])
+                        if ((c & 0xffffff) == 0x000052) c = 0xff00ff;
             }
         }, err);
         const size_t up = farPath.rfind(L"UIGraphics\\");  // (the folder: the game's, with GameData next to it)
