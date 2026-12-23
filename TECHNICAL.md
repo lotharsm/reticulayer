@@ -27,7 +27,8 @@ system's copy, and when it is loaded:
    `VK_INSTANCE_LAYERS`, for this process only. Under Wine it also does the steps in [Wine / Proton](#wine--proton).
 5. It applies `res_1080_15x` (see [1920x1080 at 1.5x](#1920x1080-at-15x)), `native_res` (see
    [The screen's resolution at first start](#the-screens-resolution-at-first-start)) and `fast_sprites`
-   (see [Faster sprite conversion](#faster-sprite-conversion-fast_sprites)), with or without the layer.
+   (see [Faster sprite conversion](#faster-sprite-conversion-fast_sprites)), and hooks the loading of the mouse cursors
+   (see [Mouse cursors](#mouse-cursors-ui_redraw)), with or without the layer.
 
 **Fallback name `version.dll`.** For when another mod already uses `msvfw32.dll`, the same file also works renamed to
 `version.dll` (until 2026-12-12 the default name). `Sims.exe` imports that DLL too, it is not a KnownDLL either. The
@@ -315,6 +316,26 @@ shows it smooth, as its edges are soft) and the Japanese logo (no large version 
 sprites that no object uses (104 to 123, 301, 500 to 507, 624 to 626, 628, 629, 632, 901, 902), the developers' red text
 labels (600 to 614, 620 to 623, 627) and the pizza (619).
 
+### Mouse cursors (`ui_redraw`)
+
+The game's 51 mouse cursors are files in `UIGraphics\Shared\cursors`: 32x32, black, white and transparent. The game
+loads them with `LoadCursorFromFileA` and Windows shows them, so they never pass through Vulkan and the layer cannot
+redraw them. The proxy does: it hooks that function in the game's import table. Windows enlarges a cursor to the
+system's cursor size (48x48 at a display scale of 150 %) by repeating some rows and columns of texels. The hook lets
+Windows load the file, asks for the size it got, and returns a cursor of the same size drawn from shapes, with the
+file's hot spot scaled along.
+
+- `proxy\cursorart.h` holds the shapes, drawn by hand: 47 drawings for 50 files (three files are copies of another),
+  each with the hash of its file. `proxy\cursors.h` explains how they are written, and draws them with 8x8 samples per
+  pixel. Black, white and the edge between them and the background only; the originals' chequered shades become grey.
+- The original stays: for a file with another hash (a mod's cursor), at 32x32 (a display scale of 100 %, where the
+  original is exact), if anything fails, and for `edit.cur`, the text cursor, which inverts what is under it: a cursor
+  with smooth edges cannot do that.
+- Ctrl+F11 does not switch the cursors, since the game loads them once. `ui_redraw=0` and `enabled=0` do, at the next
+  start.
+- `reticulayer_proxy.log` says at start whether the hook is set and, at exit, how many cursors were drawn and at what
+  size.
+
 ### UI panels (`panel_scale`)
 
 Some UI elements (tooltips, dialogs, the clock and needs panels, the event inset) are drawn into small render targets at
@@ -422,6 +443,7 @@ the values the proxy writes as the second line of `reticulayer_proxy.log`, plus 
 | `fast_sprites` (proxy) | the sprite conversion, the colour-key test and its thunk (`.text`) | in game: 0 pixels differ from the game's conversion (2026-12-13, again 2026-12-17) | in game: 0 pixels differ (2026-12-19) |
 | `native_res` (proxy) | the default mode name (`.rdata`) and the fallback that gives it (`.text`) | in game under Proton: the first start at the screen's resolution (2026-12-18); both found once, at VA 0x97EDAC and 0x4325E0 (2026-12-18) | in game on Windows: the first start at the screen's 1920x1080, confirmed working (2026-12-19) |
 | SimsModLoader call (proxy) | a `ret` byte in `.text`, the `winmm` import `timeGetTime` | in game with SimsModLoader 1.4.7: every mod loads (2026-12-12) | not tested |
+| mouse cursors (proxy) | the import `LoadCursorFromFileA` and the cursor files (by hash) | all 50 files known and drawn by the test harness (2026-12-23); not yet run in game | the cursor files are the same; not yet run in game |
 | shader recognition (layer) | the 33 SPIR-V modules in `Sims.exe` (`known_shaders.h`) | in game: all 33 recognised | in game: all 33 recognised (2026-12-19) |
 
 On build B the patches' import hooks are found through the game's original import table (EA's copy protection fills
@@ -498,15 +520,16 @@ game's bytes. Measured 2026-12-13 at 4K on the Mayer lot (zooming across all lev
 | Key | Read by | Effect of `0` |
 |---|---|---|
 | `enabled` | the layer, when the game creates its device | the filters start off (Ctrl+F11 still turns them on), and `panel_scale` is off |
-| `ui_redraw` | the layer, when the game creates its device | the pictures of the control panel, the neighborhood screens and the message boxes go through the upscale filter, the speech bubbles and their symbols through the one of `#23` |
+| `ui_redraw` | the layer, when the game creates its device; the proxy, at start | the pictures of the control panel, the neighborhood screens and the message boxes go through the upscale filter, the speech bubbles and their symbols through the one of `#23`; the mouse cursors are the game's own |
 | `res_1080_15x` | the proxy, at start | the 1920x1080 setting keeps the game's small 1x UI |
 | `native_res` | the proxy, at start | with no resolution saved, the game starts at 1024x768 |
 | `fast_sprites` | the proxy, at start | the game converts its sprite pixels itself |
 
-The three proxy keys are the only ones that change the game's own code or memory. Debug keys, off unless set to a
-number other than 0 and not in the shipped ini: `gpu_timing` (one frame's GPU time per draw kind and pass, every 3 s),
-`frame_stats` (frame rate and frame times once a second) and, read by the proxy, `fast_sprites_check` (every sprite
-compared with the game's conversion).
+The three proxy keys and `ui_redraw` (the import that loads the mouse cursors) are the only ones that change the game's
+own code or memory. Debug keys, off unless set to a number other than 0 and not in the shipped ini: `gpu_timing` (one
+frame's GPU time per draw kind and pass, every 3 s), `frame_stats` (frame rate and frame times once a second) and, read
+by the proxy, `fast_sprites_check` (every sprite compared with the game's conversion) and `cursor_size` (the mouse
+cursors drawn at this size, 33 to 256).
 
 Ctrl+F11 (while a game window has the focus) switches every feature below except `panel_scale`, the three swapchain
 images, the proxy features and the debug keys. Ctrl+F9 logs the next frame's render passes and draws as `seq` lines.
@@ -634,6 +657,9 @@ The layer is one translation unit: `reticulayer.cpp` holds the Vulkan hooks and 
 | `uipictures.h` | the pictures' shapes |
 | `known_shaders.h` | the game's 33 shaders |
 
+The proxy is one too: `proxy\reticulayer_proxy.cpp` includes `cursors.h` (the mouse cursors) and `cursorart.h` (their
+shapes).
+
 ### Tests
 
 `test.bat` copies `out\reticulayer.dll` to `out\test-layer\` (never the game's copy) and runs `ovtest.exe` against it
@@ -657,7 +683,8 @@ which finds and redraws every picture of `uipictures.h` and hands three (one of 
 draw through the layer; it also needs `GameData\Sprites.iff` and the four object archives. `ratest.exe` runs the proxy's
 `fast_sprites` check against a stand-in for the game's conversion, the code search on made-up code, `res_1080_15x` on a
 made-up mode list, and `native_res`: its names for a few screen sizes, and both its steps on `ratest.exe` itself (a copy
-of the game's fallback function). The run ends with `ALL TESTS PASSED`.
+of the game's fallback function). It also loads every cursor file of the game through the hook, and compares each
+drawing with its file. The run ends with `ALL TESTS PASSED`.
 
 The harness is set apart by environment variables: `RETICULAYER_FORCE=1` activates the layer outside `Sims.exe` and
 makes it read `[test]`; with `RETICULAYER_GAME_INI=1` it reads `[filter]` as the game does. The test copy loads through

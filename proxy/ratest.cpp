@@ -1,7 +1,7 @@
 // ratest.cpp: the proxy's code patches (reticulayer_proxy.cpp): fast_sprites' check against the game's conversion, with
 // a stand-in for it; the search for the patched code, on made-up code; res_1080_15x on a made-up mode list; native_res
 // (its names, and both steps on this program itself); the output folder and manifest for a read-only game folder; the import slot in
-// the original import table (EA's copy protection).
+// the original import table (EA's copy protection); the mouse cursors (cursors.h), with the game's files.
 // Built by build.bat, run by test.bat.
 #include "reticulayer_proxy.cpp"
 
@@ -328,8 +328,90 @@ static bool OrigImportTest() {
     return same && unfilled && absent;
 }
 
-int main() {
+// The game's cursor files (next to this source folder; skipped without them) through the hook in this program's own
+// import table: every one but edit.cur is known, drawn at the wanted size with its hot spot, near its original at
+// 32x32; a changed file, and any at 32x32, stays Windows' own. sheet: a BMP file with all of them as Windows draws them
+static bool CursorTest(const char* sheet) {
+    const std::string dir = "..\\UIGraphics\\Shared\\cursors\\";
+    WIN32_FIND_DATAA fd;
+    const HANDLE h = FindFirstFileA((dir + "*.cur").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return printf("mouse cursors: skipped, no game files\n"), true;
+    std::vector<std::string> names;
+    do names.push_back(fd.cFileName);
+    while (FindNextFileA(h, &fd));
+    FindClose(h);
+    const int size = 96, cols = 10, w = cols * size, rows = ((int)names.size() + cols - 1) / cols;
+    BITMAPINFO bi = {{sizeof(BITMAPINFOHEADER), w, rows * size, 1, 32}};
+    BYTE* bits = nullptr;
+    const HDC dc = CreateCompatibleDC(nullptr);
+    const HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, (void**)&bits, nullptr, 0);
+    const HGDIOBJ old = SelectObject(dc, bmp);
+    for (int i = 0; i < w * rows * size; ++i) reinterpret_cast<DWORD*>(bits)[i] = 0xBEA0C8;
+    const bool hooked = HookCursors();
+    int drawn = 0, bad = 0, i = 0;
+    double worst = 0;
+    std::string worstName;
+    auto fileOf = [](const std::string& path) {
+        std::vector<BYTE> b(1024);
+        FILE* f = nullptr;
+        if (fopen_s(&f, path.c_str(), "rb") || !f) return std::vector<BYTE>();
+        b.resize(fread(b.data(), 1, b.size(), f));
+        fclose(f);
+        return b;
+    };
+    for (const std::string& name : names) {
+        const std::vector<BYTE> file = fileOf(dir + name);
+        const CursorArt* art = CursorFind(file);
+        g_cursorSize = size, g_cursorsDrawn = 0;
+        const HCURSOR c = LoadCursorFromFileA((dir + name).c_str());
+        ICONINFO ii = {};
+        GetIconInfo(c, &ii);
+        if (ii.hbmMask) DeleteObject(ii.hbmMask);
+        if (ii.hbmColor) DeleteObject(ii.hbmColor);
+        const bool known = _stricmp(name.c_str(), "edit.cur") != 0;
+        bool ok = c && !!art == known && g_cursorsDrawn == (known ? 1 : 0);
+        if (known && ok) {
+            ok = CursorSize(c) == size && ii.xHotspot == (DWORD)file[10] * 3 + 1 && ii.yHotspot == (DWORD)file[12] * 3 + 1;
+            // at 32x32, on grey, against the file's own texels (after its 40-byte header and 2 colours: colour, then mask)
+            const std::vector<BYTE> px = CursorDraw(art->ops, 32);
+            const BYTE* bitsOf = &file[file[18] + file[19] * 256 + 48];
+            double sum = 0;
+            for (int t = 0; t < 1024; ++t) {
+                const int at = (31 - t / 32) * 4 + t % 32 / 8, bit = 7 - t % 8;
+                const int want = bitsOf[128 + at] >> bit & 1 ? 128 : bitsOf[at] >> bit & 1 ? 255 : 0;
+                sum += abs((px[t * 4] * px[t * 4 + 3] + 128 * (255 - px[t * 4 + 3])) / 255 - want);
+            }
+            sum /= 1024;
+            if (sum > worst) worst = sum, worstName = name;
+            ++drawn;
+        }
+        g_cursorSize = 32, g_cursorsDrawn = 0;
+        const HCURSOR plain = LoadCursorFromFileA((dir + name).c_str());
+        ok = ok && plain && !g_cursorsDrawn;
+        DestroyCursor(plain);
+        if (!ok) printf("mouse cursors: %s FAILED\n", name.c_str()), ++bad;
+        DrawIconEx(dc, i % cols * size, i / cols * size, c, size, size, 0, nullptr, DI_NORMAL), ++i;
+        DestroyCursor(c);
+    }
+    std::vector<BYTE> other = fileOf(dir + names[0]);
+    other.back() ^= 1;
+    const bool ok = hooked && !bad && drawn && worst < 30 && !CursorFind(other);
+    GdiFlush();
+    FILE* f = nullptr;
+    if (sheet && !fopen_s(&f, sheet, "wb") && f) {
+        BITMAPFILEHEADER fh = {0x4D42, (DWORD)(54 + w * rows * size * 4), 0, 0, 54};
+        fwrite(&fh, 14, 1, f), fwrite(&bi, 40, 1, f), fwrite(bits, 4, (size_t)w * rows * size, f), fclose(f);
+    }
+    SelectObject(dc, old), DeleteObject(bmp), DeleteDC(dc);
+    printf("mouse cursors: %d of %d drawn at 96x96 with their hot spots, at 32x32 at most %.1f of 255 from the file (%s), other files left alone%s\n",
+           drawn, (int)names.size(), worst, worstName.c_str(), ok ? "" : " FAILED");
+    return ok;
+}
+
+int main(int argc, char** argv) {
+    if (argc == 2) return !CursorTest(argv[1]);
+    const bool cursorsOk = CursorTest(nullptr);
     const bool pixOk = PixTest();
     const bool codeOk = CodeTest() & FinderTest() & ModeListTest() & NativeTest() & OutDirTest() & OrigImportTest();
-    return !(pixOk && codeOk);
+    return !(pixOk && codeOk && cursorsOk);
 }

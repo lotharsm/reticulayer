@@ -26,13 +26,13 @@ for /f "usebackq delims=" %%v in (`git describe --tags --always --dirty 2^>nul`)
 echo Reticulayer %RLV%
 rc /nologo /fo out\reticulayer.res reticulayer.rc || exit /b 1
 cl /nologo /O2 /MT /EHsc /std:c++17 /W3 /LD /Iinclude /DRL_VERSION=\"%RLV%\" reticulayer.cpp /Fo:out\ /Fe:out\reticulayer.dll gdiplus.lib delayimp.lib out\reticulayer.res /link /DEF:reticulayer.def /DELAYLOAD:gdiplus.dll /NODEFAULTLIB:libucrt.lib ucrt.lib || exit /b 1
-cl /nologo /O2 /MT /EHsc /std:c++17 /W3 /LD /DUNICODE /D_UNICODE /DRL_VERSION=\"%RLV%\" proxy\reticulayer_proxy.cpp /Fo:out\ /Fe:out\msvfw32.dll /link /DEF:proxy\version.def advapi32.lib user32.lib /NODEFAULTLIB:libucrt.lib ucrt.lib || exit /b 1
+cl /nologo /O2 /MT /EHsc /std:c++17 /W3 /LD /DUNICODE /D_UNICODE /DRL_VERSION=\"%RLV%\" proxy\reticulayer_proxy.cpp /Fo:out\ /Fe:out\msvfw32.dll /link /DEF:proxy\version.def advapi32.lib user32.lib gdi32.lib /NODEFAULTLIB:libucrt.lib ucrt.lib || exit /b 1
 rem reticulayer-wine.dll (Wine / Proton only): no code, the official loader from vendor\vulkan-loader as a resource
 rc /nologo /fo out\reticulayer-wine.res proxy\reticulayer-wine.rc || exit /b 1
 link /nologo /dll /noentry /machine:x86 /out:out\reticulayer-wine.dll out\reticulayer-wine.res || exit /b 1
 cl /nologo /O2 /MT /EHsc /std:c++17 /W3 /Iinclude /D_CRT_SECURE_NO_WARNINGS ovtest.cpp /Fo:out\ /Fe:out\ovtest.exe || exit /b 1
 cl /nologo /O2 /MT /EHsc /std:c++17 /W3 /DNOMINMAX /DWIN32_LEAN_AND_MEAN /D_CRT_SECURE_NO_WARNINGS trtest.cpp /Fo:out\ /Fe:out\trtest.exe gdiplus.lib || exit /b 1
-cl /nologo /O2 /MT /EHsc /std:c++17 /W3 /DUNICODE /D_UNICODE proxy\ratest.cpp /Fo:out\ /Fe:out\ratest.exe advapi32.lib user32.lib || exit /b 1
+cl /nologo /O2 /MT /EHsc /std:c++17 /W3 /DUNICODE /D_UNICODE proxy\ratest.cpp /Fo:out\ /Fe:out\ratest.exe advapi32.lib user32.lib gdi32.lib || exit /b 1
 dumpbin /nologo /exports out\reticulayer.dll | findstr /r /c:"vk"
 dumpbin /nologo /exports out\msvfw32.dll | findstr /c:"number of functions"
 dumpbin /nologo /headers out\reticulayer.dll out\msvfw32.dll | findstr /c:"machine"

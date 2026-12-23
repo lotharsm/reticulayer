@@ -30,6 +30,7 @@
 //     (OutputDebugString) to <game>\reticulayer\vulkan_loader.log (overwritten each start, at most 1 MiB).
 //
 #define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
 #include <windows.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -39,6 +40,7 @@
 #include <vector>
 
 #include "../rl_outdir.h"
+#include "cursors.h"
 
 #ifndef RL_VERSION
 #define RL_VERSION "unknown"  // build.bat passes git describe
@@ -537,6 +539,7 @@ static EnumDisplaySettingsAFn g_lateSetNext = nullptr;
 static volatile LONG g_lateWaiting = 0;  // 1: the patch waits for the first hooked call
 
 static DWORD* ImportSlot(const char* dll, const char* name);
+static bool SetImportSlot(DWORD* slot, void* hook);
 
 // Calls fn (no arguments) so that it returns through "ret", a 0xC3 byte in Sims.exe's code, then back here: to fn the
 // call comes from the game's own code.
@@ -820,6 +823,16 @@ static const char* NativeApply(bool* notRestored) {
     return CodeWrite(1, site, bytes, lens, notRestored);
 }
 
+// the mouse cursors (cursors.h), through the game's import table
+static bool HookCursors() {
+    DWORD* slot = ImportSlot("user32.dll", "LoadCursorFromFileA");
+    if (!slot) return false;
+    g_cursorNext = reinterpret_cast<LoadCursorFromFileAFn>((UINT_PTR)*slot);
+    if (SetImportSlot(slot, (void*)&CursorLoad)) return true;
+    g_cursorNext = nullptr;
+    return false;
+}
+
 // the keys that patch the game at the late hook, for the log
 static std::wstring LateNames() {
     const std::wstring s = std::wstring(g_fastPix ? L", fast_sprites" : L"") +
@@ -967,6 +980,12 @@ static void GamePatches(const std::wstring& ini, Say say) {
     g_fastPix = GetPrivateProfileIntW(L"filter", L"fast_sprites", 1, ini.c_str()) ? (GetPrivateProfileIntW(L"filter", L"fast_sprites_check", 0, ini.c_str()) ? 2 : 1) : 0;
     if (g_fastPix) say(L"fast_sprites: on (applied at the game's first display call)");
     else say(L"fast_sprites: off (fast_sprites=0)");
+    if (GetPrivateProfileIntW(L"filter", L"enabled", 1, ini.c_str()) && GetPrivateProfileIntW(L"filter", L"ui_redraw", 1, ini.c_str())) {
+        g_cursorSize = std::max(0, (int)GetPrivateProfileIntW(L"filter", L"cursor_size", 0, ini.c_str()));
+        if (HookCursors()) say(L"mouse cursors: redrawn when the game loads them (ui_redraw)");
+        else say(L"mouse cursors: NOT redrawn: Sims.exe's import table has no LoadCursorFromFileA entry to hook (or, with EA's"
+                 L" copy protection, not filled in yet)");
+    }
     g_nativeWant = GetPrivateProfileIntW(L"filter", L"native_res", 1, ini.c_str()) != 0;
     if (!g_nativeWant) say(L"native_res: off (native_res=0)");
     else if (const char* why = NativeBlank()) {
@@ -1090,6 +1109,8 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID) {
         ProxyLogLater(L"%ls: NOT applied: the game never called EnumDisplayDevicesA / EnumDisplaySettingsA", LateNames().c_str());
     if (reason == DLL_PROCESS_DETACH && g_r1080Next && !g_r1080State)
         ProxyLogLater(L"res_1080_15x: NOT applied: the game never called EnumDisplayMonitors");
+    if (reason == DLL_PROCESS_DETACH && g_cursorNext)
+        ProxyLogLater(L"mouse cursors: %d redrawn, the last one loaded shown at %dx%d", g_cursorsDrawn, g_cursorsShown, g_cursorsShown);
     if (reason == DLL_PROCESS_DETACH && g_pixOrig && g_proxyLog[0]) {  // counters, at the end
         FILE* f = nullptr;
         if (_wfopen_s(&f, g_proxyLog, L"a, ccs=UTF-8") == 0 && f) {
