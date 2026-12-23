@@ -3,7 +3,7 @@
 //        them at 3x, 3.001x and 2.8125x (1364x768 on a 4K screen: fractional scales), optionally saving each as PNG; then
 //        the Simoleon (text_redraw_simoleon) off and on for several fonts and scales
 //        trtest <UIGraphics.far> simoleon-installed: the Simoleon with the installed Comic Sans MS
-//        trtest <UIGraphics.far> pictures <picture.bin> [png folder]: every picture of uipictures.h is found and
+//        trtest <UIGraphics.far> pictures <picture.bin> [png folder]: every picture of uipictures.txt is found and
 //        redrawn at 3x and 2.8125x, changed ones are refused; picture.bin gets one of them for ovtest (width, height,
 //        texels, texels at 3x)
 //        trtest <UIGraphics.far> catalog <picture.bin> [png folder]: every icon of caticons.h is found in the game's files
@@ -133,12 +133,16 @@ static bool PictureCheck(const wchar_t* farPath, const wchar_t* bin, const wchar
     const ULONGLONG start = GetTickCount64();
     const auto& all = pr::Originals(farPath);
     printf("pictures: read in %llu ms\n", (unsigned long long)(GetTickCount64() - start));
-    bool every = true;
+    bool every = !all.empty();
+    if (!every) printf("pictures: no shapes in this program -> FAIL\n");
+    const auto res = tr::Resource(L"UI_PICTURES");  // cut short anywhere: refused, not half read
+    for (DWORD n = 0; n < res.second; n += 1 + res.second / 50)
+        if (!pr::Inflate((const uint8_t*)res.first, n).empty()) every = false, printf("pictures: %u of %u bytes unpacked -> FAIL\n", n, res.second);
     for (size_t i = 0; i < all.size(); ++i)  // a file whose rows end early: the game shows its colour 0 there
-        if (strstr(pr::kPics[i].name, "BuyVOne") && (all[i].empty() || all[i][127] != 0x626293))
-            every = false, printf("pictures: %s: the end of a short row -> FAIL\n", pr::kPics[i].name);
+        if (strstr(pr::Pics()[i].name, "BuyVOne") && (all[i].empty() || all[i][127] != 0x626293))
+            every = false, printf("pictures: %s: the end of a short row -> FAIL\n", pr::Pics()[i].name);
     for (size_t i = 0; i < all.size(); ++i) {
-        const pr::Pic& p = pr::kPics[i];
+        const pr::Pic& p = pr::Pics()[i];
         if (all[i].empty()) {
             printf("pictures: %s not in the archive, or another file -> FAIL\n", p.name);
             every = false;

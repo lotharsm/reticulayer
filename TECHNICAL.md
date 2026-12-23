@@ -240,8 +240,8 @@ the glyph's cell, which the game would cut off, is squeezed into it (the `t` is 
 Key `ui_redraw`; `ui_redraw=0` turns it off. No file of the game is changed, and none of its pictures are shipped: the
 layer replaces a picture only in graphics memory, while the game runs.
 
-1. **Shapes.** `uipictures.h` describes each known picture as outlines, like a vector drawing, without any colours, plus
-   the hash of the game file it was made for.
+1. **Shapes.** `uipictures.txt` describes each known picture as outlines, like a vector drawing, without any colours,
+   plus the hash of the game file it was made for.
 2. **Recognize.** When the game uploads an image that has the size of a known picture, the layer compares its texels
    with the picture in the game's files. If they do not match, the image is left alone.
 3. **Draw.** The layer draws the shapes at the UI scale (3x at 4K, for example) and takes their colours from the
@@ -286,13 +286,13 @@ twins, shared with the UI text above).
 
 The pictures of objects are not in `UIGraphics.far`: each is a `BMP_` chunk (a whole BMP file) in the object's `.iff`
 file. The layer reads the seven files it needs from `GameData\Objects\Objects.far`, `ExpansionShared.far`,
-`ExpansionPack4.far` and `ExpansionPack6.far` and takes the chunks whose hash is known; `uipictures.h` calls them
+`ExpansionPack4.far` and `ExpansionPack6.far` and takes the chunks whose hash is known; `uipictures.txt` calls them
 `<file>.iff\<number>.bmp` (the five languages of the tutorial's logo share a number). Copies of the same picture in
 other objects are found too, as an upload is compared by its colours; so are the three pictures of the interface that
 equal another one (the plus sign of the rooms and the two house bars).
 
-`uipictures.h` holds the shapes as paths in texels (`picredraw.h` explains how they are written), without colours: each
-shape's colour is solved from the picture itself (least squares, so that the drawing averaged per texel gives the
+`uipictures.txt` holds the shapes as paths in texels (its first lines explain how they are written), without colours:
+each shape's colour is solved from the picture itself (least squares, so that the drawing averaged per texel gives the
 picture), which also gives every button state its own. For the shaded parts (`PanelBack`, the bars, and the piece of the
 bar that each of its buttons contains) only the outline is a shape: the shading is the picture itself, smoothly
 enlarged, with its dithering averaged out along the row. The Vacation Island logo keeps the soft shading inside its
@@ -300,10 +300,13 @@ shapes the same way, each shape from its own texels. 93 pictures (`#` in their s
 wide: in the originals the outermost texels are blended with the panel the picture was painted on, which reads as a dark
 outline on anything lighter, most visibly around disabled buttons.
 
-To keep that file small, the points of its lines and curves are packed: one to four letters per number, each the change
-of the step from one point to the next, in 1/100 texel. That is a third of the size of plain numbers and loses nothing.
-To change a shape, run `node tools/uipictures.js unpack uipictures.h`, edit the plain numbers, and run it again with
-`pack`. The build does not need Node.js, and the layer reads both forms.
+To change a shape, edit its numbers in that file and build. `build.bat` runs `tools\packpics.ps1`, which packs the file
+(1.6 MB) into `out\uipictures.bin` (280 KB): it writes the points of the lines and curves as one to four letters per
+number, each the change of the step from one point to the next, in 1/100 texel, which loses nothing, and deflates the
+result. (A path with finer points stays in plain numbers; the layer reads both forms.) `reticulayer.rc` puts the packed
+file into `reticulayer.dll` as the resource `UI_PICTURES`. The layer unpacks it once, when it starts (`Inflate` and
+`Pics` in `picredraw.h`); with `ui_redraw=0` it never does. If the resource is missing or damaged, no picture is
+redrawn, and the log's `filter override` line says `UI redraw FAILED`.
 
 The logo's letters have no shapes of their own (only the English ™ has): the game's setup screens (`Other\setup.bmp`
 and its language versions in the same archive) show it ten times as large, so the layer reads the letters' outlines from
@@ -733,7 +736,7 @@ The layer is one translation unit: `reticulayer.cpp` holds the Vulkan hooks and 
 | `spvpatch.h` | the SPIR-V patcher and the compute passes |
 | `textredraw.h` | the glyph redraw |
 | `picredraw.h` | the picture redraw |
-| `uipictures.h` | the pictures' shapes (packed by `tools\uipictures.js`) |
+| `uipictures.txt` | the pictures' shapes; `tools\packpics.ps1` packs them for the DLL |
 | `catalog.h` | the catalog icons |
 | `caticons.h` | what each catalog icon is made of |
 | `known_shaders.h` | the game's 33 shaders |
@@ -760,7 +763,7 @@ script also checks the layer's log for the expected lines. The setups cover:
 
 `trtest.exe selftest` then redraws the game's fonts at whole and fractional scales and checks the Simoleon; it needs the
 game's `UIGraphics\UIGraphics.far` one folder up and is skipped without it. The same goes for `trtest.exe pictures`,
-which finds and redraws every picture of `uipictures.h` and hands three (one of them a speech bubble) to `ovtest` to
+which finds and redraws every picture of `uipictures.txt` and hands three (one of them a speech bubble) to `ovtest` to
 draw through the layer; it also needs `GameData\Sprites.iff` and the four object archives. `trtest.exe catalog` draws
 every icon of `caticons.h` from the game's files, compares it with the icon, and hands one to `ovtest`. `ratest.exe`
 runs the proxy's `fast_sprites` check against a stand-in for the game's conversion, the code search on made-up code,

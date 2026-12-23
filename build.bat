@@ -25,6 +25,8 @@ rem the version in both logs: git describe (v0.9.1, v0.9.1-3-gabc1234, ...-dirty
 set "RLV=unknown"
 for /f "usebackq delims=" %%v in (`git describe --tags --always --dirty 2^>nul`) do set "RLV=%%v"
 echo Reticulayer %RLV%
+rem the shapes of the UI pictures, packed, for reticulayer.rc
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\packpics.ps1 uipictures.txt out\uipictures.bin || exit /b 1
 rc /nologo /fo out\reticulayer.res reticulayer.rc || exit /b 1
 cl /nologo /O2 /MT /EHsc /std:c++17 /W3 /LD /Iinclude /DRL_VERSION=\"%RLV%\" reticulayer.cpp /Fo:out\ /Fe:out\reticulayer.dll gdiplus.lib delayimp.lib out\reticulayer.res /link /DEF:reticulayer.def /DELAYLOAD:gdiplus.dll /NODEFAULTLIB:libucrt.lib ucrt.lib || exit /b 1
 cl /nologo /O2 /MT /EHsc /std:c++17 /W3 /LD /DUNICODE /D_UNICODE /DRL_VERSION=\"%RLV%\" proxy\reticulayer_proxy.cpp /Fo:out\ /Fe:out\msvfw32.dll /link /DEF:proxy\version.def advapi32.lib user32.lib gdi32.lib /NODEFAULTLIB:libucrt.lib ucrt.lib || exit /b 1
@@ -33,7 +35,7 @@ rem resource
 rc /nologo /fo out\reticulayer-wine-addon.res proxy\reticulayer-wine-addon.rc || exit /b 1
 link /nologo /dll /noentry /machine:x86 /out:out\reticulayer-wine-addon.dll out\reticulayer-wine-addon.res || exit /b 1
 cl /nologo /O2 /MT /EHsc /std:c++17 /W3 /Iinclude /D_CRT_SECURE_NO_WARNINGS ovtest.cpp /Fo:out\ /Fe:out\ovtest.exe || exit /b 1
-cl /nologo /O2 /MT /EHsc /std:c++17 /W3 /DNOMINMAX /DWIN32_LEAN_AND_MEAN /D_CRT_SECURE_NO_WARNINGS trtest.cpp /Fo:out\ /Fe:out\trtest.exe gdiplus.lib || exit /b 1
+cl /nologo /O2 /MT /EHsc /std:c++17 /W3 /DNOMINMAX /DWIN32_LEAN_AND_MEAN /D_CRT_SECURE_NO_WARNINGS trtest.cpp /Fo:out\ /Fe:out\trtest.exe gdiplus.lib out\reticulayer.res || exit /b 1
 cl /nologo /O2 /MT /EHsc /std:c++17 /W3 /DUNICODE /D_UNICODE proxy\ratest.cpp /Fo:out\ /Fe:out\ratest.exe advapi32.lib user32.lib gdi32.lib || exit /b 1
 dumpbin /nologo /exports out\reticulayer.dll | findstr /r /c:"vk"
 dumpbin /nologo /exports out\msvfw32.dll | findstr /c:"number of functions"

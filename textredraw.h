@@ -211,6 +211,17 @@ static bool StartGdiplus() {
     return state == 1;
 }
 
+// a resource (RCDATA) of the module this code is in; {nullptr, 0} = none
+static std::pair<const void*, DWORD> Resource(const wchar_t* name) {
+    HMODULE self = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&Resource), &self);
+    HRSRC r = self ? FindResourceW(self, name, MAKEINTRESOURCEW(10) /*RT_RCDATA*/) : nullptr;
+    HGLOBAL g = r ? LoadResource(self, r) : nullptr;
+    const void* p = g ? LockResource(g) : nullptr;
+    return {p, p ? SizeofResource(self, r) : 0};
+}
+
 // The outline font: the vendored Comic Relief (made to the metrics of Comic Sans MS, the font of the bitmaps), from
 // memory (SetFontMemory: reticulayer.dll carries it as a resource) or from a file (SetFontFile: trtest), loaded
 // privately (not installed in Windows), else Comic Sans MS as installed. Set one before the first Redraw; the memory

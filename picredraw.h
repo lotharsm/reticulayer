@@ -1,33 +1,16 @@
 // picredraw.h: redraws the game's small UI pictures and its speech bubbles from shapes at a larger scale (ui_redraw=).
 //
-// uipictures.h lists the pictures: their name in UIGraphics\UIGraphics.far (the bubbles: Sprites.iff\<sprite>-<size>,
-// from GameData\Sprites.iff; those of the message boxes: <object file>.iff\<number>.bmp, from the archives of
-// kObjectFars), their grid of cells (button states: the same shapes in other colours) and their shapes, in texels of
-// one cell. No colour is stored: Draw() finds each shape's colour from the picture itself (least squares: the shapes,
+// uipictures.txt (packed into the DLL, Pics) lists the pictures: their name in UIGraphics\UIGraphics.far (the bubbles:
+// Sprites.iff\<sprite>-<size>, from GameData\Sprites.iff; those of the message boxes: <object file>.iff\<number>.bmp,
+// from the archives of kObjectFars), their grid of cells (button states: the same shapes in other colours) and their
+// shapes, in texels of one cell. No colour is stored: Draw() finds each shape's colour from the picture itself (least squares: the shapes,
 // painted and averaged per texel, must give the picture; texels far from that count little), so every state gets its
 // own. A picture is redrawn only if its file in the archive is the one the shapes were made for and the upload shows
 // that file (Find); anything else is left alone.
 //
-// Shapes, separated by ';':
-//   X:<path>   names a path: M x y / L x y ... / C x1 y1 x2 y2 x y ... / Z, E cx cy rx ry (ellipse),
-//              R x0 y0 x1 y1 r (rounded rectangle), T n x0 y0 x1 y1 X0 Y0 X1 Y1 (the letters of the large logo n
-//              of kLogos whose middle lies in the box x0 y0 x1 y1 of that file, made to fill X0 Y0 X1 Y1);
-//              subpaths inside each other are holes (even-odd), but those after a | only add to the ones before it;
-//              m, l, c and letters up to a space: M, L, C with packed numbers (Parser::Letters), which is how
-//              tools\uipictures.js writes them (unpack: as plain numbers, to change a shape)
-//   X=<expr>   names an expression: a name, then any of |Y (and Y), &Y (inside Y only), /Y (without Y); each name may
-//              be moved: Y+dx dy
-//   <expr>     paints it, over what is there; ~<expr>: with a colour that changes linearly over the shape;
-//              ^<expr>: with the picture itself, smoothly enlarged and without its dithering (soft shading), as if
-//              the other shapes were not there;
-//              *<expr>: with the picture itself too, but only its texels inside this paint (a shape's own shading);
-//              ^*<expr>: as ^, but only from the texels inside this paint;
-//              !<expr>: with the colour of its brightest texels (thin light lines, blurred in the picture)
-//   #          adds the thin edge around everything painted that most cut-out buttons have (Rim)
-// Before all others: % = a symbol inside a bubble, ink on white: the white becomes transparent; + = only parts of a
-// large picture: they are laid over it (Over), and the rest keeps the upscale filter. Instead of shapes:
-//   =s-n       the shapes of Sprites.iff\s-n (another colour of it)
-//   @s-n a x y  Sprites.iff\s-n itself, a times as large, then moved by x y (its size for the farther zoom)
+// The top of uipictures.txt explains how the shapes are written. In the code below a ';' stands for the end of a line,
+// and paths have m, l, c and letters up to a space for M, L, C with their points (Parser::Letters): packpics.ps1 packs
+// them at build time.
 #pragma once
 #include "textredraw.h"
 #include <map>
@@ -42,7 +25,118 @@ struct Pic {
     uint64_t hash;      // FNV-1a of the file (the bubbles: of the sprite)
     const char* shapes;
 };
-#include "uipictures.h"
+
+// a raw deflate stream (RFC 1951), as the build writes it; empty = damaged
+static std::string Inflate(const uint8_t* p, size_t n) {
+    static const int kLen[29] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258};
+    static const int kDist[30] = {1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097,
+                                  6145, 8193, 12289, 16385, 24577};
+    static const int kOrder[19] = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
+    std::string out;
+    size_t at = 0;  // in bits
+    bool ok = true;
+    auto bits = [&](int k) {
+        int v = 0;
+        for (int i = 0; i < k; ++i, ++at) {
+            if (at >= n * 8) return ok = false, 0;
+            v |= (p[at >> 3] >> (at & 7) & 1) << i;
+        }
+        return v;
+    };
+    struct Code {
+        int count[16] = {}, sym[288] = {};  // the codes per length; the symbols in code order
+        Code(const uint8_t* len, int m) {
+            int k = 0;
+            for (int l = 1; l < 16; ++l)
+                for (int i = 0; i < m; ++i)
+                    if (len[i] == l) ++count[l], sym[k++] = i;
+        }
+    };
+    auto next = [&](const Code& c) {
+        for (int l = 1, code = 0, first = 0, k = 0; l < 16 && ok; ++l) {
+            code = code << 1 | bits(1), first <<= 1;
+            if (code - first < c.count[l]) return c.sym[k + code - first];
+            k += c.count[l], first += c.count[l];
+        }
+        return ok = false, 0;
+    };
+    for (bool last = false; !last && ok;) {
+        last = bits(1) != 0;
+        const int type = bits(2);
+        if (type == 0) {  // stored
+            at = (at + 7) & ~(size_t)7;
+            const int m = bits(16), inv = bits(16);
+            if (!ok || (m ^ inv) != 0xffff || at / 8 + m > n) return "";
+            out.append((const char*)p + at / 8, m);
+            at += (size_t)m * 8;
+            continue;
+        }
+        uint8_t len[320] = {};
+        int nl = 288, nd = 30;
+        if (type == 1) {
+            for (int i = 0; i < 318; ++i) len[i] = i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : i < 288 ? 8 : 5;
+        } else if (type == 2) {
+            nl = bits(5) + 257, nd = bits(5) + 1;
+            const int nc = bits(4) + 4;
+            uint8_t cl[19] = {};
+            for (int i = 0; i < nc; ++i) cl[kOrder[i]] = (uint8_t)bits(3);
+            const Code c(cl, 19);
+            if (nl > 286 || nd > 30) return "";
+            for (int i = 0; i < nl + nd && ok;) {
+                const int s = next(c);
+                if (s < 16) {
+                    len[i++] = (uint8_t)s;
+                    continue;
+                }
+                const int v = s == 16 && i ? len[i - 1] : 0, r = s == 16 ? 3 + bits(2) : s == 17 ? 3 + bits(3) : 11 + bits(7);
+                if (i + r > nl + nd) return "";
+                memset(len + i, v, r), i += r;
+            }
+        } else {
+            return "";
+        }
+        const Code lit(len, nl), dist(len + nl, nd);
+        while (ok) {
+            int s = next(lit);
+            if (!ok || s == 256) break;
+            if (s < 256) {
+                out += (char)s;
+                continue;
+            }
+            if ((s -= 257) > 28) return "";
+            int m = kLen[s] + bits(s < 8 || s == 28 ? 0 : s / 4 - 1);
+            const int d = next(dist);
+            const size_t back = kDist[d] + (size_t)bits(d < 4 ? 0 : d / 2 - 1);
+            if (!ok || back > out.size()) return "";
+            for (; m; --m) out += out[out.size() - back];
+        }
+    }
+    return ok ? out : "";
+}
+
+// the pictures of uipictures.txt; none if this DLL does not carry it whole
+static const std::vector<Pic>& Pics() {
+    static std::string t;
+    static const std::vector<Pic> pics = [] {
+        std::vector<Pic> v;
+        const auto res = tr::Resource(L"UI_PICTURES");
+        t = Inflate((const uint8_t*)res.first, res.second);
+        for (size_t at = 0, end; at < t.size(); at = end + 1) {
+            end = std::min(t.find('\n', at), t.size() - 1);
+            if (!t.compare(at, 2, "//")) continue;
+            t[end] = 0;
+            Pic p{};
+            int name = 0;
+            if (sscanf_s(&t[at], "%hu %hu %hhu %hhu %llx %n", &p.w, &p.h, &p.nx, &p.ny, &p.hash, &name) != 5) return std::vector<Pic>();
+            p.name = &t[at + name], p.shapes = &t[std::min(end + 2, t.size() - 1)];  // (past the space)
+            while ((end = std::min(t.find('\n', end + 1), t.size() - 1)) + 1 < t.size() && t[end + 1] == ' ') t[end] = ';';
+            t[end] = 0;
+            v.push_back(p);
+        }
+        return v;
+    }();
+    return pics;
+}
 
 static uint64_t Fnv(const std::vector<uint8_t>& b) {
     uint64_t h = 14695981039346656037ull;
@@ -293,17 +387,17 @@ static bool ParsePath(Parser& in, std::vector<std::vector<Pt>>& out) {
     return !out.empty();
 }
 
-// the sprite that = or @ names: its place in kPics (SIZE_MAX: none)
+// the sprite that = or @ names: its place in Pics() (SIZE_MAX: none)
 static size_t Named(const char* text) {
     const size_t n = strcspn(text + 1, " ");
-    for (size_t i = 0; i < sizeof kPics / sizeof kPics[0]; ++i)
-        if (!strncmp(kPics[i].name, "Sprites.iff\\", 12) && !strncmp(kPics[i].name + 12, text + 1, n) && !kPics[i].name[12 + n]) return i;
+    for (size_t i = 0; i < Pics().size(); ++i)
+        if (!strncmp(Pics()[i].name, "Sprites.iff\\", 12) && !strncmp(Pics()[i].name + 12, text + 1, n) && !Pics()[i].name[12 + n]) return i;
     return SIZE_MAX;
 }
 
 static Shapes Parse(const char* text) {
     Shapes s;
-    if (*text == '=' && Named(text) != SIZE_MAX) return Parse(kPics[Named(text)].shapes);
+    if (*text == '=' && Named(text) != SIZE_MAX) return Parse(Pics()[Named(text)].shapes);
     Parser in{text};
     if (*text == '%') s.ink = true, ++in.p;
     if (*text == '+') s.over = true, ++in.p;
@@ -620,7 +714,7 @@ static bool Draw(const Pic& p, const uint8_t* src, bool bgr, float sc, std::vect
         std::vector<uint8_t> t;
         for (uint32_t c : Originals(L"")[i])
             for (int e = 0; e < 4; ++e) t.push_back(c == 0xff00ff ? 0 : e == 3 ? 255 : (uint8_t)(c >> (bgr || e == 1 ? 8 * e : 16 - 8 * e)));
-        return Draw(kPics[i], t.data(), bgr, sc * a, px, err, &p, sc, x / a, y / a);
+        return Draw(Pics()[i], t.data(), bgr, sc * a, px, err, &p, sc, x / a, y / a);
     }
     const Shapes s = Parse(p.shapes);
     const int cw = p.w / p.nx, ch = p.h / p.ny, np = (int)s.paint.size();
@@ -868,7 +962,7 @@ static void SprRows(const uint8_t* q, const uint8_t* end, Put put) {
     }
 }
 
-// The sprites of kPics from the game's Sprites.iff, checked by hash, into all (as Originals).
+// The sprites of Pics() from the game's Sprites.iff, checked by hash, into all (as Originals).
 static void ReadSprites(const std::wstring& path, std::vector<std::vector<uint32_t>>& all) {
     FILE* f = _wfsopen(path.c_str(), L"rb", _SH_DENYNO);  // (the game may have it open)
     if (!f) return;
@@ -887,7 +981,7 @@ static void ReadSprites(const std::wstring& path, std::vector<std::vector<uint32
         else if (!memcmp(type, "PALT", 4)) palettes[id] = std::move(data);
     });
     for (size_t i = 0; i < all.size(); ++i) {
-        const Pic& p = kPics[i];
+        const Pic& p = Pics()[i];
         int id, size;
         if (!IsSprite(p, id, size)) continue;
         const std::vector<uint8_t>& s = sprites[id];
@@ -908,12 +1002,12 @@ static bool Holds(const Pic& p, uint32_t w, uint32_t h) {
 }
 
 static bool HasSize(uint32_t w, uint32_t h) {
-    for (auto& p : kPics)
+    for (auto& p : Pics())
         if (Holds(p, w, h)) return true;
     return false;
 }
 
-// Where the objects are that show pictures of kPics in the message boxes
+// Where the objects are that show pictures of Pics() in the message boxes
 static const wchar_t* const kObjectFars[] = {
     L"GameData\\Objects\\Objects.far", L"ExpansionShared\\ExpansionShared.far", L"ExpansionPack4\\ExpansionPack4.far",
     L"ExpansionPack6\\ExpansionPack6.far"};
@@ -924,7 +1018,7 @@ static void ReadObjects(const std::wstring& game, std::vector<std::vector<uint32
     std::string err;
     for (const wchar_t* archive : kObjectFars)
         tr::ReadFar(game + archive, [&](const std::string& name) {
-            for (auto& p : kPics)
+            for (auto& p : Pics())
                 if (!_strnicmp(p.name, name.c_str(), name.size()) && p.name[name.size()] == '\\') return true;
             return false;
         }, [&](const std::string&, std::vector<uint8_t>&& raw) {
@@ -933,21 +1027,21 @@ static void ReadObjects(const std::wstring& game, std::vector<std::vector<uint32
                 const uint64_t hash = Fnv(bmp);
                 for (size_t i = 0; i < all.size(); ++i) {
                     uint32_t w, h;
-                    if (kPics[i].hash == hash && (!ReadBmp(bmp, w, h, all[i]) || w != kPics[i].w || h != kPics[i].h)) all[i].clear();
+                    if (Pics()[i].hash == hash && (!ReadBmp(bmp, w, h, all[i]) || w != Pics()[i].w || h != Pics()[i].h)) all[i].clear();
                 }
             });
         }, err);
 }
 
-// The archive's files for the pictures of kPics, checked by hash (texels empty: not the file the shapes were made for,
+// The archive's files for the pictures of Pics(), checked by hash (texels empty: not the file the shapes were made for,
 // or a large logo they need is not)
 static const std::vector<std::vector<uint32_t>>& Originals(const std::wstring& farPath) {
     static std::vector<std::vector<uint32_t>> all;
     if (all.empty()) {
-        all.resize(sizeof kPics / sizeof kPics[0]);
+        all.resize(Pics().size());
         std::string err;
         tr::ReadFar(farPath, [&](const std::string& name) {
-            for (auto& p : kPics)
+            for (auto& p : Pics())
                 if (!_stricmp(p.name, name.c_str())) return true;
             for (auto& l : kLogos)
                 if (!_stricmp(l.name, name.c_str())) return true;
@@ -961,8 +1055,8 @@ static const std::vector<std::vector<uint32_t>>& Originals(const std::wstring& f
             }
             for (size_t i = 0; i < all.size(); ++i) {
                 uint32_t w, h;
-                if (!_stricmp(kPics[i].name, name.c_str()) && Fnv(raw) == kPics[i].hash &&
-                    (!ReadBmp(raw, w, h, all[i]) || w != kPics[i].w || h != kPics[i].h))
+                if (!_stricmp(Pics()[i].name, name.c_str()) && Fnv(raw) == Pics()[i].hash &&
+                    (!ReadBmp(raw, w, h, all[i]) || w != Pics()[i].w || h != Pics()[i].h))
                     all[i].clear();
             }
         }, err);
@@ -972,7 +1066,7 @@ static const std::vector<std::vector<uint32_t>>& Originals(const std::wstring& f
             ReadObjects(farPath.substr(0, up), all);
         }
         for (size_t i = 0; i < all.size(); ++i)  // a logo without its large one
-            if (strstr(kPics[i].shapes, ":T ") && !Parse(kPics[i].shapes).ok) all[i].clear();
+            if (strstr(Pics()[i].shapes, ":T ") && !Parse(Pics()[i].shapes).ok) all[i].clear();
     }
     return all;
 }
@@ -994,8 +1088,8 @@ static bool Same(uint32_t c, const uint8_t* q, bool bgr, bool sprite) {
 static bool RowFits(const std::wstring& farPath, const uint8_t* row, uint32_t w, uint32_t h, bool bgr) {
     const auto& all = Originals(farPath);
     for (size_t i = 0; i < all.size(); ++i) {
-        if (!Holds(kPics[i], w, h) || all[i].empty()) continue;
-        const bool sprite = IsSprite(kPics[i]);
+        if (!Holds(Pics()[i], w, h) || all[i].empty()) continue;
+        const bool sprite = IsSprite(Pics()[i]);
         uint32_t same = 0, n = 0, empty = 0;  // n: the texels the picture has there (some rows have none)
         for (uint32_t x = 0; x < w; ++x) {
             const uint32_t c = all[i][(size_t)(h / 4) * w + x];
@@ -1014,20 +1108,20 @@ static const Pic* Find(const std::wstring& farPath, const uint8_t* src, uint32_t
     const auto& all = Originals(farPath);
     size_t best = SIZE_MAX;
     for (size_t i = 0; i < all.size(); ++i) {
-        if (!Holds(kPics[i], w, h) || all[i].empty()) continue;
-        const bool sprite = IsSprite(kPics[i]);
+        if (!Holds(Pics()[i], w, h) || all[i].empty()) continue;
+        const bool sprite = IsSprite(Pics()[i]);
         size_t bad = 0, first = 0;
         auto at = [&](size_t t) { return t < all[i].size() ? all[i][t] : 0xff00ffu; };
         for (size_t t = 0; t < (size_t)w * h; ++t) {
             const uint32_t c = at(t);
             if (!Same(c, &src[t * 4], bgr, sprite) && !bad++) first = t;
         }
-        if (!bad) return &kPics[i];
+        if (!bad) return &Pics()[i];
         if (bad < best) {
             best = bad;
             char b[200];
             const uint8_t* q = &src[first * 4];
-            snprintf(b, sizeof b, "nearest %s: %u texels differ, the first at %u,%u: file %06X, upload %02X %02X %02X %02X", kPics[i].name,
+            snprintf(b, sizeof b, "nearest %s: %u texels differ, the first at %u,%u: file %06X, upload %02X %02X %02X %02X", Pics()[i].name,
                      (unsigned)bad, (unsigned)(first % w), (unsigned)(first / w), at(first), q[0], q[1], q[2], q[3]);
             note = b;
         }

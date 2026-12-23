@@ -210,13 +210,8 @@ static std::string BuildTwin(DeviceData* dd, VkCommandBuffer cb, uint64_t img, u
             loaded = true;
             if (!tr::LoadFonts(g_dllDir + L"\\UIGraphics\\UIGraphics.far", fonts, fontErr)) fonts.clear();
             {  // the vendored outline font, carried in this DLL (resource COMIC_TTF, reticulayer.rc), else the installed one
-                HMODULE self = nullptr;
-                GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                   reinterpret_cast<LPCWSTR>(&InitPaths), &self);
-                HRSRC r = self ? FindResourceW(self, L"COMIC_TTF", MAKEINTRESOURCEW(10) /*RT_RCDATA*/) : nullptr;
-                HGLOBAL g = r ? LoadResource(self, r) : nullptr;
-                const void* p = g ? LockResource(g) : nullptr;
-                if (p) tr::SetFontMemory(p, SizeofResource(self, r));
+                const auto font = tr::Resource(L"COMIC_TTF");
+                if (font.first) tr::SetFontMemory(font.first, font.second);
             }
         }
         const uint64_t hsh = (as.hash ^ (uint64_t)q << 20) * 1099511628211ull;

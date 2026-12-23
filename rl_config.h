@@ -777,7 +777,7 @@ static void LoadConfig() {
                 snprintf(tb, sizeof tb, ", atlases from %g:1 tried", g_redrawAspect);
                 text += tb;
             }
-            if (g_picRedraw) text += "; UI redraw: known UI pictures drawn from shapes";
+            if (g_picRedraw) text += pr::Pics().empty() ? "; UI redraw FAILED: no shapes in this DLL" : "; UI redraw: known UI pictures drawn from shapes";
         }
     }
     {

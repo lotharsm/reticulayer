@@ -1,3 +1,6 @@
 // The vendored outline font for the text redraw (Comic Relief regular), carried in
 // reticulayer.dll and loaded from memory (textredraw.h, SetFontMemory).
 COMIC_TTF RCDATA "fonts/ComicRelief-Regular.ttf"
+
+// The shapes of the UI pictures (uipictures.txt, packed by build.bat), read by picredraw.h (Pics).
+UI_PICTURES RCDATA "out/uipictures.bin"

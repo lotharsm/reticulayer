@@ -485,7 +485,7 @@ call :has "vkCreateShaderModule:" "verbose log: no object lines"
 
 echo === text redraw self-test (needs the game's UIGraphics\UIGraphics.far one folder up; skipped without it)
 if exist "..\UIGraphics\UIGraphics.far" (out\trtest.exe "..\UIGraphics\UIGraphics.far" selftest || set FAIL=1) else echo skipped: no UIGraphics.far
-echo === ui_redraw: every picture of uipictures.h found and redrawn, then two and a speech bubble drawn through the layer (needs UIGraphics.far and Sprites.iff too)
+echo === ui_redraw: every picture of uipictures.txt found and redrawn, then two and a speech bubble drawn through the layer (needs UIGraphics.far and Sprites.iff too)
 if not exist "..\UIGraphics\UIGraphics.far" (echo skipped: no UIGraphics.far& goto nopics)
 out\trtest.exe "..\UIGraphics\UIGraphics.far" pictures "%M%\picture.bin" || set FAIL=1
 echo === ui_redraw: every catalog icon of caticons.h found and drawn; one of them through the layer too (needs the game's files)
