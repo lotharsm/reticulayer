@@ -31,11 +31,11 @@ system's copy, and when it is loaded:
    (see [Mouse cursors](#mouse-cursors-ui_redraw)), with or without the layer.
 
 **Fallback name `version.dll`.** For when another mod already uses `msvfw32.dll`, the same file also works renamed to
-`version.dll` (until 2026-12-12 the default name). `Sims.exe` imports that DLL too, it is not a KnownDLL either. The
+`version.dll` (earlier the default name). `Sims.exe` imports that DLL too, it is not a KnownDLL either. The
 proxy exports the functions of both DLLs (`proxy\version.def`), each forwarded to its own system DLL, whatever name it
 is installed under. With both names installed, the first copy loaded marks the process (`RETICULAYER_PROXY` = the
 process id) and the other one only forwards. `msvfw32.dll` is the default because other mods rarely use it, while
-`version.dll` is a common proxy name. The other imports were checked as candidates too (2026-12-12): the rest are
+`version.dll` is a common proxy name. The other imports were checked as candidates too: the rest are
 KnownDLLs (`kernel32`, `user32`, `gdi32`, `shell32`, `ole32`,
 `oleaut32`, `advapi32`, `imm32`), the game's own `steam_api.dll`, or widely used by other mods with many more exports
 (`winmm.dll` 192, `wininet.dll` 327, `dwmapi.dll` with 74 exports by ordinal only). The game does not load `ddraw.dll`.
@@ -536,13 +536,13 @@ the values the proxy writes as the second line of `reticulayer_proxy.log`, plus 
 
 | Part | Relies on | Build A | Build B |
 |---|---|---|---|
-| `res_1080_15x` (proxy) | the import `EnumDisplayMonitors` and the mode list its callback fills | in game under Proton: the 1.5x UI at 1920x1080, confirmed working (2026-12-22), and on Windows (2026-12-23); the game's list function, run on its own, gave a list in which only 1920x1080 was changed (2026-12-22); the earlier code patch: the 1.5x UI at 1920x1080 (2026-12-10) | in game on Windows: the 1.5x UI at 1920x1080, confirmed working (2026-12-23); the earlier code patch was applied (log, 2026-12-19) |
-| `fast_sprites` (proxy) | the sprite conversion, the colour-key test and its thunk (`.text`) | in game: 0 pixels differ from the game's conversion (2026-12-13, again 2026-12-17) | in game: 0 pixels differ (2026-12-19) |
-| `native_res` (proxy) | the default mode name (`.rdata`) and the fallback that gives it (`.text`) | in game: the first start at the screen's resolution, under Proton (2026-12-18) and on Windows (2026-12-23); both found once, at VA 0x97EDAC and 0x4325E0 (2026-12-18) | in game on Windows: the first start at the screen's 1920x1080, confirmed working (2026-12-19) |
-| `smooth_sims` (proxy, test key, off) | two animator classes, the skeleton and the tick clock (`.text`, `.rdata`) | found once each, tables at VA 0x991960 and 0x9907D4; in game: Sims and pets move 60 times a second instead of 24 (2026-12-23) | in game on Windows: confirmed working (2026-12-24) |
-| SimsModLoader call (proxy) | a `ret` byte in `.text`, the `winmm` import `timeGetTime` | in game with SimsModLoader 1.4.7: every mod loads (2026-12-12) | not tested |
-| mouse cursors (proxy) | the import `LoadCursorFromFileA` and the cursor files (by hash) | all 50 files known and drawn by the test harness; seen in the game (2026-12-23) | the cursor files are the same; not yet run in game |
-| shader recognition (layer) | the 33 SPIR-V modules in `Sims.exe` (`known_shaders.h`) | in game: all 33 recognised | in game: all 33 recognised (2026-12-19) |
+| `res_1080_15x` (proxy) | the import `EnumDisplayMonitors` and the mode list its callback fills | tested | tested |
+| `fast_sprites` (proxy) | the sprite conversion, the colour-key test and its thunk (`.text`) | tested | tested |
+| `native_res` (proxy) | the default mode name (`.rdata`) and the fallback that gives it (`.text`) | tested | tested |
+| `smooth_sims` (proxy, test key, off) | two animator classes, the skeleton and the tick clock (`.text`, `.rdata`) | tested | tested |
+| SimsModLoader call (proxy) | a `ret` byte in `.text`, the `winmm` import `timeGetTime` | tested | not tested |
+| mouse cursors (proxy) | the import `LoadCursorFromFileA` and the cursor files (by hash) | tested | not tested |
+| shader recognition (layer) | the 33 SPIR-V modules in `Sims.exe` (`known_shaders.h`) | tested | tested |
 
 On build B the patches' import hooks are found through the game's original import table (EA's copy protection fills
 the table late), and the logs and the layer manifest go to `%LOCALAPPDATA%\Reticulayer` (the game folder under
@@ -562,7 +562,7 @@ The loader hashes the game's code at the game's first `winmm` call, found by its
 the code was changed, it loads no mod, shows a message and never checks again in that run. `fast_sprites` and
 `native_res` change the game's code, so just before patching, the proxy calls the game's imported `timeGetTime` once,
 returning through a `ret` byte in the game's code: the loader checks the code unpatched, then the patches go in. Without
-the loader, or once it has checked, the call does nothing more. Checked in the game (2026-12-12, loader 1.4.7 with the
+the loader, or once it has checked, the call does nothing more. Checked in the game (loader 1.4.7 with the
 mods of The Sims: Seasons): the hash matches, every mod loads, the patch is applied. The proxy and SimsModLoader use
 different DLL names (`msvfw32.dll` or `version.dll`, and `winmm.dll`), so both can be installed.
 
@@ -578,8 +578,8 @@ Nothing in `Sims.exe` changes, so a game update that keeps this standard step ke
 `maxImageCount` is 1 or 2 is left alone. (Asking the driver for 3 behind the game's back, in `vkCreateSwapchainKHR`,
 left the third image without a framebuffer, and the game crashed.) `reticulayer.log` says once what the surface reported
 and what the game was given, or, if the game made a swapchain without asking for the surface's capabilities this way,
-that it was not applied. Measured at 4K with vsync, paused: on the Mayer lot (2026-12-13, the count then set by a code
-patch) far and middle 30 -> 60 fps, closest 60; through the layer on the Charming lot (2026-12-14) far, middle and
+that it was not applied. Measured at 4K with vsync, paused: on the Mayer lot (the count then set by a code
+patch) far and middle 30 -> 60 fps, closest 60; through the layer on the Charming lot far, middle and
 closest 60 fps, against 30-60, 30 and 30 with 2 images. It costs up to one frame more latency and one more swapchain
 image.
 
@@ -603,7 +603,7 @@ goes to the game's conversion, and the log says so. That checks only the pixel v
 this with a stand-in for the game's conversion that differs in one pixel (`ratest.exe`).
 
 `fast_sprites_check=1` (debug) checks every sprite instead, and times both conversions; every differing sprite gets the
-game's bytes. Measured 2026-12-13 at 4K on the Mayer lot (zooming across all levels):
+game's bytes. Measured at 4K on the Mayer lot (zooming across all levels):
 
 - 3 884 sprites, 19.3 million pixels: 0 pixels differ; 34 ms against the game's 341 ms.
 - Level changes paused 39-71 ms instead of 84-106 ms.
@@ -631,7 +631,7 @@ key, every drawn frame shows a pose between the last two ticks (`proxy\smoothsim
   since the tick.
 - Not covered: whatever has no skeleton. Cars are sprites and still move once per tick.
 
-Measured in the game (2026-12-23, 60 frames a second, key off and on with the same orders): at speed 1, 24 and 60
+Measured in the game (60 frames a second, key off and on with the same orders): at speed 1, 24 and 60
 changes of the picture a second. At speeds 2 and 3 there is about a tick or more per frame, so the picture changes in
 every frame without the key too; at speed 2 the steps get more even, at speed 3 there is no visible difference. The game
 time is the same with both. A blended draw takes about 5 microseconds; two Sims, three pets and a visitor need 7 of them
@@ -729,11 +729,11 @@ write in its own folder:
 Wine prefers its own built-in `msvfw32.dll`, so the proxy only loads with `WINEDLLOVERRIDES="msvfw32=n,b"` (the
 game's Steam launch options: `WINEDLLOVERRIDES="msvfw32=n,b;vulkan-1=n,b" %command%`; for the fallback name
 `version=n,b`). `vulkan-1=n,b` is for the bundled loader below: without it, Proton 11 (Wine 11) loads its own built-in
-`vulkan-1.dll` even when the proxy names our file by its full path (seen 2026-12-16; the proxy logs it). No
+`vulkan-1.dll` even when the proxy names our file by its full path (the proxy logs it). No
 other DLL can do without the override: of the game's imports, all but `steam_api.dll` are Windows DLLs Wine builds in,
 and `steam_api.dll` is the game's own file.
 The one DLL the game looks for and does not ship, `ijl15.dll` (it tries `ijl15`, `ijl11`, then its own `ijl10`, the
-Intel JPEG Library), is loaded only about 6 s after start, after `vulkan-1.dll` (measured 2026-12-12): too late.
+Intel JPEG Library), is loaded only about 6 s after start, after `vulkan-1.dll` (measured): too late.
 
 Two things stop the normal path under Wine. Wine's own `vulkan-1.dll` loads no Windows layers, and the game runs
 elevated, so the official loader ignores `VK_ADD_LAYER_PATH` and finds layers only in the registry. When `ntdll`
