@@ -96,12 +96,7 @@ static std::mutex g_st;
 
 struct SamplerInfo {
     int id;
-    VkFilter mag, min;
-    VkSamplerMipmapMode mip;
-    VkSamplerAddressMode u, v, w;
-    VkBool32 aniso;
-    float maxAniso, minLod, maxLod, bias;
-    VkBool32 unnorm;
+    VkSamplerCreateInfo ci;  // the game's (pNext null)
 };
 struct PipeInfo {
     int id;
@@ -303,9 +298,12 @@ static std::string ShaderName(int s) {
 }
 static std::string SamplerText(const SamplerInfo& s) {
     char b[256];
+    const VkSamplerCreateInfo& c = s.ci;
     snprintf(b, sizeof b, "S%d mag=%s min=%s mip=%s addr=%s/%s/%s aniso=%s unnorm=%u lod=[%g,%g] bias=%g", s.id,
-             FilterName(s.mag), FilterName(s.min), MipName(s.mip), AddrName(s.u), AddrName(s.v), AddrName(s.w),
-             s.aniso ? std::to_string((int)s.maxAniso).c_str() : "off", s.unnorm, s.minLod, s.maxLod, s.bias);
+             FilterName(c.magFilter), FilterName(c.minFilter), MipName(c.mipmapMode), AddrName(c.addressModeU),
+             AddrName(c.addressModeV), AddrName(c.addressModeW),
+             c.anisotropyEnable ? std::to_string((int)c.maxAnisotropy).c_str() : "off", c.unnormalizedCoordinates, c.minLod,
+             c.maxLod, c.mipLodBias);
     return b;
 }
 

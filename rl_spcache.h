@@ -325,7 +325,7 @@ static bool SpReadSets(DeviceData* dd, SpCopy& c, const CbState& s) {
             if (im != g_layoutImmutable.end()) {
                 auto ib = im->second.find(0);
                 auto sm = ib != im->second.end() ? g_samplers.find(ib->second) : g_samplers.end();
-                ok = sm != g_samplers.end() && sm->second.mag == VK_FILTER_NEAREST && sm->second.min == VK_FILTER_NEAREST;
+                ok = sm != g_samplers.end() && sm->second.ci.magFilter == VK_FILTER_NEAREST && sm->second.ci.minFilter == VK_FILTER_NEAREST;
             }
         }
         Shadow sh;
@@ -407,7 +407,7 @@ static void SpSubmitted(const VkCommandBuffer* cbs, uint32_t n) {
 }
 
 // the start of a primary command buffer: the copies asked for since are made (under 24 M pixels per command buffer)
-static void SpOnBegin(DeviceData* dd, VkCommandBuffer cb, std::vector<std::string>& lines) {
+static void SpOnBegin(DeviceData* dd, VkCommandBuffer cb) {
     std::lock_guard<std::mutex> l(g_st);
     const double t0 = SpNowMs();
     struct Acc {
@@ -439,12 +439,9 @@ static void SpOnBegin(DeviceData* dd, VkCommandBuffer cb, std::vector<std::strin
             ++g_spMade, ++g_spMadeTotal, g_spMadePix += px;
         } else {
             g_spFailed.insert(key);
-            if (g_spFailLogged++ < 20) {
-                char b[200];
-                snprintf(b, sizeof b, "sprite cache: copy of I%d at %ux NOT made (%s)", ci == g_images.end() ? -1 : ci->second.id,
-                         std::get<2>(key), why.c_str());
-                lines.push_back(b);
-            }
+            if (g_spFailLogged++ < 20)
+                Log("sprite cache: copy of I%d at %ux NOT made (%s)", ci == g_images.end() ? -1 : ci->second.id, std::get<2>(key),
+                    why.c_str());
         }
     }
 }
@@ -488,24 +485,18 @@ static void SpPresent(DeviceData* dd, uint64_t frame) {
             snprintf(b, sizeof b, "%s%s %.1f", why.empty() ? "" : ", ", kSpWhy[k], g_spSkip[k] / fr);
             why += b;
         }
-    char b[600];
-    snprintf(b, sizeof b, "sprite cache: over %.0f s, %.0f frames: draws %.1f/frame, %.1f read from copies (%.0f %%); the twin's (per frame): %s; "
-             "copies %zu (%.0f MB), made %llu (%.1f M pixels), dropped %llu",
-             (now - t0) / 1000.0, fr, g_spDrawsN / fr, g_spReads / fr, g_spDrawsN ? 100.0 * g_spReads / g_spDrawsN : 0.0,
-             why.empty() ? "none" : why.c_str(), g_spCopies.size(), g_spBytes / 1048576.0, (unsigned long long)g_spMade,
-             g_spMadePix / 1e6, (unsigned long long)g_spDropped);
-    g_deferLog.push_back(b);
-    snprintf(b, sizeof b, "picture cache: %.1f draws/frame read copies", g_picCopyReads / fr);
-    g_deferLog.push_back(b);
+    Log("sprite cache: over %.0f s, %.0f frames: draws %.1f/frame, %.1f read from copies (%.0f %%); the twin's (per frame): %s; "
+        "copies %zu (%.0f MB), made %llu (%.1f M pixels), dropped %llu",
+        (now - t0) / 1000.0, fr, g_spDrawsN / fr, g_spReads / fr, g_spDrawsN ? 100.0 * g_spReads / g_spDrawsN : 0.0,
+        why.empty() ? "none" : why.c_str(), g_spCopies.size(), g_spBytes / 1048576.0, (unsigned long long)g_spMade,
+        g_spMadePix / 1e6, (unsigned long long)g_spDropped);
+    Log("picture cache: %.1f draws/frame read copies", g_picCopyReads / fr);
     g_picCopyReads = 0;
-    snprintf(b, sizeof b, "sprite cache: CPU per frame: draw hook %.3f ms (of that reading vertex memory %.3f), command buffer starts %.3f, presents %.3f, transfers %.3f",
-             g_spCpuDraw / fr, g_spCpuRead / fr, g_spCpuBegin / fr, g_spCpuPresent / fr, g_spCpuTouch / fr);
-    g_deferLog.push_back(b);
-    snprintf(b, sizeof b, "sprite cache: vertex reads per frame: streaming %.1f, memcpy %.1f", g_spReadVN[0] / fr, g_spReadVN[1] / fr);
-    g_deferLog.push_back(b);
-    snprintf(b, sizeof b, "sprite cache: draws in phase per frame by their offset (copy texels): exactly 0 %.1f, below 1e-6 %.1f, "
-             "below 1e-5 %.1f, up to %g %.1f", g_spOffN[0] / fr, g_spOffN[1] / fr, g_spOffN[2] / fr, kSpGate, g_spOffN[3] / fr);
-    g_deferLog.push_back(b);
+    Log("sprite cache: CPU per frame: draw hook %.3f ms (of that reading vertex memory %.3f), command buffer starts %.3f, presents %.3f, transfers %.3f",
+        g_spCpuDraw / fr, g_spCpuRead / fr, g_spCpuBegin / fr, g_spCpuPresent / fr, g_spCpuTouch / fr);
+    Log("sprite cache: vertex reads per frame: streaming %.1f, memcpy %.1f", g_spReadVN[0] / fr, g_spReadVN[1] / fr);
+    Log("sprite cache: draws in phase per frame by their offset (copy texels): exactly 0 %.1f, below 1e-6 %.1f, "
+        "below 1e-5 %.1f, up to %g %.1f", g_spOffN[0] / fr, g_spOffN[1] / fr, g_spOffN[2] / fr, kSpGate, g_spOffN[3] / fr);
     for (auto& x : g_spOffN) x = 0;
     g_spReadVN[0] = g_spReadVN[1] = 0;
     g_spCpuDraw = g_spCpuRead = g_spCpuBegin = g_spCpuPresent = g_spCpuTouch = 0;

@@ -135,7 +135,7 @@ static bool IconReady(AtlasSrc& as, uint32_t q) {
         if (state == 2) as.icon = false, as.failed = true;
         if (state && !job.src.empty()) {  // seen for the first time
             std::vector<uint8_t>().swap(job.src);
-            g_deferLog.push_back((state == 1 ? "catalog icon drawn: " : "catalog icon keeps its look: ") + job.note);
+            Log("catalog icon %s: %s", state == 1 ? "drawn" : "keeps its look", job.note.c_str());
         }
         return state == 1;
     }
@@ -167,17 +167,16 @@ static bool IconReady(AtlasSrc& as, uint32_t q) {
     return false;
 }
 
-// returns a log line ("" = nothing to report). Called under g_st.
-static std::string BuildTwin(DeviceData* dd, VkCommandBuffer cb, uint64_t img, uint32_t q, bool withImage = false) {
+// Called under g_st.
+static void BuildTwin(DeviceData* dd, VkCommandBuffer cb, uint64_t img, uint32_t q, bool withImage = false) {
     auto ait = g_atlasSrc.find(img);
-    if (ait == g_atlasSrc.end() || ait->second.failed || q < kMinScale * kQ || q > kRedrawMaxScale * kQ) return "";
+    if (ait == g_atlasSrc.end() || ait->second.failed || q < kMinScale * kQ || q > kRedrawMaxScale * kQ) return;
     AtlasSrc& as = ait->second;
     as.tried.insert(q);
     auto tw = g_twins.find(img);
     if (tw != g_twins.end())
         for (auto& t : tw->second)
-            if (t.q == q) return "";
-    char b[200];
+            if (t.q == q) return;
     std::vector<uint8_t> px;
     const uint32_t W = tr::Scaled(as.w, QS(q)), H = tr::Scaled(as.h, QS(q));
     if (!as.pic && !as.icon) MakeTwinPixels(as.px.data(), as.w, as.h, q, px);  // a picture is drawn whole, without the game's texels
@@ -189,15 +188,15 @@ static std::string BuildTwin(DeviceData* dd, VkCommandBuffer cb, uint64_t img, u
         const ULONGLONG t0 = GetTickCount64();
         if (d.empty() && !pr::Draw(*as.pic, as.px.data(), as.fmt == VK_FORMAT_B8G8R8A8_UNORM || as.fmt == VK_FORMAT_B8G8R8A8_SRGB, QS(q), d, nullptr)) {
             as.pic = nullptr, as.failed = true;
-            return "WARNING UI redraw: shapes not readable";
+            Log("WARNING UI redraw: shapes not readable");
+            return;
         }
         px = d;
         px.resize((size_t)W * H * 4);  // (a bubble may be less high than its image)
-        snprintf(b, sizeof b, "picture %s, drawn in %llu ms", as.pic->name, (unsigned long long)(GetTickCount64() - t0));
-        note = b;
+        note = std::string("picture ") + as.pic->name + ", drawn in " + std::to_string(GetTickCount64() - t0) + " ms";
     } else if (as.icon) {
         const auto d = g_icons.find({as.hash, q});
-        if (d == g_icons.end() || d->second.job->state != 1) return as.tried.erase(q), "";
+        if (d == g_icons.end() || d->second.job->state != 1) return (void)as.tried.erase(q);
         px = d->second.job->px;
         note = "catalog icon " + d->second.job->note;
     } else if (g_redraw == kRedrawFonts) {
@@ -209,10 +208,6 @@ static std::string BuildTwin(DeviceData* dd, VkCommandBuffer cb, uint64_t img, u
         if (!loaded) {
             loaded = true;
             if (!tr::LoadFonts(g_dllDir + L"\\UIGraphics\\UIGraphics.far", fonts, fontErr)) fonts.clear();
-            {  // the bundled outline font (resource COMIC_TTF, reticulayer.rc), used when Comic Sans MS is not installed
-                const auto font = tr::Resource(L"COMIC_TTF");
-                if (font.first) tr::SetFontMemory(font.first, font.second);
-            }
         }
         const uint64_t hsh = (as.hash ^ (uint64_t)q << 20) * 1099511628211ull;
         auto cit = cache.find(hsh);
@@ -226,7 +221,7 @@ static std::string BuildTwin(DeviceData* dd, VkCommandBuffer cb, uint64_t img, u
             if (noFontHash.count(as.hash)) {
                 as.failed = true;
                 std::vector<uint8_t>().swap(as.px);
-                return "";
+                return;
             }
             tr::Report rep;
             std::string err = fontErr;
@@ -238,14 +233,14 @@ static std::string BuildTwin(DeviceData* dd, VkCommandBuffer cb, uint64_t img, u
                 if (err == "no font found") noFontHash.insert(as.hash);
                 // images that hold no font at all (the game has many 512x8 strips) are reported once per size
                 static std::set<uint64_t> noFontSizes;
-                if (err == "no font found" && !noFontSizes.insert((uint64_t)as.w << 32 | as.h).second) return "";
+                if (err == "no font found" && !noFontSizes.insert((uint64_t)as.w << 32 | as.h).second) return;
                 // no font in the image is normal; anything else (no UIGraphics.far, no GDI+) stops every atlas: one WARNING
                 static bool warned = false;
                 const bool warn = !warned && err != "no font found" && err.compare(0, 5, "only ");
                 warned |= warn;
-                snprintf(b, sizeof b, "%stext redraw: I%d %ux%u not redrawn (%s, %llu ms): it keeps its look",
-                         warn ? "WARNING " : "", as.id, as.w, as.h, err.c_str(), (unsigned long long)(GetTickCount64() - t0));
-                return b;
+                Log("%stext redraw: I%d %ux%u not redrawn (%s, %llu ms): it keeps its look", warn ? "WARNING " : "", as.id, as.w,
+                    as.h, err.c_str(), (unsigned long long)(GetTickCount64() - t0));
+                return;
             }
             as.font = true;
             char nb[520];
@@ -289,8 +284,8 @@ static std::string BuildTwin(DeviceData* dd, VkCommandBuffer cb, uint64_t img, u
         ok = !MakeImage(dd, kMemText, Image2D(as.fmt, W, H, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT), &t.img, &t.mem, &t.view);
     if (!ok) {
         FreeTwin(dd, t);
-        snprintf(b, sizeof b, "text redraw: I%d %ux%u: twin at %sx FAILED (memory, image or view)", as.id, as.w, as.h, QStr(q).c_str());
-        return b;
+        Log("text redraw: I%d %ux%u: twin at %sx FAILED (memory, image or view)", as.id, as.w, as.h, QStr(q).c_str());
+        return;
     }
     // its upload, recorded now (after the game's copy, or at the start of a command buffer)
     VkImageMemoryBarrier ib{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
@@ -318,21 +313,17 @@ static std::string BuildTwin(DeviceData* dd, VkCommandBuffer cb, uint64_t img, u
     g_twins[img].push_back(t);
     StaleTwinShadows();
     ++g_twinsMade;
-    std::string msg(512, '\0');
-    msg.resize(snprintf(&msg[0], msg.size(), "text redraw: twin of I%d %ux%u at %sx made, %ux%u (", as.id, as.w, as.h, QStr(q).c_str(), W, H));
-    msg += g_redraw == kRedrawCopy ? "copy" : note;  // the note can be long (kept glyphs, Simoleon)
-    msg += ")";
-    return msg;
+    Log("text redraw: twin of I%d %ux%u at %sx made, %ux%u (%s)", as.id, as.w, as.h, QStr(q).c_str(), W, H,
+        g_redraw == kRedrawCopy ? "copy" : note.c_str());
 }
 
 // At the game's upload of a font atlas: its texels are kept (for twins at any scale), and the twin at the expected
 // scale is made right away (the last scale measured, whole or fractional, else the swapchain height / 720
 // rounded down: 4K 3, 1440p 2), its upload recorded right after the game's copy, in the same command buffer.
-// Returns a log line ("" = nothing to report).
-static std::string MakeTwin(DeviceData* dd, VkCommandBuffer cb, VkBuffer buf, VkImage img, uint32_t n, const VkBufferImageCopy* rg) {
+static void MakeTwin(DeviceData* dd, VkCommandBuffer cb, VkBuffer buf, VkImage img, uint32_t n, const VkBufferImageCopy* rg) {
     std::lock_guard<std::mutex> l(g_st);
     auto ii = g_images.find((uint64_t)img);
-    if (ii == g_images.end()) return "";
+    if (ii == g_images.end()) return;
     BuryTwin((uint64_t)img);  // any upload replaces the twins
     const ImageInfo& im = ii->second;
     // font atlases and the wider candidates (big fonts), and images with the size of a known picture (some are both)
@@ -340,13 +331,12 @@ static std::string MakeTwin(DeviceData* dd, VkCommandBuffer cb, VkBuffer buf, Vk
                        im.h <= kRedrawMaxH;
     const bool pic = g_picRedraw && pr::HasSize(im.w, im.h);
     const bool icon = g_picRedraw && im.w == ct::kN * 2 && im.h == ct::kN;
-    if (!Is32BitColour(im.fmt) || (!atlas && !pic && !icon)) return "";
-    char b[200];
+    if (!Is32BitColour(im.fmt) || (!atlas && !pic && !icon)) return;
     const VkBufferImageCopy& r = rg[0];
     if (n != 1 || r.imageOffset.x || r.imageOffset.y || r.imageExtent.width != im.w || r.imageExtent.height != im.h ||
         r.imageSubresource.mipLevel || r.imageSubresource.baseArrayLayer) {
-        snprintf(b, sizeof b, "text redraw: I%d %ux%u NOT uploaded whole (%u regions): no twin", im.id, im.w, im.h, n);
-        return b;
+        Log("text redraw: I%d %ux%u NOT uploaded whole (%u regions): no twin", im.id, im.w, im.h, n);
+        return;
     }
     auto bi = g_bufMem.find((uint64_t)buf);
     auto mi = bi == g_bufMem.end() ? g_memMap.end() : g_memMap.find(bi->second.mem);
@@ -363,21 +353,19 @@ static std::string MakeTwin(DeviceData* dd, VkCommandBuffer cb, VkBuffer buf, Vk
         counted = true;
         size_t gone = 0;
         for (auto& o : pr::Originals(farPath)) gone += o.empty();
-        if (gone) {
-            snprintf(b, sizeof b, "WARNING UI redraw: %u of the %u known pictures are not in the game's files, or changed: they keep their look",
-                     (unsigned)gone, (unsigned)pr::Originals(farPath).size());
-            g_deferLog.push_back(b);
-        }
+        if (gone)
+            Log("WARNING UI redraw: %u of the %u known pictures are not in the game's files, or changed: they keep their look",
+                (unsigned)gone, (unsigned)pr::Originals(farPath).size());
     }
     std::vector<uint8_t> src(im.w * 4);
     // (this memory is slow to read: other images of a picture's size are told by one row)
     if (mapped && !atlas && !icon && FastCopy(src.data(), up + (size_t)rl * (im.h / 4) * 4, src.size()) &&
         !pr::RowFits(farPath, src.data(), im.w, im.h, bgr))
-        return "";
+        return;
     src.resize((size_t)need);
     if (!mapped || !FastCopy(src.data(), up, (size_t)need)) {
-        snprintf(b, sizeof b, "text redraw: I%d %ux%u: staging memory NOT readable: no twin", im.id, im.w, im.h);
-        return b;
+        Log("text redraw: I%d %ux%u: staging memory NOT readable: no twin", im.id, im.w, im.h);
+        return;
     }
     AtlasSrc as;
     as.w = im.w, as.h = im.h, as.fmt = im.fmt, as.id = im.id;
@@ -387,11 +375,11 @@ static std::string MakeTwin(DeviceData* dd, VkCommandBuffer cb, VkBuffer buf, Vk
         std::string why;
         as.pic = pr::Find(farPath, as.px.data(), im.w, im.h, bgr, why);
         if (!as.pic && !atlas && !icon) {
-            if (why.empty()) return "";
+            if (why.empty()) return;
             static std::set<uint64_t> told;  // once per size
-            if (!told.insert((uint64_t)im.w << 32 | im.h).second) return "";
-            snprintf(b, sizeof b, "WARNING UI redraw: I%d %ux%u keeps its look (", im.id, im.w, im.h);
-            return b + why + ")";
+            if (!told.insert((uint64_t)im.w << 32 | im.h).second) return;
+            Log("WARNING UI redraw: I%d %ux%u keeps its look (%s)", im.id, im.w, im.h, why.c_str());
+            return;
         }
     }
     uint64_t hsh = 1469598103934665603ull ^ ((uint64_t)im.w << 32 | im.h);
@@ -406,10 +394,9 @@ static std::string MakeTwin(DeviceData* dd, VkCommandBuffer cb, VkBuffer buf, Vk
         q = (std::min)(k, kRedrawMaxScale) * kQ;
     }
     if (q < kMinScale * kQ) {
-        snprintf(b, sizeof b, "text redraw: I%d %ux%u kept: its twin is made when text from it is first drawn magnified", im.id,
-                 im.w, im.h);
-        return b;
+        Log("text redraw: I%d %ux%u kept: its twin is made when text from it is first drawn magnified", im.id, im.w, im.h);
+        return;
     }
-    if (kept.icon && !IconReady(kept, q)) return "";  // drawn on a thread of its own: its twin is made once a draw finds it ready
-    return BuildTwin(dd, cb, (uint64_t)img, q, true);
+    if (kept.icon && !IconReady(kept, q)) return;  // drawn on a thread of its own: its twin is made once a draw finds it ready
+    BuildTwin(dd, cb, (uint64_t)img, q, true);
 }

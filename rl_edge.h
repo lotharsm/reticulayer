@@ -37,10 +37,6 @@ static void EdFree(DeviceData* dd, EdCopy& c) {
 static spvpatch::Rule EdRule(spvpatch::Rule r) {
     r.edgeDepth = true;
     r.edStrength = g_edgeDepth;
-    r.edT = kEdShape[0];
-    r.edC0 = kEdShape[1];
-    r.edC1 = kEdShape[2];
-    r.edAlong = (int)(kEdShape[3] + 0.5f);
     r.edgeCrease = g_edgeCrease > 0;
     r.ecStrength = g_edgeCrease > 0 ? g_edgeCrease : 1.0f;
     r.ecAng = g_ecAng;
@@ -98,22 +94,25 @@ static void EdInit(DeviceData* dd) {
     if (g_edDsl) return;
     if (g_creaseFlags && !g_fgPipe) {
         const spvpatch::Rule dr;
-        const char* why = MakeComputePass(dd, spvpatch::DepthFlagsModule(kEdShape[0], dr.ecT, dr.ecQ, g_passTiles),
+        const char* why = MakeComputePass(dd, spvpatch::DepthFlagsModule(dr.edT, dr.ecT, dr.ecQ, g_passTiles),
                                           &g_fgDsl, &g_fgLayout, &g_fgPipe);
         if (why) g_creaseFlags = false;
-        g_deferLog.push_back(std::string("crease flags: flag pass ") + (why ? std::string("NOT made (") + why + "), the world copy works the flags out itself" : g_passTiles ? "made (group tiles)" : "made"));
+        if (why) Log("crease flags: flag pass NOT made (%s), the world copy works the flags out itself", why);
+        else Log("crease flags: flag pass made%s", g_passTiles ? " (group tiles)" : "");
     }
     if (g_eaPrepass && !g_ppPipe) {
         const char* why = MakeComputePass(dd, spvpatch::EdgeProductsModule(g_eaEnergy), &g_ppDsl, &g_ppLayout, &g_ppPipe);
         if (why) g_eaPrepass = false;
-        g_deferLog.push_back(std::string("edge AA pre-pass: products pass ") + (why ? std::string("NOT made (") + why + "), the world copy works the products out itself" : "made"));
+        if (why) Log("edge AA pre-pass: products pass NOT made (%s), the world copy works the products out itself", why);
+        else Log("edge AA pre-pass: products pass made");
     }
     if (g_creaseMask && !g_creaseFlags) g_creaseMask = false;  // the mask pass reads the flag image
     if (g_creaseMask && !g_mkPipe) {
         const char* why = MakeComputePass(dd, spvpatch::CreaseMaskModule(EdRule(spvpatch::Rule{}), g_passTiles),
                                           &g_mkDsl, &g_mkLayout, &g_mkPipe);
         if (why) g_creaseMask = false;
-        g_deferLog.push_back(std::string("crease mask: mask pass ") + (why ? std::string("NOT made (") + why + "), the world copy works the weights out itself" : g_passTiles ? "made (group tiles)" : "made"));
+        if (why) Log("crease mask: mask pass NOT made (%s), the world copy works the weights out itself", why);
+        else Log("crease mask: mask pass made%s", g_passTiles ? " (group tiles)" : "");
     }
     // the depth set: the depth copy (0), the flags (1), the products (2), the mask (3), the world image (4), each only
     // where it is used
@@ -226,10 +225,8 @@ static EdCopy* EdCopyFor(DeviceData* dd, uint64_t depth) {
             c.w = info.w, c.h = info.h;
         }
     }
-    char b[200];
-    snprintf(b, sizeof b, "edge depth: copy of the world depth I%d %s%s", ii != g_images.end() ? ii->second.id : -1,
-             why ? "FAILED: " : "made", why ? why : "");
-    g_deferLog.push_back(b);
+    Log("edge depth: copy of the world depth I%d %s%s", ii != g_images.end() ? ii->second.id : -1, why ? "FAILED: " : "made",
+        why ? why : "");
     if (why) {
         EdFree(dd, c);
         c.bad = true;
@@ -273,12 +270,12 @@ static void EdRecordCopy(DeviceData* dd, VkCommandBuffer cb, uint64_t rp, uint64
     {
         std::lock_guard<std::mutex> l(g_st);
         auto fit = g_fbs.find(fb);
-        auto rit = g_rpFinal.find(rp);
-        if (fit == g_fbs.end() || rit == g_rpFinal.end()) return;
+        auto rit = g_rpAtts.find(rp);
+        if (fit == g_fbs.end() || rit == g_rpAtts.end()) return;
         size_t idx = 0;
         while (idx < fit->second.imgs.size() && fit->second.imgs[idx] != depth) ++idx;
         if (idx >= fit->second.imgs.size() || idx >= rit->second.size()) return;
-        fin = rit->second[idx];
+        fin = rit->second[idx].finalLayout;
         if (fin == VK_IMAGE_LAYOUT_UNDEFINED || fin == VK_IMAGE_LAYOUT_PREINITIALIZED) return;
         if (depthNow) fin = depthNow;
         EdCopy* c = EdCopyFor(dd, depth);
@@ -304,7 +301,8 @@ static void EdRecordCopy(DeviceData* dd, VkCommandBuffer cb, uint64_t rp, uint64
             if (!col || ci >= rit->second.size()) why = "no world image in the pass";
             else if (cii == g_images.end() || cii->second.w != w || cii->second.h != h) why = "the world image's size differs";
             else if (!(cii->second.usage & VK_IMAGE_USAGE_SAMPLED_BIT)) why = "the world image cannot be sampled";
-            else if (rit->second[ci] == VK_IMAGE_LAYOUT_UNDEFINED || rit->second[ci] == VK_IMAGE_LAYOUT_PREINITIALIZED) why = "no final layout";
+            else if (rit->second[ci].finalLayout == VK_IMAGE_LAYOUT_UNDEFINED || rit->second[ci].finalLayout == VK_IMAGE_LAYOUT_PREINITIALIZED)
+                why = "no final layout";
             else if (c->cimg && c->cimg != col) why = "another world image with this depth";
             else if (g_cbs[cb].gameCompute) why = "the game's compute state in the command buffer";
             if (!why && !c->cview) {  // our view of the world image (the game's view format), the products pass's binding 0
@@ -325,19 +323,18 @@ static void EdRecordCopy(DeviceData* dd, VkCommandBuffer cb, uint64_t rp, uint64
                     dd->UpdateDescriptorSets(dd->device, 2, wd, 0, nullptr);
                     c->cimg = col;
                 }
-                char b[220];
-                snprintf(b, sizeof b, "edge AA pre-pass: world image I%d %s (view %s, usage 0x%x), final layout %d: %s%s", cii->second.id,
-                         Fmt(cii->second.fmt).c_str(), Fmt(vci.format).c_str(), (unsigned)cii->second.usage, (int)rit->second[ci],
-                         why ? "FAILED: " : "products pass ready", why ? why : "");
-                g_deferLog.push_back(b);
+                Log("edge AA pre-pass: world image I%d %s (view %s, usage 0x%x), final layout %d: %s%s", cii->second.id,
+                    Fmt(cii->second.fmt).c_str(), Fmt(vci.format).c_str(), (unsigned)cii->second.usage,
+                    (int)rit->second[ci].finalLayout, why ? "FAILED: " : "products pass ready", why ? why : "");
             }
             if (!why) {
-                c->ppOk = true, cimg = (VkImage)col, cfin = colNow ? colNow : rit->second[ci], pimg = c->pimg, pds = c->pds, pw = c->pw, ph = c->ph;
+                c->ppOk = true, cimg = (VkImage)col, cfin = colNow ? colNow : rit->second[ci].finalLayout;
+                pimg = c->pimg, pds = c->pds, pw = c->pw, ph = c->ph;
                 ++g_ppPasses;
             } else {
                 ++g_ppSkipped;
                 static int logged = 0;
-                if (logged++ < 4) g_deferLog.push_back(std::string("edge AA pre-pass: products pass NOT run (no depth edges then): ") + why);
+                if (logged++ < 4) Log("edge AA pre-pass: products pass NOT run (no depth edges then): %s", why);
             }
         }
     }
@@ -442,9 +439,8 @@ static void EdFlush(VkCommandBuffer cb, int parts, const char* why) {
         if (!s.pendParts) s.pendDepth = 0, s.pendDepthLayout = s.pendColLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         static int logged = 0;
         if (logged++ < 8)
-            g_deferLog.push_back(std::string("edge_defer_copy: ") +
-                                 (p == 3 ? "depth copy and its passes" : p == 2 ? "products pass" : "depth copy, flag and mask passes") +
-                                 " recorded before " + why);
+            Log("edge_defer_copy: %s recorded before %s",
+                p == 3 ? "depth copy and its passes" : p == 2 ? "products pass" : "depth copy, flag and mask passes", why);
     }
     EdRecordCopy(Dev(cb), cb, rp, fb, depth, p, dl, cl);
 }
@@ -488,10 +484,7 @@ static void EdBarrier(VkCommandBuffer cb, uint64_t img, VkImageLayout from, VkIm
             if (p & 1) s.pendDepthLayout = to;
             if (p & 2) s.pendColLayout = to;
             static int logged = 0;
-            if (logged++ < 4) {
-                snprintf(why, sizeof why, "edge_defer_copy: a layout change waited for (layout %d -> %d)", from, to);
-                g_deferLog.push_back(why);
-            }
+            if (logged++ < 4) Log("edge_defer_copy: a layout change waited for (layout %d -> %d)", from, to);
             ++g_edFlushWhy[std::string("(no record) ") + (p & 1 ? "depth" : "world image") + " layout change"];
             return;
         }
@@ -511,15 +504,13 @@ static VkDescriptorSet EdSetFor(const CbState& s) {
         if (!depth) return VK_NULL_HANDLE;  // no live framebuffer draws it with a depth (yet): looked up again next draw
         it = g_edImgs.emplace(s.texHandle, depth).first;
         auto c = g_images.find(s.texHandle), d = g_images.find(depth);
-        char b[200];
-        snprintf(b, sizeof b, "edge depth: the world copy reads I%d %ux%u, drawn with depth I%d", c != g_images.end() ? c->second.id : -1,
-                 s.texW, s.texH, d != g_images.end() ? d->second.id : -1);
-        g_deferLog.push_back(b);
+        Log("edge depth: the world copy reads I%d %ux%u, drawn with depth I%d", c != g_images.end() ? c->second.id : -1,
+            s.texW, s.texH, d != g_images.end() ? d->second.id : -1);
     }
     auto c = it->second ? g_edCopies.find(it->second) : g_edCopies.end();
     if (c == g_edCopies.end() || !c->second.valid || c->second.w != s.texW || c->second.h != s.texH) return VK_NULL_HANDLE;
     if (g_edDefer && s.pendDepth && s.pendDepth == it->second) {  // edge_defer_copy=: this frame's copy is not recorded yet
-        if (!g_edDeferMiss++) g_deferLog.push_back("edge_defer_copy: a world copy while its depth copy waited (drawn without depth edges)");
+        if (!g_edDeferMiss++) Log("edge_defer_copy: a world copy while its depth copy waited (drawn without depth edges)");
         return VK_NULL_HANDLE;
     }
     if (g_creaseFlags && !c->second.flagsOk) return VK_NULL_HANDLE;  // crease_flags=: the flag pass was skipped

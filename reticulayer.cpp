@@ -197,10 +197,8 @@ static VkPipeline OnDraw(DeviceData* dd, VkCommandBuffer cb, VkPipeline* restore
                 if (off) ++g_rtReadsOff;
                 uint64_t& seen = g_rtReadScale[(int)lroundf(m * 100)];
                 if (!seen++ && g_rtReadScale.size() <= 16) {
-                    char b[200];
-                    snprintf(b, sizeof b, "panel scale: a twin at %sx is read at %.2fx (%.3f x %.3f) into %ux%u%s%s", QStr(rk).c_str(), m, mx, my,
-                             s.tw, s.th, s.rtQ ? " (itself a twin)" : "", off ? ": not 1:1" : "");
-                    g_deferLog.push_back(b);
+                    Log("panel scale: a twin at %sx is read at %.2fx (%.3f x %.3f) into %ux%u%s%s", QStr(rk).c_str(), m, mx, my,
+                        s.tw, s.th, s.rtQ ? " (itself a twin)" : "", off ? ": not 1:1" : "");
                 }
             }
         }
@@ -212,11 +210,7 @@ static VkPipeline OnDraw(DeviceData* dd, VkCommandBuffer cb, VkPipeline* restore
     // the world twin: the 1:1 copy of a full-size render target into the frame (not the screen): the finished world
     const bool worldCopy = !twinPipe && g_ovOn && s.copy1to1 && !s.swapTarget && (g_worldAnySize || (s.tw >= 1280 && s.th >= 720));
     if (worldCopy && EdgeSkipNow() && g_worldPipe.count(s.pipe)) {
-        if (!g_edSkip1xDraws++) {
-            char b[120];
-            snprintf(b, sizeof b, "edge_skip_1x: the game draws at %.2fx: world copies keep the game's pipeline", g_uiScale);
-            g_deferLog.push_back(b);
-        }
+        if (!g_edSkip1xDraws++) Log("edge_skip_1x: the game draws at %.2fx: world copies keep the game's pipeline", g_uiScale);
     } else if (worldCopy) {
         auto it = g_worldPipe.find(s.pipe);
         if (it != g_worldPipe.end()) {
@@ -245,11 +239,9 @@ static VkPipeline OnDraw(DeviceData* dd, VkCommandBuffer cb, VkPipeline* restore
     }
     // the upscale twin (bound as the smooth twin) draws pictures; font atlases are text (text_redraw= below)
     bool textDraw = false, portDraw = false;
-    // upscale_portraits=: images of the listed sizes take the portrait twin (checked before the text rule)
-    if (!twinPipe && g_ovOn && g_portN && s.altBound && s.texImg >= 0) {
-        bool hit = false;
-        for (int i = 0; i < g_portN && !hit; ++i) hit = s.texW == g_portW[i] && s.texH == g_portH[i];
-        auto it = hit ? g_portPipe.find(s.pipe) : g_portPipe.end();
+    // upscale_portraits=: images of that size take the portrait twin (checked before the text rule)
+    if (!twinPipe && g_ovOn && g_portW && s.altBound && s.texImg >= 0 && s.texW == g_portW && s.texH == g_portH) {
+        auto it = g_portPipe.find(s.pipe);
         if (it != g_portPipe.end()) {
             twinPipe = it->second;
             *restore = RestorePipe(s);  // (s.altBound holds here)
@@ -321,12 +313,10 @@ static VkPipeline OnDraw(DeviceData* dd, VkCommandBuffer cb, VkPipeline* restore
                 if (textDraw) ++g_textScaleDraws[(int)lroundf(m * 100)];
                 static std::set<int> logged;  // scale x100, + 1 inside a panel twin
                 if (textDraw && logged.size() < 16 && logged.insert((int)lroundf(m * 100) * 2 + (s.rtQ ? 1 : 0)).second) {
-                    char b[220];
-                    snprintf(b, sizeof b, "text redraw: text drawn at %.2fx (%.3f x %.3f) into %ux%u%s: %s", m, mx, my, s.tw, s.th,
-                             s.rtQ ? " (inside a panel twin)" : "",
-                             q ? "twins at that scale" : m < kMinScale ? "not magnified, the game's text stays"
-                                                                       : "no twin at that scale, the upscale twin stays");
-                    g_deferLog.push_back(b);
+                    Log("text redraw: text drawn at %.2fx (%.3f x %.3f) into %ux%u%s: %s", m, mx, my, s.tw, s.th,
+                        s.rtQ ? " (inside a panel twin)" : "",
+                        q ? "twins at that scale" : m < kMinScale ? "not magnified, the game's text stays"
+                                                                  : "no twin at that scale, the upscale twin stays");
                 }
             }
         }
@@ -462,18 +452,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateSampler(VkDevice device, con
         {
             std::lock_guard<std::mutex> l(g_st);
             s.id = g_nextSampler++;
-            s.mag = ci->magFilter;
-            s.min = ci->minFilter;
-            s.mip = ci->mipmapMode;
-            s.u = ci->addressModeU;
-            s.v = ci->addressModeV;
-            s.w = ci->addressModeW;
-            s.aniso = ci->anisotropyEnable;
-            s.maxAniso = ci->maxAnisotropy;
-            s.minLod = ci->minLod;
-            s.maxLod = ci->maxLod;
-            s.bias = ci->mipLodBias;
-            s.unnorm = ci->unnormalizedCoordinates;
+            s.ci = *ci;
+            s.ci.pNext = nullptr;
             g_samplers[(uint64_t)*p] = s;
         }
         Log("vkCreateSampler: %s", SamplerText(s).c_str());
@@ -536,10 +516,6 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateShaderModule(VkDevice device
             br.holeFill = g_holeAny && g_dualSrc;
             br.edgeAA = true;
             br.edgeAAStrength = g_edgeAA;
-            br.eaC0 = kEaShape[0];
-            br.eaC1 = kEaShape[1];
-            br.eaE0 = kEaShape[2];
-            br.eaE1 = kEaShape[3];
             br.eaEnergy = g_eaEnergy;
             char what[160];
             unsigned wex = 0;
@@ -571,7 +547,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateShaderModule(VkDevice device
             char state[4][128] = {};
             for (int v = 0; v < 4; ++v) {
                 const bool port = v >= 2;
-                if (port && !g_portN) continue;
+                if (port && !g_portW) continue;
                 const float vSoft = port ? g_portSoft : g_upscaleSoft;
                 std::vector<uint32_t> uc(ci->pCode, ci->pCode + ci->codeSize / 4);
                 spvpatch::Rule ur;
@@ -604,7 +580,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateShaderModule(VkDevice device
                 if (made[3]) g_portStraightModule[(uint64_t)*p] = made[3];
             }
             LogC("upscale: %s from %gx: %s, %s", ShaderName(idx).c_str(), kUpscaleMin, state[0], state[1]);
-            if (g_portN)
+            if (g_portW)
                 LogC("upscale portraits: %s: %s, %s", ShaderName(idx).c_str(), state[2], state[3]);
             return r;
         }
@@ -627,7 +603,6 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateShaderModule(VkDevice device
             spvpatch::Rule rule;
             if (idx == 22 && t.set == 0 && t.binding == 0) {
                 rule.maskSet = 1;
-                rule.maskBinding = 0;
                 rule.maskGreater = true;
                 rule.maskValue = 0.05f;
                 rule.colourInMaskArea = true;
@@ -635,15 +610,11 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateShaderModule(VkDevice device
                 rule.alphaMin = 0.25f;
                 rule.alphaInclusive = true;
                 rule.maskSet = 1;
-                rule.maskBinding = 0;
                 rule.maskGreater = false;
                 rule.maskValue = 1.0f;
             } else if (idx == 31 && t.set == 0 && t.binding == 0) {
                 rule.maskSet = 1;
-                rule.maskBinding = 0;
                 rule.maskUint = true;
-                rule.maskMod = 256;
-                rule.maskNot = 255;
             }
             rule.soften = g_soften[idx];
             rule.outline = g_outline[idx] || rule.soften;
@@ -971,8 +942,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateGraphicsPipelines(VkDevice d
                 }
             }
             // upscale_portraits=: a twin with the portrait module (straight variant for straight-alpha blending),
-            // bound per draw by OnDraw for images of the portrait sizes
-            if (g_portN) {
+            // bound per draw by OnDraw for images of the portrait size
+            if (g_portW) {
                 const bool straightBlend = StraightBlend(ci[i]);
                 std::vector<VkPipelineShaderStageCreateInfo> tst(ci[i].pStages, ci[i].pStages + ci[i].stageCount);
                 bool has = false;
@@ -1099,13 +1070,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateRenderPass(VkDevice device, 
     if (r == VK_SUCCESS) {
         {
             std::lock_guard<std::mutex> l(g_st);
-            std::vector<VkImageLayout>& il = g_rpInit[(uint64_t)*p];
-            std::vector<VkImageLayout>& fl = g_rpFinal[(uint64_t)*p];
-            std::vector<VkAttachmentLoadOp>& lo = g_rpLoad[(uint64_t)*p];
-            il.clear(), fl.clear(), lo.clear();
-            for (uint32_t i = 0; i < ci->attachmentCount; ++i)
-                il.push_back(ci->pAttachments[i].initialLayout), fl.push_back(ci->pAttachments[i].finalLayout),
-                    lo.push_back(ci->pAttachments[i].loadOp);
+            g_rpAtts[(uint64_t)*p].assign(ci->pAttachments, ci->pAttachments + ci->attachmentCount);
         }
         static int no = 0;
         std::string s;
@@ -1292,9 +1257,7 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdEndRenderPass(VkCommandBuffer cb) {
 static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyRenderPass(VkDevice device, VkRenderPass rp, const VkAllocationCallbacks* a) {
     {
         std::lock_guard<std::mutex> l(g_st);
-        g_rpInit.erase((uint64_t)rp);
-        g_rpFinal.erase((uint64_t)rp);
-        g_rpLoad.erase((uint64_t)rp);
+        g_rpAtts.erase((uint64_t)rp);
     }
     Dev(device)->DestroyRenderPass(device, rp, a);
 }
@@ -1347,12 +1310,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateFramebuffer(VkDevice device,
         }
         Log("vkCreateFramebuffer: %ux%u attachments:%s", ci->width, ci->height, atts.c_str());
         if (g_panelScale && !swap) {
-            std::string m;
-            {
-                std::lock_guard<std::mutex> l(g_st);
-                m = MakeRtFb(Dev(device), ci, (uint64_t)*p);
-            }
-            if (!m.empty()) Log("%s", m.c_str());
+            std::lock_guard<std::mutex> l(g_st);
+            MakeRtFb(Dev(device), ci, (uint64_t)*p);
         }
     }
     return r;
@@ -1615,16 +1574,6 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkGetSwapchainImagesKHR(VkDevice dev
     return r;
 }
 
-// lines built under g_st (g_deferLog), logged at each submit and present (whatever the settings)
-static void FlushDeferLog() {
-    std::vector<std::string> lines;
-    {
-        std::lock_guard<std::mutex> l(g_st);
-        lines.swap(g_deferLog);
-    }
-    for (auto& ln : lines) Log("%s", ln.c_str());
-}
-
 // Ctrl+key pressed since the last call (was: its state then), while one of this process's windows has the focus
 static bool CtrlKeyPressed(int vk, bool& was) {
     const bool down = (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(vk) & 0x8000);
@@ -1706,7 +1655,6 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkQueuePresentKHR(VkQueue queue, con
             for (auto& t : kv.second)
                 if (!t.submitted && frame >= t.madeFrame + 3 && g_secondaryCbs.count(t.uploadCb)) t.submitted = true;
     }
-    FlushDeferLog();
     // Ctrl+F9 (debug): log the next frame's render passes and draws (see g_seqActive)
     {
         static bool seqWas = false;
@@ -1775,34 +1723,23 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkBeginCommandBuffer(VkCommandBuffer
     if (r == VK_SUCCESS) GtBegin(dd, cb);
     // panel_scale=: panel twins made again at the UI scale measured (outside any render pass)
     if (r == VK_SUCCESS && (g_panelScale == 1 || g_panelRemakeQ)) {
-        std::vector<std::string> lines;
-        {
-            std::lock_guard<std::mutex> l(g_st);
-            if (g_panelRemakeQ && std::any_of(g_rtImgs.begin(), g_rtImgs.end(), [](auto& kv) { return kv.second.drawn; }))
-                g_rtRescaleWant = g_panelForceQ = g_panelRemakeQ;
-            if (g_rtRescaleWant && !g_secondaryCbs.count(cb)) {
-                if (g_rtRescaleWant == PanelQ()) RescalePanels(dd, g_rtRescaleWant, lines);
-                g_rtRescaleWant = 0, g_rtRescaleWait = 0;
-            }
+        std::lock_guard<std::mutex> l(g_st);
+        if (g_panelRemakeQ && std::any_of(g_rtImgs.begin(), g_rtImgs.end(), [](auto& kv) { return kv.second.drawn; }))
+            g_rtRescaleWant = g_panelForceQ = g_panelRemakeQ;
+        if (g_rtRescaleWant && !g_secondaryCbs.count(cb)) {
+            if (g_rtRescaleWant == PanelQ()) RescalePanels(dd, g_rtRescaleWant);
+            g_rtRescaleWant = 0, g_rtRescaleWait = 0;
         }
-        for (auto& ln : lines) Log("%s", ln.c_str());
     }
     // text_redraw=: twins wanted by draws since (scales with no twin yet) are made and uploaded here, outside any
     // render pass, at the start of a primary command buffer
     if (r == VK_SUCCESS && g_redraw) {
-        std::vector<std::string> lines;
-        {
-            std::lock_guard<std::mutex> l(g_st);
-            if (!g_twinWant.empty() && !g_secondaryCbs.count(cb)) {
-                std::vector<std::pair<uint64_t, uint32_t>> want;
-                want.swap(g_twinWant);
-                for (auto& w : want) {
-                    std::string m = BuildTwin(dd, cb, w.first, w.second);
-                    if (!m.empty()) lines.push_back(m);
-                }
-            }
+        std::lock_guard<std::mutex> l(g_st);
+        if (!g_twinWant.empty() && !g_secondaryCbs.count(cb)) {
+            std::vector<std::pair<uint64_t, uint32_t>> want;
+            want.swap(g_twinWant);
+            for (auto& w : want) BuildTwin(dd, cb, w.first, w.second);
         }
-        for (auto& ln : lines) Log("%s", ln.c_str());
     }
     // sprite_cache=: copies asked for by draws in submitted command buffers are made here, outside any render pass
     if (r == VK_SUCCESS && (g_spCache || g_picCache)) {
@@ -1811,9 +1748,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkBeginCommandBuffer(VkCommandBuffer
             std::lock_guard<std::mutex> l(g_st);
             secondary = g_secondaryCbs.count(cb) != 0;
         }
-        std::vector<std::string> lines;
-        if (!secondary) SpOnBegin(dd, cb, lines);
-        for (auto& ln : lines) Log("%s", ln.c_str());
+        if (!secondary) SpOnBegin(dd, cb);
     }
     if (r == VK_SUCCESS) GtStamp(dd, cb, kGtLayer << 8 | 255);
     return r;
@@ -1865,7 +1800,7 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdBeginRenderPass(VkCommandBuffer cb,
                 s.pendDepth = 0, s.pendParts = 0;
                 s.pendDepthLayout = s.pendColLayout = VK_IMAGE_LAYOUT_UNDEFINED;
                 static int logged = 0;
-                if (!g_edDropped++ || logged++ < 2) g_deferLog.push_back("edge_defer_copy: a waiting depth copy dropped: the same world pass again");
+                if (!g_edDropped++ || logged++ < 2) Log("edge_defer_copy: a waiting depth copy dropped: the same world pass again");
             } else if (it == g_fbs.end() || FbDepth(s.fb)) {  // a pass with a depth attachment (it may draw the world copy)
                 edFlush = 3;
             } else {
@@ -1892,15 +1827,14 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdBeginRenderPass(VkCommandBuffer cb,
         if (rtOk) {
             const RtFb& rf = rt->second;
             // the initial layouts of the pass begun (a compatible pass may differ from the framebuffer's own)
-            auto rpi = g_rpInit.find((uint64_t)rp->renderPass);
-            const std::vector<VkImageLayout>& ils =
-                rpi != g_rpInit.end() && rpi->second.size() == rf.imgs.size() ? rpi->second : rf.initLayouts;
-            auto rpl = g_rpLoad.find((uint64_t)rp->renderPass);
+            auto rpa = g_rpAtts.find((uint64_t)rp->renderPass);
+            const std::vector<VkAttachmentDescription>& atts =
+                rpa != g_rpAtts.end() && rpa->second.size() == rf.imgs.size() ? rpa->second : rf.atts;
             bool flip = false;
             for (size_t i = 0; i < rf.imgs.size(); ++i) {
                 auto t = g_rtImgs.find(rf.imgs[i]);
                 if (t == g_rtImgs.end()) continue;
-                const VkImageLayout il = i < ils.size() ? ils[i] : VK_IMAGE_LAYOUT_UNDEFINED;
+                const VkImageLayout il = i < atts.size() ? atts[i].initialLayout : VK_IMAGE_LAYOUT_UNDEFINED;
                 if (t->second.shared) {
                     // a shared depth twin: kept as it is while this panel drew into it last and the game has not
                     // cleared its depth since (its barriers were mirrored); else the content is another panel's or
@@ -1921,7 +1855,7 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdBeginRenderPass(VkCommandBuffer cb,
                     ib.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
                     ib.newLayout = il;
                     depthBars.push_back(ib);  // (an UNDEFINED initial layout: a memory barrier, see below)
-                    const bool load = rpl != g_rpLoad.end() && i < rpl->second.size() && rpl->second[i] == VK_ATTACHMENT_LOAD_OP_LOAD;
+                    const bool load = rpa != g_rpAtts.end() && i < rpa->second.size() && rpa->second[i].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD;
                     if (load && t->second.clearPending) depthClears.push_back({t->second.aspect, t->second.clearV});
                     else if (load) ++g_rtDepthNoClear;  // another panel drew into it since, and no new clear: content lost
                     t->second.clearPending = false;
@@ -1960,8 +1894,8 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdBeginRenderPass(VkCommandBuffer cb,
             vp = s.vp, sc = s.sc, vpSet = s.vpSet, scSet = s.scSet;
             ++g_rtPasses;
             if (contents != VK_SUBPASS_CONTENTS_INLINE && g_rtLogged++ < 40)
-                g_deferLog.push_back("panel scale: a pass into a twin runs secondary command buffers (their viewports are "
-                                     "scaled only when they name the framebuffer)");
+                Log("panel scale: a pass into a twin runs secondary command buffers (their viewports are "
+                    "scaled only when they name the framebuffer)");
         } else if (g_panelScale && it != g_fbs.end() && !g_rtImgs.empty()) {
             // a pass that draws into a panel image itself (through a framebuffer without a twin): its twin is stale
             for (auto& img : it->second.imgs) {
@@ -1971,8 +1905,8 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdBeginRenderPass(VkCommandBuffer cb,
                     t->second.bad = true, ++g_rtBadN;
                     StaleRtShadows();
                     if (g_rtProblemLogged++ < 40)
-                        g_deferLog.push_back("panel scale: I" + std::to_string(t->second.id) +
-                                             " is drawn into, but NOT through its twin: read from the original from now on (its other passes too)");
+                        Log("panel scale: I%d is drawn into, but NOT through its twin: read from the original from now on (its other passes too)",
+                            t->second.id);
                 }
             }
         }
@@ -2008,7 +1942,7 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdBeginRenderPass(VkCommandBuffer cb,
                 VkClearRect cr{redirected.renderArea, 0, 1};
                 dd->CmdClearAttachments(cb, 1, &ca, 1, &cr);
             }
-            if (!g_rtDepthClears) g_deferLog.push_back("panel scale: a depth clear repeated on a twin (a panel drawn with depth)");
+            if (!g_rtDepthClears) Log("panel scale: a depth clear repeated on a twin (a panel drawn with depth)");
             g_rtDepthClears += depthClears.size();
         }
     }
@@ -2106,7 +2040,6 @@ static void TwinsSubmitted(const VkCommandBuffer* cbs, uint32_t n) {
 static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkQueueSubmit(VkQueue q, uint32_t n, const VkSubmitInfo* si, VkFence f) {
     for (uint32_t i = 0; i < n; ++i) TwinsSubmitted(si[i].pCommandBuffers, si[i].commandBufferCount);
     for (uint32_t i = 0; i < n; ++i) SpSubmitted(si[i].pCommandBuffers, si[i].commandBufferCount);
-    FlushDeferLog();
     const VkResult r = Dev(q)->QueueSubmit(q, n, si, f);
     return r;
 }
@@ -2117,7 +2050,6 @@ static void TwinsSubmitted2(uint32_t n, const VkSubmitInfo2* si) {
             TwinsSubmitted(&si[i].pCommandBufferInfos[c].commandBuffer, 1);
             SpSubmitted(&si[i].pCommandBufferInfos[c].commandBuffer, 1);
         }
-    FlushDeferLog();
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkQueueSubmit2(VkQueue q, uint32_t n, const VkSubmitInfo2* si, VkFence f) {
@@ -2295,10 +2227,7 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdCopyBufferToImage(VkCommandBuffer c
     DeviceData* dd = Dev(cb);
     dd->CmdCopyBufferToImage(cb, buf, img, il, n, rg);
     GtStamp(dd, cb, kGtTransfer << 8 | 255);
-    if (g_redraw) {
-        std::string m = MakeTwin(dd, cb, buf, img, n, rg);
-        if (!m.empty()) Log("%s", m.c_str());
-    }
+    if (g_redraw) MakeTwin(dd, cb, buf, img, n, rg);
 }
 
 static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyImage(VkDevice device, VkImage img, const VkAllocationCallbacks* a) {
@@ -2415,7 +2344,7 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdClearDepthStencilImage(VkCommandBuf
     if (VkImage twin = RtClearTwin(img, n, r, rr)) {
         Dev(cb)->CmdClearDepthStencilImage(cb, twin, il, v, (uint32_t)rr.size(), rr.data());
         std::lock_guard<std::mutex> l(g_st);
-        if (!g_rtDepthClears++) g_deferLog.push_back("panel scale: a depth clear repeated on a twin (a panel drawn with depth)");
+        if (!g_rtDepthClears++) Log("panel scale: a depth clear repeated on a twin (a panel drawn with depth)");
     }
 }
 static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdResolveImage(VkCommandBuffer cb, VkImage src, VkImageLayout sl, VkImage dst,
@@ -2551,7 +2480,7 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyDevice(VkDevice device, const V
         for (auto& kv : g_worldPipe) dd->DestroyPipeline(device, kv.second, nullptr);
         for (auto& kv : g_worldModule) dd->DestroyShaderModule(device, kv.second, nullptr);
         g_worldPipe.clear(), g_worldModule.clear(), g_worldSrc.clear(), g_seamModules.clear();
-        g_images.clear(), g_views.clear(), g_rpInit.clear(), g_rpFinal.clear(), g_rpLoad.clear(), g_swapchains.clear();
+        g_images.clear(), g_views.clear(), g_rpAtts.clear(), g_swapchains.clear();
         // sprite_cache=: the copies and the bake's objects
         auto spDrop = [&](SpCopy& c) {
             for (int k = 0; k < 2; ++k) c.bakeDs[k] = c.rdDs[k] = VK_NULL_HANDLE;

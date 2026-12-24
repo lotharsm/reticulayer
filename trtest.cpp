@@ -363,9 +363,8 @@ int wmain(int argc, wchar_t** argv) {
         std::vector<tr::Font> fonts;
         std::string err, src;
         if (!tr::LoadFonts(argv[1], fonts, err)) return printf("fonts: %s\n", err.c_str()), 1;
-        const auto font = tr::Resource(L"COMIC_TTF");
-        if (!installed) tr::SetFontMemory(font.first, font.second, true);
-        if (!tr::StartGdiplus() || !tr::OutlineFamily(src))
+        tr::g_bundledOnly = !installed;
+        if (!tr::StartGdiplus() || !tr::OutlineFamily(src) || (installed && src != "installed Comic Sans MS"))
             return printf("%ls: %s (%s)\n", argv[2], installed ? "skipped" : "FAIL", src.c_str()), installed ? 0 : 1;
         bool all = true;
         // the small label font and the big ones (message boxes, headings: atlases only 5-10x as wide as high) and the
@@ -385,8 +384,8 @@ int wmain(int argc, wchar_t** argv) {
         std::vector<std::pair<uint32_t, uint32_t>> at;
         std::vector<uint8_t> src;
         Pack(*f, w, src, h, at);
-        // 3x, then two fractional scales, which must find and redraw the same glyphs. 3.001x goes through the fractional
-        // path at almost 3x: same ink per atlas texel within 1%. 2.8125x within 6% (GDI+ draws the outline somewhat
+        // 3x, then two fractional scales, which must find and redraw the same glyphs. 3.001x (cells between the texels) is
+        // almost 3x: same ink per atlas texel within 1%. 2.8125x within 6% (GDI+ draws the outline somewhat
         // lighter below about 2.9x, whole 2x too: 0.98 of 3x for the small font)
         double ink3 = 0;
         for (float s : {3.0f, 3.001f, 2.8125f}) {

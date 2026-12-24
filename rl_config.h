@@ -112,14 +112,12 @@ static uint64_t g_noFontN = 0, g_noFontMs = 0;  // candidates no font matched, a
 static std::map<uint32_t, uint64_t> g_twinDrawsAt;       // draws through a twin, per scale
 static std::map<int, uint64_t> g_textScaleDraws;          // magnified text draws per measured scale (x100), twin or not
 static uint32_t g_lastScale = 0;                          // the last scale measured, q (for twins made at upload)
-static std::vector<std::string> g_deferLog;               // lines built under g_st, logged at the next submit or present (FlushDeferLog)
 static const uint32_t kTwinShadowKey = 0x80000000u;  // SetInfo::shadows key of the twin copy | scale
 // panel_scale=1: small UI render targets (tooltips, dialogs, the clock panel: drawn at 1x, then shown magnified) are
 // rendered into twins at the UI scale instead, and read from them (see MakeRtFb)
 static int g_panelScale = 0;        // 0 = off, 1 = at the UI scale, 2 = at g_panelForceQ
 static uint32_t g_panelForceQ = 0;  // panel_scale=<1.25..8> (tests): that scale, q
-static uint32_t g_panelSkipW[16] = {}, g_panelSkipH[16] = {};  // panel_scale_skip=<W>x<H> ...: sizes left alone
-static int g_panelSkipN = 0;
+static uint32_t g_panelSkipW = 0, g_panelSkipH = 0;  // panel_scale_skip=<W>x<H> (tests): the size left alone
 static uint32_t g_panelRemakeQ = 0;  // panel_remake=<1.25..8> (tests): drawn panels are remade at this scale
 struct RtImg {
     VkImage img = VK_NULL_HANDLE;
@@ -144,8 +142,8 @@ static uint64_t g_rtDepthMade = 0, g_rtDepthShared = 0, g_rtDepthNoClear = 0, g_
 struct RtFb {
     VkFramebuffer fb = VK_NULL_HANDLE;
     uint32_t q = 0, w = 0, h = 0;
-    std::vector<uint64_t> imgs;            // the game images, per attachment
-    std::vector<VkImageLayout> initLayouts;  // the render pass's initial layout, per attachment
+    std::vector<uint64_t> imgs;                 // the game images, per attachment
+    std::vector<VkAttachmentDescription> atts;  // the render pass's attachments
 };
 static std::unordered_map<uint64_t, RtImg> g_rtImgs;  // game image -> its twin
 static std::unordered_map<uint64_t, RtFb> g_rtFbs;    // game framebuffer -> its twin
@@ -168,9 +166,7 @@ static std::vector<std::pair<uint64_t, RtImg>> g_rtImgGrave;
 static std::unordered_map<uint64_t, RtImg> g_rtPrev;
 static std::vector<std::pair<uint64_t, VkFramebuffer>> g_rtFbGrave;
 static uint64_t g_rtFreed = 0;  // twins freed with their game images (vkDestroyImage)
-static std::unordered_map<uint64_t, std::vector<VkImageLayout>> g_rpInit;  // render pass -> initial layout per attachment
-static std::unordered_map<uint64_t, std::vector<VkImageLayout>> g_rpFinal;  // render pass -> final layout per attachment
-static std::unordered_map<uint64_t, std::vector<VkAttachmentLoadOp>> g_rpLoad;  // render pass -> load op per attachment (colour or depth, not the stencil's)
+static std::unordered_map<uint64_t, std::vector<VkAttachmentDescription>> g_rpAtts;  // render pass -> its attachments
 // frame_stats=1 (debug): logs the frame rate once a second (frames, mean and worst frame time, draws per frame,
 // override on/off), to measure what the filters cost.
 static bool g_frameStats = false;
@@ -294,10 +290,9 @@ static float g_wallGauss = 0;
 // the swapchain (the game copies the finished world, one 3840x2160 target, into the frame, then draws the UI on top).
 // It holds edge_aa (with edge_depth, edge_crease and seam_blend). world_any_size=1 (tests only): also targets smaller
 // than 1280x720.
-// edge_aa=<strength 0..1>: smoothing along long straight edges on the world copy; see spvpatch::Rule::edgeAA. The shape:
-// coherence c0-c1, energy e0-e1
+// edge_aa=<strength 0..1>: smoothing along long straight edges on the world copy; see spvpatch::Rule::edgeAA (its
+// shape too: eaC0 to eaE1)
 static float g_edgeAA = 0;
-static const float kEaShape[4] = {0.6f, 0.8f, 0.0003f, 0.001f};
 static bool g_eaEnergy = false;  // edge_aa_energy=1: the coherence from the energy-weighted tensor (Rule::eaEnergy)
 static bool g_worldAnySize = false;
 // edge_skip_1x=: where the game draws at 1x (its UI text measured at 1x on a full-size target: a 1080p screen), the world
@@ -310,13 +305,12 @@ static bool EdgeSkipNow() { return g_edgeSkip1x && g_uiScale > 0 && g_uiScale < 
 static uint64_t g_worldDraws = 0;
 static std::unordered_map<uint64_t, VkShaderModule> g_worldModule;  // game #15 module -> world module
 static std::unordered_map<uint64_t, VkPipeline> g_worldPipe;        // game #15 pipeline -> twin with the world module
-// edge_depth=<strength 0..1> (with edge_aa; the shape: step, coherence c0-c1, along in px): object outlines from the world's depth, smoothed along
-// the outline (spvpatch::Rule::edgeDepth). At the end of each pass into a world image (an image the world copy reads),
+// edge_depth=<strength 0..1> (with edge_aa): object outlines from the world's depth, smoothed along the outline
+// (spvpatch::Rule::edgeDepth; its shape too: edT to edAlong). At the end of each pass into a world image (an image the world copy reads),
 // its depth attachment is copied into our own image; the depth twin of the world copy reads that copy through an extra
 // descriptor set after the game's (MakeDepthTwin).
 // Without a copy (the first frame, an unexpected size) the world copy takes the plain world twin (edge_aa only).
 static float g_edgeDepth = 0;
-static const float kEdShape[4] = {0.002f, 0.4f, 0.7f, 5};
 // edge_crease=<strength 0..1> [angle] (with edge_depth): creases between flat surfaces without a depth step (a wall's top and face,
 // its foot on the floor), smoothed the same way (spvpatch::Rule::edgeCrease). Built in (kDefEdgeCrease).
 static float g_edgeCrease = 0, g_ecAng = 0.17f;
@@ -440,12 +434,11 @@ static std::map<std::string, uint64_t> g_edFlushWhy;  // what made the waiting p
 // scale yet, an unmatched atlas) they take the upscale twin like any other picture
 static uint64_t g_textDraws = 0;
 static uint64_t g_textNoTwinWait = 0, g_textNoTwinSet = 0;  // magnified text draws without a twin: not made yet, no set
-// upscale_portraits=<sharpen> <soft> <WxH> [WxH ...]: images of those sizes (the family portraits: 180x135 render
+// upscale_portraits=<sharpen> <soft> <WxH>: images of that size (the family portraits: 180x135 render
 // targets of the Sims' heads) take their own upscale twin pair with this sharpen and upscale_soft, before the text rule
 static std::unordered_map<uint64_t, VkShaderModule> g_portModule, g_portStraightModule;
 static std::unordered_map<uint64_t, VkPipeline> g_portPipe;
-static uint32_t g_portW[8] = {}, g_portH[8] = {};
-static int g_portN = 0;  // 0 = off
+static uint32_t g_portW = 0, g_portH = 0;  // 0 = off
 static float g_portSharp = 0, g_portSoft = 0;
 static uint64_t g_portDraws = 0;
 static uint32_t g_textMinW = 512;  // upscale_text_atlas=<min width> <min width:height>: what counts as a font atlas
@@ -660,36 +653,25 @@ static void LoadConfig() {
         unsigned aw = 512;
         float ar = 10.0f;
         if (swscanf_s(buf, L"%u %f", &aw, &ar) == 2 && aw >= 1 && ar > 0) g_textMinW = aw, g_textAspect = ar;
-        // upscale_portraits (built in; [test]: <sharpen> <soft> <WxH> [WxH ...]: sharpen 0..4, soft 0..1, up to 8 sizes; empty = off)
+        // upscale_portraits (built in; [test]: <sharpen> <soft> <WxH>: sharpen 0..4, soft 0..1; empty = off)
         {
             wchar_t pb[256] = {};
             ini.Val(L"upscale_portraits", kDefPortraits, L"", pb);
-            g_portN = 0;
             float ps = 0, pf = 0;
-            int used = 0;
-            if (swscanf_s(pb, L"%f %f%n", &ps, &pf, &used) == 2 && ps >= 0 && ps <= 4 && pf >= 0 && pf <= 1) {
-                const wchar_t* q = pb + used;
-                unsigned w = 0, h = 0;
-                int n = 0;
-                while (g_portN < 8 && swscanf_s(q, L" %ux%u%n", &w, &h, &n) == 2 && w && h) {
-                    g_portW[g_portN] = w, g_portH[g_portN] = h, ++g_portN;
-                    q += n;
-                }
-                g_portSharp = ps, g_portSoft = pf;
-            }
+            unsigned w = 0, h = 0;
+            const bool ok = swscanf_s(pb, L"%f %f %ux%u", &ps, &pf, &w, &h) == 4 && ps >= 0 && ps <= 4 && pf >= 0 && pf <= 1 && h;
+            g_portW = ok ? w : 0, g_portH = h, g_portSharp = ps, g_portSoft = pf;
         }
         bool any = false;
         for (bool v : g_upscale) any |= v;
         if (any) {
-            char s[512];  // room for every option and 8 portrait sizes (k must stay below sizeof s)
+            char s[512];  // room for every option (k must stay below sizeof s)
             int k = snprintf(s, sizeof s, " (from %gx", kUpscaleMin);
             if (g_upscaleSharp > 0) k += snprintf(s + k, sizeof s - k, ", sharpen %g", g_upscaleSharp);
             if (g_upscaleSoft > 0) k += snprintf(s + k, sizeof s - k, ", soft %g", g_upscaleSoft);
             if (g_upscaleBranch) k += snprintf(s + k, sizeof s - k, ", branch");
-            if (g_portN) {
-                k += snprintf(s + k, sizeof s - k, ", portraits sharpen %g soft %g on", g_portSharp, g_portSoft);
-                for (int i = 0; i < g_portN; ++i) k += snprintf(s + k, sizeof s - k, " %ux%u", g_portW[i], g_portH[i]);
-            }
+            if (g_portW)
+                k += snprintf(s + k, sizeof s - k, ", portraits sharpen %g soft %g on %ux%u", g_portSharp, g_portSoft, g_portW, g_portH);
             snprintf(s + k, sizeof s - k, ")");
             text += s;
         }
@@ -721,13 +703,14 @@ static void LoadConfig() {
     {
         // the world copy: edge_aa; the UI is drawn after it
         char s[192] = "";
+        const spvpatch::Rule d;  // the shapes are its built-in values
         if (g_edgeAA > 0)
             snprintf(s, sizeof s, "; edge AA %g along straight edges (coherence %g-%g%s, energy %g-%g) on the world copy (not the UI)",
-                     g_edgeAA, kEaShape[0], kEaShape[1], g_eaEnergy ? " energy-weighted" : "", kEaShape[2], kEaShape[3]);
+                     g_edgeAA, d.eaC0, d.eaC1, g_eaEnergy ? " energy-weighted" : "", d.eaE0, d.eaE1);
         text += s;
         if (g_edgeDepth > 0) {
-            snprintf(s, sizeof s, ", plus depth edges %g (step %g, coherence %g-%g, along %g px)", g_edgeDepth, kEdShape[0],
-                     kEdShape[1], kEdShape[2], kEdShape[3]);
+            snprintf(s, sizeof s, ", plus depth edges %g (step %g, coherence %g-%g, along %d px)", g_edgeDepth, d.edT,
+                     d.edC0, d.edC1, d.edAlong);
             text += s;
             if (g_edgeCrease > 0) {
                 snprintf(s, sizeof s, ", and creases %g (angle %g)", g_edgeCrease, g_ecAng);
@@ -801,24 +784,15 @@ static void LoadConfig() {
         if (g_picCache) LogC("picture cache: #15 pictures enlarged once");
         if (g_frameStats) text += "; DEBUG frame stats (once a second)";
         wchar_t sb[256] = {};
-        ini.Fix(L"panel_scale_skip", L"", sb);  // test only: <W>x<H> ... left alone
-        g_panelSkipN = 0;
-        for (wchar_t* p = sb; *p && g_panelSkipN < 16;) {
-            unsigned w = 0, h = 0;
-            int used = 0;
-            if (swscanf_s(p, L" %ux%u%n", &w, &h, &used) != 2 || !used) break;
-            g_panelSkipW[g_panelSkipN] = w, g_panelSkipH[g_panelSkipN++] = h;
-            p += used;
-        }
+        ini.Fix(L"panel_scale_skip", L"", sb);  // test only: <W>x<H> left alone
+        if (swscanf_s(sb, L"%ux%u", &g_panelSkipW, &g_panelSkipH) != 2) g_panelSkipW = 0;
         wchar_t rb[32] = {};
         ini.Fix(L"panel_remake", L"0", rb);  // test only: a remake (RescalePanels) at each command buffer
         g_panelRemakeQ = ScaleQ((float)_wtof(rb));
         if (g_panelScale) {
             text += g_panelScale == 1 ? "; panel scale: small UI targets rendered at the UI scale"
                                       : "; panel scale: small UI targets rendered at " + QStr(g_panelForceQ) + "x (forced)";
-            for (int i = 0; i < g_panelSkipN; ++i)
-                text += (i ? " " : " (not ") + std::to_string(g_panelSkipW[i]) + "x" + std::to_string(g_panelSkipH[i]) +
-                        (i + 1 == g_panelSkipN ? ")" : "");
+            if (g_panelSkipW) text += " (not " + std::to_string(g_panelSkipW) + "x" + std::to_string(g_panelSkipH) + ")";
         }
     }
     if (!useDefaults) text += text.empty() ? "(defaults=0)" : "; defaults=0";

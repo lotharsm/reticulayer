@@ -3,10 +3,10 @@
 // The game's UI fonts are prerendered bitmaps (UIGraphics\UIGraphics.far, Fonts\variablesans_NN.ffn: Comic Sans MS at
 // NN pt, 96 dpi, 16 coverage levels). At load it packs each font's inked glyphs into a wide atlas texture, in
 // character order, edge to edge. This module finds every glyph of an uploaded atlas in the .ffn files (exact match
-// of the coverage levels), renders it again with GDI+ at the UI scale from the TrueType outline (whole or fractional;
-// fractional scales go through FracAcc), placed where the prerendered glyph lies, and writes it into the glyph's cell
-// of the scaled atlas. Glyphs that do not fit the outline well (gate), or have no Unicode code, get their prerendered
-// bitmap scaled up smoothly instead.
+// of the coverage levels), renders it again with GDI+ at the UI scale from the TrueType outline (whole or fractional,
+// see FracAcc), placed where the prerendered glyph lies, and writes it into the glyph's cell of the scaled atlas.
+// Glyphs that do not fit the outline well (gate), or have no Unicode code, get their prerendered bitmap scaled up
+// smoothly instead.
 #pragma once
 #include <windows.h>
 #include <objidl.h>
@@ -223,18 +223,8 @@ static std::pair<const void*, DWORD> Resource(const wchar_t* name) {
 }
 
 // The outline font: Comic Sans MS, the font of the bitmaps, if it is installed; else the bundled Comic Relief (made to
-// its metrics), loaded privately from memory. Set the memory before the first Redraw; it must stay valid for the
-// process's lifetime (a resource of the DLL does). bundledOnly: trtest, on a PC with Comic Sans MS.
-struct BundledFont {
-    const void* p = nullptr;
-    DWORD n = 0;
-    bool bundledOnly = false;
-};
-static BundledFont& FontMemory() {
-    static BundledFont m;
-    return m;
-}
-static void SetFontMemory(const void* p, DWORD n, bool bundledOnly = false) { FontMemory() = {p, n, bundledOnly}; }
+// its metrics; resource COMIC_TTF), loaded privately from memory.
+static bool g_bundledOnly = false;  // trtest, on a PC with Comic Sans MS: the bundled one all the same
 // the family to draw with, or nullptr; src says which one it is (or why there is none)
 static const Gdiplus::FontFamily* OutlineFamily(std::string& src) {
     static bool done = false;
@@ -242,13 +232,12 @@ static const Gdiplus::FontFamily* OutlineFamily(std::string& src) {
     static const Gdiplus::FontFamily* fam = nullptr;
     if (!done) {
         done = true;
-        const BundledFont& mem = FontMemory();
         const auto is = [](const Gdiplus::FontFamily& f, const wchar_t* want) {
             WCHAR name[LF_FACESIZE] = {};
             return f.GetLastStatus() == Gdiplus::Ok && f.GetFamilyName(name) == Gdiplus::Ok && !wcscmp(name, want) &&
                    f.IsStyleAvailable(Gdiplus::FontStyleRegular);
         };
-        if (!mem.bundledOnly) {
+        if (!g_bundledOnly) {
             static Gdiplus::FontFamily installed(L"Comic Sans MS");
             const auto st = Gdiplus::FontStyleRegular;
             // the metrics too: Wine can let another font answer to a name
@@ -259,8 +248,9 @@ static const Gdiplus::FontFamily* OutlineFamily(std::string& src) {
         static Gdiplus::PrivateFontCollection* pfc = nullptr;  // kept for the process's lifetime
         static Gdiplus::FontFamily bundled;
         INT found = 0;
-        if (!fam && mem.p) pfc = new Gdiplus::PrivateFontCollection;
-        if (pfc && pfc->AddMemoryFont(mem.p, (INT)mem.n) == Gdiplus::Ok &&
+        const auto mem = Resource(L"COMIC_TTF");
+        if (!fam && mem.first) pfc = new Gdiplus::PrivateFontCollection;
+        if (pfc && pfc->AddMemoryFont(mem.first, (INT)mem.second) == Gdiplus::Ok &&
             pfc->GetFamilies(1, &bundled, &found) == Gdiplus::Ok && found == 1 && is(bundled, L"Comic Relief"))
             fam = &bundled, from = "bundled Comic Relief";
         else if (!fam)
@@ -416,7 +406,7 @@ static float TexelCoverage(uint8_t a) {
     return 1.0f;
 }
 
-// fractional scales: the glyph cells' edges fall inside twin texels. Each cell adds its coverage (supersampled, only
+// at a fractional scale the glyph cells' edges fall inside twin texels: each cell adds its coverage (supersampled, only
 // the subsamples inside the cell's exact rectangle) and the share of each texel it covers; texels a cell touched are
 // then written from that coverage, plus the nearest copy's for the share no cell covers (unmatched glyphs, gaps).
 struct FracAcc {
@@ -542,11 +532,11 @@ struct Report {    std::string font;
 };
 
 // px: the atlas at scale sc (Scaled(w, sc) x Scaled(h, sc) texels), already holding the nearest copy; redrawn cells are
-// overwritten (fractional scales: see FracAcc). gate: largest mean
-// fit error for a glyph to be redrawn; 1.5 times that in a font whose letters fit well (Comic Relief's C, E, Q and R
-// differ a little from the bitmaps', while the bold and shadowed fonts miss as a whole). simoleon: code 0x24 may be
-// drawn as kSimoleon (when its fit is under the gate and better than the '$' outline's; its y is searched within 1 px
-// of the font's baseline, as the sign's height is the game's, not a Comic Sans metric).
+// overwritten (see FracAcc). gate: largest mean fit error for a glyph to be redrawn; 1.5 times that in a font whose
+// letters fit well (Comic Relief's C, E, Q and R differ a little from the bitmaps', while the bold and shadowed fonts
+// miss as a whole). simoleon: code 0x24 may be drawn as kSimoleon (when its fit is under the gate and better than the
+// '$' outline's; its y is searched within 1 px of the font's baseline, as the sign's height is the game's, not a Comic
+// Sans metric).
 static bool Redraw(const std::vector<Font>& fonts, const uint8_t* src, uint32_t rl, uint32_t w, uint32_t h, float sc,
                    float gate, std::vector<uint8_t>& px, Report& rep, std::string& err, bool simoleon = false) {
     LARGE_INTEGER t0, t1, fq;
@@ -608,12 +598,11 @@ static bool Redraw(const std::vector<Font>& fonts, const uint8_t* src, uint32_t 
     const float wide = Es[Es.size() / 2] <= gate * 2 / 3 ? gate * 1.5f : gate;
     rep.A = As[As.size() / 2], rep.B = Bs[Bs.size() / 2];
     const int dyB = (int)lroundf((rep.B - B0) * 8), dxA = (int)lroundf((rep.A - A0) * 8);
-    // pass 2: every glyph on the font's baseline, x fitted; the gate; the render at the scale. Whole scales
-    // write each cell's texels; fractional ones go through FracAcc
-    const bool whole = WholeScale(sc);
+    // pass 2: every glyph on the font's baseline, x fitted; the gate; the render at the scale (through FracAcc)
+    const bool whole = WholeScale(sc);  // (the bitmaps kept are smoothed differently at a whole and a fractional scale)
     const uint32_t k = whole ? (uint32_t)lroundf(sc) : 0;
     const uint32_t W = Scaled(w, sc);
-    FracAcc acc(whole ? 0 : W, whole ? 0 : Scaled(h, sc), sc);
+    FracAcc acc(W, Scaled(h, sc), sc);
     const int SS = FracAcc::SS;  // supersampling of the final render (FracAcc samples the same grid)
     const float over = (std::max)(2.5f, 0.1f * f.em);  // CellFit's limit, px (Comic Relief's t: 8% taller)
     std::vector<float> cov;
@@ -663,47 +652,25 @@ static bool Redraw(const std::vector<Font>& fonts, const uint8_t* src, uint32_t 
         }
         const float ox = fits[i].ox0 + bx / 8.0f, oy = fits[i].oy0 + by / 8.0f;  // origin in box px
         // the render goes on a canvas with a margin of MG subsamples; CellFit maps ink past the cell's edges back inside
-        auto noteFit = [&](const CellFit& fit, float perPx, float maxOver) {
-            rep.overMax = (std::max)(rep.overMax, fit.overPx / perPx);
-            if (fit.squeezed) {
-                ++rep.squeezed;
-                if (g.ch >= 0x21 && g.ch < 0x7f) rep.fitted += (char)g.ch;
-            }
-            else if (fit.overPx > maxOver) {
-                char hx[16];
-                snprintf(hx, sizeof hx, g.ch >= 0x21 && g.ch < 0x7f ? "%c" : "<%02X>", g.ch);
-                rep.clipped += hx;
-            }
-        };
-        if (!whole) {
-            const FracAcc::Box b = acc.Cell(place[i].x, place[i].y, g.w, g.h);
-            const int CW = (b.x1 - b.x0) * SS, CH = (b.y1 - b.y0) * SS;
-            const int MG = ((int)over + 2) * (int)ceilf(sc) * SS, Wc = CW + 2 * MG, Hc = CH + 2 * MG;
-            RenderChar(fam, uni[i], f.em * sc * SS, (ox * sc + b.X0 - b.x0) * SS + MG, (oy * sc + b.Y0 - b.y0) * SS + MG, Wc, Hc,
-                       cov);
-            const CellFit fit = CellFit::Make(cov, Wc, Hc, MG + (b.X0 - b.x0) * SS, MG + (b.Y0 - b.y0) * SS, MG + (b.X1 - b.x0) * SS,
-                                              MG + (b.Y1 - b.y0) * SS, over * sc * SS);
-            noteFit(fit, sc * SS, over * sc * SS);
-            acc.Add(b, [&](int sx, int sy, float, float) { return fit.At(cov, Wc, Hc, MG + sx, MG + sy); });
-            ++rep.redrawn;
-            continue;
+        const FracAcc::Box b = acc.Cell(place[i].x, place[i].y, g.w, g.h);
+        const int CW = (b.x1 - b.x0) * SS, CH = (b.y1 - b.y0) * SS;
+        const int MG = ((int)over + 2) * (int)ceilf(sc) * SS, Wc = CW + 2 * MG, Hc = CH + 2 * MG;
+        RenderChar(fam, uni[i], f.em * sc * SS, (ox * sc + (b.X0 - b.x0)) * SS + MG, (oy * sc + (b.Y0 - b.y0)) * SS + MG, Wc, Hc, cov);
+        const CellFit fit = CellFit::Make(cov, Wc, Hc, MG + (b.X0 - b.x0) * SS, MG + (b.Y0 - b.y0) * SS, MG + (b.X1 - b.x0) * SS,
+                                          MG + (b.Y1 - b.y0) * SS, over * sc * SS);
+        rep.overMax = (std::max)(rep.overMax, fit.overPx / (sc * SS));
+        if (fit.squeezed) {
+            ++rep.squeezed;
+            if (g.ch >= 0x21 && g.ch < 0x7f) rep.fitted += (char)g.ch;
+        } else if (fit.overPx > over * sc * SS) {
+            char hx[16];
+            snprintf(hx, sizeof hx, g.ch >= 0x21 && g.ch < 0x7f ? "%c" : "<%02X>", g.ch);
+            rep.clipped += hx;
         }
-        const int CW = g.w * k * SS, CH = g.h * k * SS;
-        const int MG = ((int)over + 2) * (int)k * SS, Wc = CW + 2 * MG, Hc = CH + 2 * MG;
-        RenderChar(fam, uni[i], f.em * k * SS, ox * k * SS + MG, oy * k * SS + MG, Wc, Hc, cov);
-        const CellFit fit = CellFit::Make(cov, Wc, Hc, (float)MG, (float)MG, (float)(MG + CW), (float)(MG + CH),
-                                          over * k * SS);
-        noteFit(fit, (float)(k * SS), over * k * SS);
-        for (uint32_t y = 0; y < g.h * k; ++y)
-            for (uint32_t x = 0; x < g.w * k; ++x) {
-                float s = 0;
-                for (int j = 0; j < SS; ++j)
-                    for (int i2 = 0; i2 < SS; ++i2) s += fit.At(cov, Wc, Hc, MG + x * SS + i2, MG + y * SS + j);
-                PutTexel(&px[((size_t)(place[i].y * k + y) * W + place[i].x * k + x) * 4], s / (SS * SS));
-            }
+        acc.Add(b, [&](int sx, int sy, float, float) { return fit.At(cov, Wc, Hc, MG + sx, MG + sy); });
         ++rep.redrawn;
     }
-    if (!whole) acc.Write(px);
+    acc.Write(px);
     QueryPerformanceCounter(&t1);
     QueryPerformanceFrequency(&fq);
     rep.ms = (t1.QuadPart - t0.QuadPart) * 1000.0 / fq.QuadPart;

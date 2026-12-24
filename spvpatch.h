@@ -43,14 +43,12 @@ namespace spvpatch {
 struct Rule {
     float alphaMin = 0.0f;  // keep if alpha > alphaMin (alphaInclusive: alpha >= alphaMin)
     bool alphaInclusive = false;
-    int maskSet = -1;       // optional second texture read at the same texel position (red channel)
-    uint32_t maskBinding = 0;
+    int maskSet = -1;       // optional second texture (binding 0) read at the same texel position (red channel)
     bool maskGreater = true;  // keep if mask > maskValue (false: mask < maskValue)
     float maskValue = 0.0f;
-    // Integer mask (e.g. R8_UINT): keep if (mask.r % maskMod) != maskNot; maskGreater/maskValue are unused.
+    // Integer mask, R8_UINT only: keep if mask.r != 255 (the game's shader takes it % 256 first, which changes no
+    // 8-bit value); maskGreater/maskValue are unused.
     bool maskUint = false;
-    uint32_t maskMod = 256;
-    uint32_t maskNot = 255;
     // Smoother outlines: draw a pixel when the bilinear coverage of the kept texels is >= 0.5, instead of
     // when its nearest texel is kept (see PatchSmooth).
     bool outline = false;
@@ -240,7 +238,7 @@ enum : uint32_t {
     OpLoad = 61, OpDecorate = 71, OpVectorShuffle = 79, OpCompositeExtract = 81, OpImageSampleImplicitLod = 87,
     OpImageSampleExplicitLod = 88, OpImageFetch = 95, OpImage = 100, OpImageQuerySizeLod = 103, OpConvertFToS = 110, OpConvertSToF = 111,
     OpShiftRightLogical = 194, OpShiftLeftLogical = 196, OpBitwiseOr = 197, OpBitwiseAnd = 199, OpBitCount = 205, OpAtomicOr = 241,
-    OpTypeImage = 25, OpUMod = 137, OpINotEqual = 171, OpIAdd = 128, OpFAdd = 129, OpISub = 130, OpFSub = 131, OpFMul = 133, OpFDiv = 136, OpVectorTimesScalar = 142,
+    OpTypeImage = 25, OpINotEqual = 171, OpIAdd = 128, OpFAdd = 129, OpISub = 130, OpFSub = 131, OpFMul = 133, OpFDiv = 136, OpVectorTimesScalar = 142,
     OpMemoryModel = 14, OpEntryPoint = 15, OpExecutionMode = 16, OpTypeVoid = 19, OpTypeArray = 28, OpTypeFunction = 33,
     OpFunctionEnd = 56, OpCompositeInsert = 82, OpImageWrite = 99, OpBitcast = 124, OpIMul = 132, OpSDiv = 135, OpSMod = 139,
     OpLogicalOr = 166, OpIEqual = 170, OpSLessThan = 177, OpFOrdLessThanEqual = 188, OpControlBarrier = 224, OpPhi = 245,
@@ -446,7 +444,7 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                 if (i.wc >= 4 && a[2] == DecDescriptorSet && a[3] == set) setVars.push_back(a[1]);
                 if (i.wc >= 4 && a[2] == DecBinding && a[3] == binding) bindVars.push_back(a[1]);
                 if (i.wc >= 4 && a[2] == DecDescriptorSet && (int)a[3] == rule.maskSet) maskSetVars.push_back(a[1]);
-                if (i.wc >= 4 && a[2] == DecBinding && a[3] == rule.maskBinding) maskBindVars.push_back(a[1]);
+                if (i.wc >= 4 && a[2] == DecBinding && a[3] == 0) maskBindVars.push_back(a[1]);
                 break;
             case OpTypeBool:
                 tBool = a[1];
@@ -541,11 +539,10 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
     if (!tIvec2) emit(globals, OpTypeVector, {tIvec2 = id(), tInt, 2});
     if (!tBool) emit(globals, OpTypeBool, {tBool = id()});
     uint32_t cF1 = id(), cHalf = id(), cEps = id(), cI0 = id(), cI1 = id(), cIv0 = id(), cIv1 = id(), cHalf2 = id();
-    uint32_t cF0 = id(), cAlphaMin = id(), cMaskVal = id(), cUMod = 0, cUNot = 0;
+    uint32_t cF0 = id(), cAlphaMin = id(), cMaskVal = id(), cUNot = 0;
     if (tMaskComp) {
         if (!tMaskVec4) emit(globals, OpTypeVector, {tMaskVec4 = id(), tMaskComp, 4});
-        emit(globals, OpConstant, {tMaskComp, cUMod = id(), rule.maskMod});
-        emit(globals, OpConstant, {tMaskComp, cUNot = id(), rule.maskNot});
+        emit(globals, OpConstant, {tMaskComp, cUNot = id(), 255});
     }
     emit(globals, OpConstant, {tFloat, cF0, FloatBits(0.0f)});
     emit(globals, OpConstant, {tFloat, cAlphaMin, FloatBits(rule.alphaMin)});
@@ -1029,11 +1026,9 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                     uint32_t mc = id(), mt = id(), mv = id(), mk = id(), both = id();
                     emit(o, OpExtInst, {tIvec2, mc, glsl, GlslSClamp, cg, cIv0, mMax});
                     if (tMaskComp) {
-                        uint32_t mm = id();
                         emit(o, OpImageFetch, {tMaskVec4, mt, mImg, mc, ImageOpLod, cI0});
                         emit(o, OpCompositeExtract, {tMaskComp, mv, mt, 0});
-                        emit(o, OpUMod, {tMaskComp, mm, mv, cUMod});
-                        emit(o, OpINotEqual, {tBool, mk, mm, cUNot});
+                        emit(o, OpINotEqual, {tBool, mk, mv, cUNot});
                     } else {
                         emit(o, OpImageFetch, {V4, mt, mImg, mc, ImageOpLod, cI0});
                         emit(o, OpCompositeExtract, {tFloat, mv, mt, 0});
@@ -1126,11 +1121,9 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                         uint32_t mc = id(), mt = id(), mv = id(), mk = id(), both = id();
                         emit(o, OpExtInst, {tIvec2, mc, glsl, GlslSClamp, cg, cIv0, mMax});
                         if (tMaskComp) {
-                            uint32_t mm = id();
                             emit(o, OpImageFetch, {tMaskVec4, mt, mImg, mc, ImageOpLod, cI0});
                             emit(o, OpCompositeExtract, {tMaskComp, mv, mt, 0});
-                            emit(o, OpUMod, {tMaskComp, mm, mv, cUMod});
-                            emit(o, OpINotEqual, {tBool, mk, mm, cUNot});
+                            emit(o, OpINotEqual, {tBool, mk, mv, cUNot});
                         } else {
                             emit(o, OpImageFetch, {V4, mt, mImg, mc, ImageOpLod, cI0});
                             emit(o, OpCompositeExtract, {tFloat, mv, mt, 0});
@@ -2553,11 +2546,9 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
                 uint32_t mc = id(), mt = id(), mv = id(), mk = id(), both = id();
                 emit(out, OpExtInst, {tIvec2, mc, glsl, GlslSClamp, coords[k], cIv0, mMax});
                 if (tMaskComp) {
-                    uint32_t mm = id();
                     emit(out, OpImageFetch, {tMaskVec4, mt, mImg, mc, ImageOpLod, cI0});
                     emit(out, OpCompositeExtract, {tMaskComp, mv, mt, 0});
-                    emit(out, OpUMod, {tMaskComp, mm, mv, cUMod});
-                    emit(out, OpINotEqual, {tBool, mk, mm, cUNot});
+                    emit(out, OpINotEqual, {tBool, mk, mv, cUNot});
                 } else {
                     emit(out, OpImageFetch, {V4, mt, mImg, mc, ImageOpLod, cI0});
                     emit(out, OpCompositeExtract, {tFloat, mv, mt, 0});
@@ -2714,7 +2705,7 @@ static inline void AddToEntryPoint(std::vector<uint32_t>& m, uint32_t var) {
 
 // sprite_cache= : the read variant of a sprite shader whose patched twin (Rule r) marks its pixels (seam_blend /
 // hole_fill). The game's own shader reads a copy that the spBake variant made, through nearest samplers: the colour
-// copy in place of the colour texture, the aux copy in place of the mask / depth texture at (r.maskSet, r.maskBinding).
+// copy in place of the colour texture, the aux copy in place of the mask / depth texture at (r.maskSet, 0).
 // g (see Rule::spBake) is the aux copy's .g; without a mask texture the colour copy's alpha, and the shader sees 1
 // where that is a mark. This adds the twin's mark tail at the colour store: an opaque pixel (alpha >= kOpaqueTol, as
 // the twin with Rule::opaqueTol) whose g is a mark stores it as its alpha; every other pixel stores a + 3/255 (1 - a)
@@ -2727,7 +2718,7 @@ static inline bool PatchSpriteRead(std::vector<uint32_t>& code, const Rule& r, b
     std::vector<Insn> ins = Parse(code);
     if (ins.empty()) return false;
     const bool masked = r.maskSet >= 0;
-    const uint32_t gSet = masked ? (uint32_t)r.maskSet : 0, gBinding = masked ? r.maskBinding : 0;
+    const uint32_t gSet = masked ? (uint32_t)r.maskSet : 0;
     uint32_t bound = code[3], tFloat = 0, tBool = 0, glsl = 0;
     size_t firstFunction = 0;
     int funcs = 0;
@@ -2738,7 +2729,7 @@ static inline bool PatchSpriteRead(std::vector<uint32_t>& code, const Rule& r, b
         if (i.op == OpTypeFloat && a[2] == 32) tFloat = a[1];
         if (i.op == OpTypeBool) tBool = a[1];
         if (i.op == OpDecorate && i.wc >= 4 && a[2] == DecDescriptorSet && a[3] == gSet) setVars.push_back(a[1]);
-        if (i.op == OpDecorate && i.wc >= 4 && a[2] == DecBinding && a[3] == gBinding) bindVars.push_back(a[1]);
+        if (i.op == OpDecorate && i.wc >= 4 && a[2] == DecBinding && a[3] == 0) bindVars.push_back(a[1]);
         if (i.op == OpFunction) {
             if (!firstFunction) firstFunction = i.pos;
             ++funcs;

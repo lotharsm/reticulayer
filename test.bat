@@ -303,9 +303,9 @@ call :has "#15 (from 1.25x, sharpen 1, soft 0.4)" "soft not in the config line"
 call :applied
 call :clean
 
-echo === upscale=15 + upscale_portraits=0 0.2 8x5 180x135 + upscale_text_atlas=8 1 (the 8x5 texture takes the portrait twin: no sharpen, soft 0.2, before the text rule)
-call :run upscale "upscale=15" "upscale_sharp=1" "upscale_soft=0.4" "upscale_text_atlas=8 1" "upscale_portraits=0 0.2 8x5 180x135"
-call :has ", portraits sharpen 0 soft 0.2 on 8x5 180x135)" "portraits not in the config line"
+echo === upscale=15 + upscale_portraits=0 0.2 8x5 + upscale_text_atlas=8 1 (the 8x5 texture takes the portrait twin: no sharpen, soft 0.2, before the text rule)
+call :run upscale "upscale=15" "upscale_sharp=1" "upscale_soft=0.4" "upscale_text_atlas=8 1" "upscale_portraits=0 0.2 8x5"
+call :has ", portraits sharpen 0 soft 0.2 on 8x5)" "portraits not in the config line"
 findstr /c:"premultiplied created, soft (" "%LOG%" | findstr /c:"upscale portraits:" >nul || (echo FAIL: no premultiplied portrait twin with soft& set FAIL=1)
 call :hasr "upscale portraits: P[0-9]* twin created" "no portrait pipeline twin"
 call :applied

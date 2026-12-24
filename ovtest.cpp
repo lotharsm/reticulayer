@@ -2741,28 +2741,20 @@ int main(int argc, char** argv) {
             float ar = 10.0f;
             if (sscanf_s(ab, "%u %f", &aw, &ar) != 2 || aw < 1 || ar <= 0) aw = 512, ar = 10.0f;
             fontAtlas = QW >= (int)aw && QW >= ar * QH;
-            // upscale_portraits=<sharpen> <soft> <WxH> ...: a listed size takes the portrait twin (before the text rule):
+            // upscale_portraits=<sharpen> <soft> <WxH>: that size takes the portrait twin (before the text rule):
             // the plain upscale with its own sharpen and soft
             char pb[256] = {};
             GetPrivateProfileStringA("test", "upscale_portraits", defs ? "0 0.4 180x135" : "", pb, sizeof pb, ini);
             float ps = 0, pf = 0;
-            int used = 0;
-            if (sscanf_s(pb, "%f %f%n", &ps, &pf, &used) == 2 && ps >= 0 && ps <= 4 && pf >= 0 && pf <= 1) {
-                const char* qp = pb + used;
-                unsigned w = 0, h = 0;
-                int n = 0, sizes = 0;
-                bool hit = false;
-                while (sizes < 8 && sscanf_s(qp, " %ux%u%n", &w, &h, &n) == 2 && w && h) {
-                    hit |= (int)w == QW && (int)h == QH;
-                    ++sizes;
-                    qp += n;
-                }
+            unsigned w = 0, h = 0;
+            if (sscanf_s(pb, "%f %f %ux%u", &ps, &pf, &w, &h) == 4 && ps >= 0 && ps <= 4 && pf >= 0 && pf <= 1) {
+                const bool hit = (int)w == QW && (int)h == QH;
                 if (hit) {
                     upSharp = ps, upSoft = pf;
                     fontAtlas = false;
                 }
                 printf("%-15s upscale_portraits: the %dx%d textures %s\n", "21 portrait", QW, QH,
-                       hit ? "take the portrait twin" : "are not listed: the other twins");
+                       hit ? "take the portrait twin" : "have another size: the other twins");
             }
         }
         if (fontAtlas)

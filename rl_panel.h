@@ -5,13 +5,6 @@
 // panel_scale=: rectangles and viewports of a pass redirected into a twin at scale q. At a fractional scale a rectangle's
 // edges are rounded to the nearest texel (so rectangles that meet still meet)
 static VkRect2D ScaleRect(VkRect2D r, uint32_t q) {
-    if (QWhole(q)) {
-        const uint32_t k = q / kQ;
-        r.offset.x *= (int32_t)k, r.offset.y *= (int32_t)k;
-        r.extent.width = r.extent.width > 0x7fffffffu / k ? 0x7fffffffu : r.extent.width * k;
-        r.extent.height = r.extent.height > 0x7fffffffu / k ? 0x7fffffffu : r.extent.height * k;
-        return r;
-    }
     const double s = q / (double)kQ;
     auto edge = [&](double v) { return (int64_t)llround(v * s); };
     const int64_t x0 = edge(r.offset.x), y0 = edge(r.offset.y);
@@ -22,7 +15,7 @@ static VkRect2D ScaleRect(VkRect2D r, uint32_t q) {
     return r;
 }
 static VkViewport ScaleViewport(VkViewport v, uint32_t q) {
-    const float s = QWhole(q) ? (float)(q / kQ) : QS(q);
+    const float s = QS(q);
     v.x *= s, v.y *= s, v.width *= s, v.height *= s;
     return v;
 }
@@ -35,9 +28,8 @@ static void RtTransfer(uint64_t img, const char* what) {
     if (t == g_rtImgs.end() || t->second.bad) return;
     ++g_rtTransfers;
     if (g_rtProblemLogged++ < 40)
-        g_deferLog.push_back(std::string("panel scale: ") + what + " I" + std::to_string(t->second.id) + " " +
-                             std::to_string(t->second.w) + "x" + std::to_string(t->second.h) +
-                             ", a panel with a twin: the transfer sees the 1x image");
+        Log("panel scale: %s I%d %ux%u, a panel with a twin: the transfer sees the 1x image", what, t->second.id, t->second.w,
+            t->second.h);
 }
 
 // panel_scale=: a transfer that reads a panel image whose twin was drawn (the game reads a picture back: the lot and
@@ -186,14 +178,12 @@ static RtImg* RtDepthRec(VkImage img) {
 
 // panel_scale=: a small framebuffer (not the screen's size, not a swapchain image) gets a twin at the UI scale k on the
 // same render pass, with a twin of each attachment; its passes are redirected there (vkCmdBeginRenderPass) and draws
-// that read its colour image read the twin (OnDraw). Called under g_st; returns a log line or "".
-static std::string MakeRtFb(DeviceData* dd, const VkFramebufferCreateInfo* ci, uint64_t fb) {
-    char b[256];
-    if (ci->flags || ci->layers != 1 || !ci->attachmentCount || ci->attachmentCount > 8) return "";
-    if (ci->width >= 1280 && ci->height >= 720) return "";
-    for (int i = 0; i < g_panelSkipN; ++i)
-        if (ci->width == g_panelSkipW[i] && ci->height == g_panelSkipH[i]) return "";
-    if (!ci->pAttachments) return "";
+// that read its colour image read the twin (OnDraw). Called under g_st.
+static void MakeRtFb(DeviceData* dd, const VkFramebufferCreateInfo* ci, uint64_t fb) {
+    if (ci->flags || ci->layers != 1 || !ci->attachmentCount || ci->attachmentCount > 8) return;
+    if (ci->width >= 1280 && ci->height >= 720) return;
+    if (ci->width == g_panelSkipW && ci->height == g_panelSkipH) return;
+    if (!ci->pAttachments) return;
     {
         FbCi& c = g_rtFbCi[fb];
         c.rp = (uint64_t)ci->renderPass, c.w = ci->width, c.h = ci->height;
@@ -205,7 +195,7 @@ static std::string MakeRtFb(DeviceData* dd, const VkFramebufferCreateInfo* ci, u
     for (uint32_t i = 0; i < ci->attachmentCount; ++i) {
         auto vit = g_views.find((uint64_t)ci->pAttachments[i]);
         auto iit = vit == g_views.end() ? g_images.end() : g_images.find(vit->second);
-        if (iit == g_images.end()) return "";
+        if (iit == g_images.end()) return;
         const ImageInfo& ii = iit->second;
         plain &= !ii.swapchain && ii.w == ci->width && ii.h == ci->height && ii.mips == 1 && ii.layers == 1 &&
                  ii.samples == VK_SAMPLE_COUNT_1_BIT && ii.tiling == VK_IMAGE_TILING_OPTIMAL &&
@@ -215,11 +205,11 @@ static std::string MakeRtFb(DeviceData* dd, const VkFramebufferCreateInfo* ci, u
         imgs.push_back(vit->second);
         infos.push_back(&ii);
     }
-    auto rit = g_rpInit.find((uint64_t)ci->renderPass);
+    auto rit = g_rpAtts.find((uint64_t)ci->renderPass);
     const uint32_t q = PanelQ();
     const char* why = !colour ? nullptr
                       : !plain ? "an attachment is NOT a plain 2D image of the framebuffer's size"
-                      : rit == g_rpInit.end() || rit->second.size() != ci->attachmentCount ? "render pass NOT known"
+                      : rit == g_rpAtts.end() || rit->second.size() != ci->attachmentCount ? "render pass NOT known"
                       : !q ? "no UI scale of 1.25x or more"
                            : nullptr;
     for (size_t i = 0; !why && i < imgs.size(); ++i) {
@@ -250,7 +240,7 @@ static std::string MakeRtFb(DeviceData* dd, const VkFramebufferCreateInfo* ci, u
             if (dd->CreateFramebuffer(dd->device, &fci, nullptr, &twin) != VK_SUCCESS) why = "framebuffer FAILED", twin = VK_NULL_HANDLE;
         }
     }
-    if (!colour) return "";
+    if (!colour) return;
     if (why) {
         // twins already made for these images (by other framebuffers) must not be read: this one draws into the originals
         // (not a shared depth twin: each pass clears it, see RtDepthShareable)
@@ -264,22 +254,20 @@ static std::string MakeRtFb(DeviceData* dd, const VkFramebufferCreateInfo* ci, u
         else if (strstr(why, "no UI scale") || strstr(why, "another scale"))
             g_rtStale = true;  // no scale yet, or twins at two scales: all are made again once the scale is known
         ++g_rtRefused;
-        if (g_rtProblemLogged++ >= 40) return "";
-        snprintf(b, sizeof b, "panel scale: %ux%u framebuffer (I%d) stays at 1x: %s%s", ci->width, ci->height,
-                 infos.empty() ? -1 : infos[0]->id, why,
-                 dropped ? " (twins of its images made before are no longer used)" : "");
-        return b;
+        if (g_rtProblemLogged++ < 40)
+            Log("panel scale: %ux%u framebuffer (I%d) stays at 1x: %s%s", ci->width, ci->height, infos.empty() ? -1 : infos[0]->id,
+                why, dropped ? " (twins of its images made before are no longer used)" : "");
+        return;
     }
     RtFb rf;
-    rf.fb = twin, rf.q = q, rf.w = ci->width, rf.h = ci->height, rf.imgs = imgs, rf.initLayouts = rit->second;
+    rf.fb = twin, rf.q = q, rf.w = ci->width, rf.h = ci->height, rf.imgs = imgs, rf.atts = rit->second;
     g_rtFbs[fb] = rf;
     if (g_rtCurQ && g_rtCurQ != q) g_rtStale = true;  // twins at two scales (a guess, then the scale measured)
     g_rtCurQ = q;
     ++g_rtMade;
-    if (g_rtLogged++ >= 40) return "";
-    snprintf(b, sizeof b, "panel scale: %ux%u framebuffer (I%d) gets a twin at %sx, %ux%u", ci->width, ci->height,
-             infos[0]->id, QStr(q).c_str(), QScaled(ci->width, q), QScaled(ci->height, q));
-    return b;
+    if (g_rtLogged++ < 40)
+        Log("panel scale: %ux%u framebuffer (I%d) gets a twin at %sx, %ux%u", ci->width, ci->height, infos[0]->id,
+            QStr(q).c_str(), QScaled(ci->width, q), QScaled(ci->height, q));
 }
 
 // The UI scale measured differs from the one the panel twins were made at (for 10 frames): every panel twin at another
@@ -288,7 +276,7 @@ static std::string MakeRtFb(DeviceData* dd, const VkFramebufferCreateInfo* ci, u
 // g_rtPrev, else the game image). A drawn twin whose framebuffer is gone gets no new one and stays: the game draws the
 // neighbourhood's house pictures once and destroys their framebuffers. Called under g_st, at the start of a primary
 // command buffer (outside any render pass).
-static void RescalePanels(DeviceData* dd, uint32_t q, std::vector<std::string>& lines) {
+static void RescalePanels(DeviceData* dd, uint32_t q) {
     auto keeps = [&](uint64_t img) {
         auto t = g_rtImgs.find(img);
         return t != g_rtImgs.end() && t->second.q == q && !t->second.bad;
@@ -330,8 +318,7 @@ static void RescalePanels(DeviceData* dd, uint32_t q, std::vector<std::string>& 
         ci.attachmentCount = (uint32_t)kv.second.views.size();
         ci.pAttachments = kv.second.views.data();
         ci.width = kv.second.w, ci.height = kv.second.h, ci.layers = 1;
-        std::string m = MakeRtFb(dd, &ci, kv.first);
-        if (!m.empty()) lines.push_back(m);
+        MakeRtFb(dd, &ci, kv.first);
         made += g_rtFbs.count(kv.first) ? 1 : 0;
     }
     for (auto it = g_rtPrev.begin(); it != g_rtPrev.end();) {  // no framebuffer left to make a new twin for
@@ -342,13 +329,10 @@ static void RescalePanels(DeviceData* dd, uint32_t q, std::vector<std::string>& 
         g_rtImgs[it->first] = it->second;
         it = g_rtPrev.erase(it);
     }
-    if (g_rtRescales <= 20) {
-        char b[200];
-        snprintf(b, sizeof b, "panel scale: UI scale %sx measured (twins were at %s%s): %d small framebuffers get twins at %sx",
-                 QStr(q).c_str(), old ? (QStr(old) + "x").c_str() : "none", mixed ? " and other scales, or missing" : "",
-                 made, QStr(q).c_str());
-        lines.push_back(b);
-    }
+    if (g_rtRescales <= 20)
+        Log("panel scale: UI scale %sx measured (twins were at %s%s): %d small framebuffers get twins at %sx",
+            QStr(q).c_str(), old ? (QStr(old) + "x").c_str() : "none", mixed ? " and other scales, or missing" : "", made,
+            QStr(q).c_str());
 }
 
 // the read side: the copy of a descriptor set in which views of drawn panel images read their twins (the game's
@@ -367,8 +351,7 @@ static VkDescriptorSet GetRtShadow(DeviceData* dd, uint64_t setHandle, SetInfo& 
         if (t->second.shared && !t->second.bad) {  // a shared depth holds another panel's: drawn at 1x from now on
             t->second.bad = true, ++g_rtBadN, ++g_rtDepthReads;
             if (g_rtProblemLogged++ < 40)
-                g_deferLog.push_back("panel scale: I" + std::to_string(t->second.id) +
-                                     ", a depth with a shared twin, is read by a shader: NOT scaled from now on");
+                Log("panel scale: I%d, a depth with a shared twin, is read by a shader: NOT scaled from now on", t->second.id);
         }
         if (t->second.bad) {  // read from the game image (drawn there since its twin was dropped)
             if (t->second.drawn) ++g_rtMissed;

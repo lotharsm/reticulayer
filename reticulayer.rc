@@ -1,5 +1,5 @@
 // The bundled outline font for the text redraw (Comic Relief regular), used when Comic Sans MS is not installed;
-// loaded from memory (textredraw.h, SetFontMemory).
+// loaded from memory (textredraw.h, OutlineFamily).
 COMIC_TTF RCDATA "fonts/ComicRelief-Regular.ttf"
 
 // The shapes of the UI pictures (uipictures.txt, packed by build.bat), read by picredraw.h (Pics).
