@@ -88,13 +88,14 @@ Everything is already switched on, and most players never need to change anythin
 
 | Setting | What happens when you set it to `0` |
 |---|---|
-| `enabled` | The picture improvements are off when the game starts. You can still switch them on with Ctrl+F11, except for the sharper small panels (clock, needs). The last three settings in this table keep working. |
+| `enabled` | The picture improvements are off when the game starts. You can still switch them on with Ctrl+F11, except for the sharper small panels (clock, needs). The last four settings in this table keep working. |
 | `ui_redraw` | The buttons and symbols of the control panel, the Buy catalog, the neighborhood and family screens and the message boxes are no longer drawn fresh. The same goes for the objects in the Buy and Build catalogs, the speech and thought bubbles, the little pictures in them, and the mouse pointers. Reticulayer makes the game's own pictures bigger instead, so they look a little softer. |
 | `res_1080_15x` | If you play at 1920x1080, buttons and text stay as small as the game normally shows them. |
 | `native_res` | The first time you play, the game starts at its own small size (1024x768) instead of the size of your screen. |
 | `fast_sprites` | The short pauses when you zoom become a little longer. |
+| `smooth_sims` | Sims and pets move in small jerks again, about 24 steps per second, as in the original game. |
 
-The last three change how the game itself works, but only while it is running: your game files stay untouched. If you
+The last four change how the game itself works, but only while it is running: your game files stay untouched. If you
 have a problem with the game, try turning these off first.
 
 ## Updating to a new version
@@ -157,8 +158,8 @@ themselves off, and the game still runs. To check, open the log file `reticulaye
 2. Remove Reticulayer (see [Uninstalling](#uninstalling)) and start the game again.
 3. If the game works now, Reticulayer is the cause. Please report it and add the log files.
 
-You can also help to find the cause: install Reticulayer again and turn off `res_1080_15x`, `native_res` and
-`fast_sprites` (see [Settings](#settings)) one after the other, to see which one makes the difference.
+You can also help to find the cause: install Reticulayer again and turn off `res_1080_15x`, `native_res`,
+`fast_sprites` and `smooth_sims` (see [Settings](#settings)) one after the other, to see which one makes the difference.
 
 ### Reporting a bug
 

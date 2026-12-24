@@ -969,7 +969,7 @@ static std::wstring SimsVersion(const wchar_t* exe) {
 
 static std::wstring GetEnv(const wchar_t* name);
 
-// the keys that change the game itself: res_1080_15x, fast_sprites and native_res
+// the keys that change the game itself: res_1080_15x, fast_sprites, smooth_sims and native_res
 template <class Say>
 static void GamePatches(const std::wstring& ini, Say say) {
     if (!GetPrivateProfileIntW(L"filter", L"res_1080_15x", 1, ini.c_str())) say(L"res_1080_15x: off (res_1080_15x=0)");
@@ -986,9 +986,10 @@ static void GamePatches(const std::wstring& ini, Say say) {
     g_fastPix = GetPrivateProfileIntW(L"filter", L"fast_sprites", 1, ini.c_str()) ? (GetPrivateProfileIntW(L"filter", L"fast_sprites_check", 0, ini.c_str()) ? 2 : 1) : 0;
     if (g_fastPix) say(L"fast_sprites: on (applied at the game's first display call)");
     else say(L"fast_sprites: off (fast_sprites=0)");
-    const int smooth = GetPrivateProfileIntW(L"filter", L"smooth_sims", 0, ini.c_str());
+    const int smooth = GetPrivateProfileIntW(L"filter", L"smooth_sims", 1, ini.c_str());
     g_smoothWant = smooth != 0, g_smoothLog = smooth == 2;
-    if (g_smoothWant) say(L"smooth_sims: on (test key; applied at the game's first display call)");
+    if (g_smoothWant) say(L"smooth_sims: on (applied at the game's first display call)");
+    else say(L"smooth_sims: off (smooth_sims=0)");
     if (GetPrivateProfileIntW(L"filter", L"enabled", 1, ini.c_str()) && GetPrivateProfileIntW(L"filter", L"ui_redraw", 1, ini.c_str())) {
         g_cursorSize = std::max(0, (int)GetPrivateProfileIntW(L"filter", L"cursor_size", 0, ini.c_str()));
         if (HookCursors()) say(L"mouse cursors: redrawn when the game loads them (ui_redraw)");

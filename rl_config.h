@@ -518,7 +518,7 @@ static const wchar_t kDefPortraits[] = L"0 0.4 180x135"; // family portraits: no
 
 // reticulayer.ini. In the game's [filter] section the layer reads only enabled (0: the override starts off and
 // panel_scale is off), ui_redraw, verbose_log (InitPaths, rl_core.h) and the debug keys; every feature runs as built in
-// above (the proxy reads its own keys, res_1080_15x, native_res and fast_sprites). The test harness
+// above (the proxy reads its own keys, res_1080_15x, native_res, fast_sprites and smooth_sims). The test harness
 // (RETICULAYER_FORCE=1 outside Sims.exe) reads a [test] section instead, where each feature has its key with its full
 // value (shader lists, strengths, debug values), defaults=0 makes missing keys off, and a missing key otherwise falls
 // back to the built-in value; with RETICULAYER_GAME_INI=1 the harness reads [filter] as the game does.

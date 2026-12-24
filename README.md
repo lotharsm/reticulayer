@@ -93,6 +93,9 @@ Enlarged three times.
   choose another size in the game's options, it stays that way.
 - **Smoother movement.** On a 4K screen, the game often shows only 30 pictures per second on lots. With Reticulayer and
   a gaming graphics card, it shows 60.
+- **Sims that move smoothly.** In the original game, Sims and pets move in small jerks: only 24 times per second, no
+  matter how fast your computer is. With Reticulayer, they move up to 60 times per second, and so do the things they
+  carry. The game itself doesn't run any faster. Cars still move as before.
 
 ## Install
 

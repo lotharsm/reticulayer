@@ -26,8 +26,9 @@ system's copy, and when it is loaded:
    full path of `reticulayer.dll`), then adds the manifest's folder to `VK_ADD_LAYER_PATH` and the layer to
    `VK_INSTANCE_LAYERS`, for this process only. Under Wine it also does the steps in [Wine / Proton](#wine--proton).
 5. It applies `res_1080_15x` (see [1920x1080 at 1.5x](#1920x1080-at-15x)), `native_res` (see
-   [The screen's resolution at first start](#the-screens-resolution-at-first-start)) and `fast_sprites`
-   (see [Faster sprite conversion](#faster-sprite-conversion-fast_sprites)), and hooks the loading of the mouse cursors
+   [The screen's resolution at first start](#the-screens-resolution-at-first-start)), `fast_sprites`
+   (see [Faster sprite conversion](#faster-sprite-conversion-fast_sprites)) and `smooth_sims`
+   (see [Smoother Sims](#smoother-sims-smooth_sims)), and hooks the loading of the mouse cursors
    (see [Mouse cursors](#mouse-cursors-ui_redraw)), with or without the layer.
 
 **Fallback name `version.dll`.** For when another mod already uses `msvfw32.dll`, the same file also works renamed to
@@ -465,7 +466,8 @@ numbers). Every mode's name must begin with its own size (`1024x768 (4:3)`), els
 compiles this code differently or moves the list keeps the feature; one that changes the mode entry itself, or the
 names, turns it off (the log says so).
 
-The other changes to the game (`native_res`'s fallback and `fast_sprites`) do patch its code. The Steam release's
+The other changes to the game (`native_res`'s fallback, `fast_sprites` and `smooth_sims`) do patch its code
+or, for `smooth_sims`, its class tables. The Steam release's
 `Sims.exe` is wrapped by Steam's DRM (a `.bind` section) and its code is decrypted only just before the game starts, so
 the proxy hooks `EnumDisplayDevicesA` and `EnumDisplaySettingsA` in its import table and patches at the first call of
 either (see [Finding the game's code](#finding-the-games-code)).
@@ -513,7 +515,7 @@ exactly once, otherwise that patch is left out and the log says why. On top of t
 - `fast_sprites`: the whole conversion (every offset `FastPix` reads, the pixel arithmetic, and that it writes only the
   output), the whole colour-key test and the thunk that calls it, and exactly one call of the conversion in all the
   code, followed by the caller popping the arguments (as `FastPix` needs).
-- `smooth_sims` (test key): the pose and draw functions of both animator classes, eight more places for the functions
+- `smooth_sims`: the pose and draw functions of both animator classes, eight more places for the functions
   and offsets relied on, and in `.rdata` the one class table each that holds those functions at their slots.
 - `native_res`: the name `1024x768 (4:3)` with its ending zero in `.rdata`, and the whole fallback function (a
   `push` of exactly that name's address, the call that makes the text, the return) in `.text`.
@@ -539,7 +541,7 @@ the values the proxy writes as the second line of `reticulayer_proxy.log`, plus 
 | `res_1080_15x` (proxy) | the import `EnumDisplayMonitors` and the mode list its callback fills | tested | tested |
 | `fast_sprites` (proxy) | the sprite conversion, the colour-key test and its thunk (`.text`) | tested | tested |
 | `native_res` (proxy) | the default mode name (`.rdata`) and the fallback that gives it (`.text`) | tested | tested |
-| `smooth_sims` (proxy, test key, off) | two animator classes, the skeleton and the tick clock (`.text`, `.rdata`) | tested | tested |
+| `smooth_sims` (proxy) | two animator classes, the skeleton and the tick clock (`.text`, `.rdata`) | tested | tested |
 | SimsModLoader call (proxy) | a `ret` byte in `.text`, the `winmm` import `timeGetTime` | tested | not tested |
 | mouse cursors (proxy) | the import `LoadCursorFromFileA` and the cursor files (by hash) | tested | not tested |
 | shader recognition (layer) | the 33 SPIR-V modules in `Sims.exe` (`known_shaders.h`) | tested | tested |
@@ -608,11 +610,11 @@ game's bytes. Measured at 4K on the Mayer lot (zooming across all levels):
 - 3 884 sprites, 19.3 million pixels: 0 pixels differ; 34 ms against the game's 341 ms.
 - Level changes paused 39-71 ms instead of 84-106 ms.
 
-## Smoother Sims (`smooth_sims`, test key)
+## Smoother Sims (`smooth_sims`)
 
-Off by default and not in the shipped ini; `smooth_sims=1` in `[filter]` turns it on. The game poses each Sim once per
-tick (42 ms at speed 1, about 24 a second) but draws up to 60 frames a second, each from the last tick's pose. With the
-key, every drawn frame shows a pose between the last two ticks (`proxy\smoothsims.h`):
+Key `smooth_sims`, applied by the proxy at the game's first display call; `smooth_sims=0` turns it off. The game poses
+each Sim once per tick (42 ms at speed 1, about 24 a second) but draws up to 60 frames a second, each from the last
+tick's pose. With the key, every drawn frame shows a pose between the last two ticks (`proxy\smoothsims.h`):
 
 - After an animator's pose function the proxy keeps its bones' positions and rotations and its place in the lot, for the
   last two ticks. The hooks are the pose (+0x50) and draw (+0x78) entries in the class tables of the two animator
@@ -646,7 +648,7 @@ a made-up animator.
 ## Settings
 
 `reticulayer.ini` sits next to `Sims.exe`. Every value a feature uses is built in (the `kDef...` constants in
-`rl_config.h`), and in the game every feature runs as built in. The game's `[filter]` section has five keys, each `0` or
+`rl_config.h`), and in the game every feature runs as built in. The game's `[filter]` section has six keys, each `0` or
 `1` (a missing key is `1`), and `verbose_log` (a missing key is `0`; `1`: every line in `reticulayer.log`, see
 [Logs](#logs)):
 
@@ -657,13 +659,13 @@ a made-up animator.
 | `res_1080_15x` | the proxy, at start | the 1920x1080 setting keeps the game's small 1x UI |
 | `native_res` | the proxy, at start | with no resolution saved, the game starts at 1024x768 |
 | `fast_sprites` | the proxy, at start | the game converts its sprite pixels itself |
+| `smooth_sims` | the proxy, at start | Sims and other objects with a skeleton move once per tick |
 
-The three proxy keys and `ui_redraw` (the import that loads the mouse cursors) are the only ones that change the game's
+The four proxy keys and `ui_redraw` (the import that loads the mouse cursors) are the only ones that change the game's
 own code or memory. Debug keys, off unless set to a number other than 0 and not in the shipped ini: `gpu_timing` (one
 frame's GPU time per draw kind and pass, every 3 s), `frame_stats` (frame rate and frame times once a second) and,
-read by the proxy, `smooth_sims` (see [Smoother Sims](#smoother-sims-smooth_sims-test-key)), `fast_sprites_check` (every
-sprite compared with the game's conversion) and `cursor_size` (the mouse
-cursors drawn at this size, 33 to 256).
+read by the proxy, `smooth_sims=2` (counters, see [Smoother Sims](#smoother-sims-smooth_sims)), `fast_sprites_check`
+(every sprite compared with the game's conversion) and `cursor_size` (the mouse cursors drawn at this size, 33 to 256).
 
 Ctrl+F11 (while a game window has the focus) switches every feature below except `panel_scale`, the three swapchain
 images, the proxy features and the debug keys. Ctrl+F9 logs the next frame's render passes and draws as `seq` lines.

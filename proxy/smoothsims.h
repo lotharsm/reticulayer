@@ -1,4 +1,4 @@
-// smooth_sims (test key, off by default): the Sims and the objects they carry move at the drawing rate.
+// smooth_sims (on by default): the Sims and the objects they carry move at the drawing rate.
 //
 // The game poses every Sim once per tick (about 24 a second at speed 1) but draws 60 frames a second, from the last
 // tick's pose. smooth_sims keeps each animator's last two tick poses and draws the blend of both, by how far the game's
