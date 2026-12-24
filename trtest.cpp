@@ -355,6 +355,13 @@ static bool CatalogCheck(const std::wstring& farPath, const wchar_t* bin, const 
     }
     printf("catalog: %d icons seen from direction 4 found the usual way -> %s\n", beds, beds >= 12 ? "ok" : "FAIL");
     every = every && beds >= 12;
+    // the folders searched as later packs
+    bool packs = true;
+    for (auto name : {L"ExpansionPack8", L"expansionpack9", L"ExpansionPack12"}) packs = packs && ct::Files::LaterPack(name);
+    for (auto name : {L"ExpansionPack", L"ExpansionPack7", L"ExpansionPack8 old", L"ExpansionPack-9", L"ExpansionShared"})
+        packs = packs && !ct::Files::LaterPack(name);
+    printf("catalog: folders of later packs -> %s\n", packs ? "ok" : "FAIL");
+    every = every && packs;
     // the game's own Downloads folder as if it held unknown objects, and The Sims: Seasons if it is installed
     const ULONGLONG t0 = GetTickCount64();
     int fit[2] = {}, all[2] = {};

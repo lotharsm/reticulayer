@@ -388,14 +388,14 @@ less: to 111 pixels at 3x. Nothing is invented and no picture is shipped. The co
 4. **Swap.** The result becomes the image's twin and is drawn as the other pictures' twins are, without the filter.
 
 Icons of downloaded objects and of the mod The Sims: Seasons are not in the list. For an unknown 74x37 image the layer
-reads the `.iff` and `.far` files under `GameData\UserObjects`, `Downloads` and `ExpansionPack8` (Seasons) once per
-session and looks for the icon there. It then tries the usual way (direction 16, else 4, as for beds; the whole
-object, centred, each state, shifts of up to one texel) and uses the result only if it matches the icon: a mean
-difference below 12 of 255 and no 5x5 patch off by 30 or more. Tried on the 122 icons that the game's own `Downloads`
-folder has, 67 pass; the others would keep the filter. Of the 231 icons of Seasons, 200 pass. Of the others, 20 belong
-to things that no catalog sells, 10 to objects whose pictures are hardly larger than the icon, and one (a wicker
-basket) differs too much. Seasons' badges on the icons are separate pictures drawn over them, so they do not get in
-the way.
+reads the `.iff` and `.far` files under `GameData\UserObjects`, `Downloads` and every `ExpansionPack<n>` folder with n
+of 8 (Seasons) or more, so also those of packs yet to come, once per session and looks for the icon there. It then tries
+the usual way (direction 16, else 4, as for beds; the whole object, centred, each state, shifts of up to one texel) and
+uses the result only if it matches the icon: a mean difference below 12 of 255 and no 5x5 patch off by 30 or more. Tried
+on the 122 icons that the game's own `Downloads` folder has, 67 pass; the others would keep the filter. Of the 231 icons
+of Seasons, 200 pass. Of the others, 20 belong to things that no catalog sells, 10 to objects whose pictures are hardly
+larger than the icon, and one (a wicker basket) differs too much. Seasons' badges on the icons are separate pictures
+drawn over them, so they do not get in the way.
 
 All of this runs on up to four threads of its own, below normal priority, which exist only while there is work: about
 5 ms per icon at 3x, about 35 ms for a page of 20. Until an icon is ready, the filter draws it. Those files are read

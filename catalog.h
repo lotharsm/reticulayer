@@ -3,8 +3,8 @@
 // An icon is a 74x37 BMP_ chunk in the object's file: two states of 37x37 texels side by side, normal and highlighted.
 // The game's makers got it by shrinking the object's pictures of the closest zoom. Those are in the same file, so this
 // does the same again with less shrinking. caticons.h says for each icon of the game which pictures make it and where
-// they lie (numbers only). Downloaded objects and those of The Sims: Seasons are tried the usual way (Usual) and kept
-// if they fit.
+// they lie (numbers only). Downloaded objects and those of later packs (The Sims: Seasons) are tried the usual way
+// (Usual) and kept if they fit.
 // Everything here runs on up to four threads of its own (Post), so the game never waits for it.
 //
 // An icon's line: its file (archive|file, or a loose file; |file: in the archive of the line above), the BMP_ chunk's
@@ -600,7 +600,7 @@ static bool Near(uint64_t a, uint64_t b) {
 }
 
 // The game's files, as a worker needs them: the directories of the archives read so far, the last file taken from them
-// (many objects share one), and the icons of downloaded objects and of Seasons.
+// (many objects share one), and the icons of downloaded objects and of later packs.
 struct Files {
     std::wstring game;  // the game's folder, with a \ at the end
     std::map<std::wstring, std::map<std::string, tr::FarEntry>> archives;
@@ -680,6 +680,21 @@ struct Files {
             if (i % 4 < 3 && abs(up[i] - src[i / 4 * 4 + (bgr ? i % 4 : 2 - i % 4)]) > 8) return false;
         return true;
     }
+    // whether a folder is a pack that caticons.h does not know: ExpansionPack8 (The Sims: Seasons) or a higher number
+    static bool LaterPack(const wchar_t* name) {
+        if (_wcsnicmp(name, L"ExpansionPack", 13) || !iswdigit(name[13])) return false;
+        wchar_t* end;
+        return wcstol(name + 13, &end, 10) > 7 && !*end;
+    }
+    void ListPacks() {
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW((game + L"ExpansionPack*").c_str(), &fd);
+        if (h == INVALID_HANDLE_VALUE) return;
+        do {
+            if (LaterPack(fd.cFileName)) List(std::wstring(fd.cFileName) + L"\\");
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
     // the files under a folder, into todo
     void List(const std::wstring& dir) {
         WIN32_FIND_DATAW fd;
@@ -732,12 +747,13 @@ static int Known(Files& files, const uint8_t* src, bool bgr, float sc, std::vect
     return 0;
 }
 
-// The same for the icons of downloaded objects and of The Sims: Seasons (ExpansionPack8), in the files read so far,
-// from the one with number next on; 0 = in none of them, and there are more to read (ReadNext, the last folder first).
+// The same for the icons of downloaded objects and of later packs, in the files read so far, from the one with number
+// next on; 0 = in none of them, and there are more to read (ReadNext, the last folder first).
 static int Own(Files& files, const uint8_t* src, bool bgr, float sc, std::vector<uint8_t>& px, std::string& note, size_t& next) {
     if (!files.listed) {
         files.listed = true;
-        for (auto dir : {L"ExpansionPack8\\", L"Downloads\\", L"GameData\\UserObjects\\"}) files.List(dir);
+        files.ListPacks();
+        for (auto dir : {L"Downloads\\", L"GameData\\UserObjects\\"}) files.List(dir);
     }
     const uint64_t sig = Signature(src, bgr);
     Image s;
@@ -751,7 +767,7 @@ static int Own(Files& files, const uint8_t* src, bool bgr, float sc, std::vector
         if (!Usual(files.Get(k.file), k.id, src, bgr, s, at)) return note += ": its pictures do not fit the icon", 2;
         return Mix(src, bgr, sc, std::move(s), at, false, px), 1;
     }
-    note = "not in the list, nor an icon of a downloaded or Seasons object";
+    note = "not in the list, nor an icon of a downloaded object or a later pack";
     return files.todo.empty() ? 2 : 0;
 }
 
