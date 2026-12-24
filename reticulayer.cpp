@@ -1,13 +1,15 @@
 // Reticulayer - a Vulkan layer for The Sims Legacy Collection.
 //
 // The layer is switched on by the msvfw32.dll proxy next to Sims.exe (proxy\reticulayer_proxy.cpp), which sets
-// VK_ADD_LAYER_PATH=<game> and VK_INSTANCE_LAYERS=VK_LAYER_reticulayer for the game process (and writes the
-// layer manifest there). The DLL sits next to Sims.exe and stays a pure pass-through in any other process.
+// VK_ADD_LAYER_PATH and VK_INSTANCE_LAYERS=VK_LAYER_reticulayer for the game process (and writes the layer
+// manifest to %LOCALAPPDATA%\Reticulayer). The DLL sits next to Sims.exe and stays a pure pass-through in any other
+// process.
 //
 // 1. Probe: it records which sampler (filter / address mode), which game shader (#00..#32, see
-//    known_shaders.h) and which texture sizes each draw uses, plus blits and image copies, and writes:
-//      reticulayer\reticulayer.log          events (instance, device, samplers, pipelines, swapchain)
-//      reticulayer\reticulayer_summary.txt  aggregated draw table, rewritten periodically and at exit
+//    known_shaders.h) and which texture sizes each draw uses, plus blits and image copies, and writes to
+//    %LOCALAPPDATA%\Reticulayer (rl_outdir.h):
+//      reticulayer.log          events (instance, device, samplers, pipelines, swapchain)
+//      reticulayer_summary.txt  aggregated draw table, rewritten periodically and at exit
 //
 // 2. Filter override (reticulayer.ini next to the DLL: [filter]: enabled; every feature runs with the built-in
 //    defaults kDef... (the test harness switches them in [test], see Ini); Ctrl+F11 toggles in game):

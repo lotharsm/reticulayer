@@ -71,7 +71,8 @@ all the way.
 
 1. Start the game once and close it again.
 2. Open the folder with the log files: paste `%LOCALAPPDATA%\Reticulayer` into the address bar of File Explorer and
-   press Enter. On Linux it is somewhere else, see [Where the log files are](#where-the-log-files-are).
+   press Enter. On Linux, and with version 0.9.4 or older, it is somewhere else: see
+   [Where the log files are](#where-the-log-files-are).
 3. Open `reticulayer.log` with a text editor such as Notepad.
 4. Near the end, look for a line that starts with `Reticulayer` and ends with `filter override ON (Ctrl+F11 toggles)`.
    If this line also says `all 33 game shaders recognised`, everything works.
@@ -168,8 +169,9 @@ Reticulayer keeps its log files in your own user folder, not in the game folder:
 - **Linux:** `steamapps/compatdata/3314060/pfx/drive_c/users/steamuser/AppData/Local/Reticulayer`, in the Steam library
   where the game is installed.
 
-Up to version 0.9.4 they were in the folder `reticulayer` in the game folder. You can delete that old folder, and the
-file `VkLayer_reticulayer.json` next to `Sims.exe`: Reticulayer no longer uses them.
+Version 0.9.4 and older keep them in the folder `reticulayer` in the game folder. Only if the game can't write
+there, as with the EA app, they are in your user folder too. After an update to a newer version you can delete that old
+folder, and the file `VkLayer_reticulayer.json` next to `Sims.exe`: Reticulayer no longer uses them.
 
 ### Reporting a bug
 

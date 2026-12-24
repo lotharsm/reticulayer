@@ -22,11 +22,11 @@
 // loader ignores VK_ADD_LAYER_PATH and finds layers only through HKLM. There the proxy also
 //   - writes HKLM\SOFTWARE\Khronos\Vulkan\ExplicitLayers: <manifest path> = 0 (REG_DWORD; the 32-bit view, in the
 //     game's own Wine prefix; only when it is not already there),
-//   - unpacks the official loader from <game>\reticulayer-wine-addon.dll to <game>\reticulayer\vulkan-1.dll (only when
+//   - unpacks the official loader from <game>\reticulayer-wine-addon.dll to vulkan-1.dll in the log folder (only when
 //     that file differs) and loads it by its full path, so that the game's later LoadLibrary("vulkan-1.dll") gets that
 //     module instead of Wine's (needs vulkan-1=n,b in WINEDLLOVERRIDES, or Wine 11 loads its own anyway; logged),
 //   - logs the registered Vulkan drivers, sets VK_LOADER_DEBUG=error,warn,layer and copies the loader's messages
-//     (OutputDebugString) to <game>\reticulayer\vulkan_loader.log (overwritten each start, at most 1 MiB).
+//     (OutputDebugString) to vulkan_loader.log in the log folder (overwritten each start, at most 1 MiB).
 //
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX

@@ -725,6 +725,8 @@ The layer and the proxy write into `%LOCALAPPDATA%\Reticulayer` (under Proton in
 | `reticulayer_proxy.log` | what the proxy did. Rewritten at each start. |
 | `vulkan_loader.log` | Wine / Proton only: the Vulkan loader's messages. Rewritten at each start, at most 1 MiB. |
 | `vulkan-1.dll` | Wine / Proton only: the official Vulkan loader, unpacked from `reticulayer-wine-addon.dll`. Rewritten only when it differs. |
+| `VkLayer_reticulayer.json` | the layer manifest, written by the proxy. Rewritten only when it differs. |
+| `shader_uNN.spv` | shader modules created in the game's process that are not among the game's 33 known ones. |
 
 ## Wine / Proton
 
