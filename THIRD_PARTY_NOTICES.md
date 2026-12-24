@@ -29,9 +29,12 @@ THE SOFTWARE.
 
 ## Vulkan headers
 
-Vulkan is the technology the game uses to talk to the graphics card. The files in `include/vulkan/` are needed to build
-Reticulayer. They come from the Khronos Group and are unchanged: Copyright 2015-2022 The Khronos Group Inc., Apache
-License 2.0 (SPDX-License-Identifier: Apache-2.0). The full text is in `include/vulkan/LICENSE.txt`.
+Vulkan is the technology the game uses to talk to the graphics card. Its header files are needed to build Reticulayer.
+They come unchanged from the Khronos Group (https://github.com/KhronosGroup/Vulkan-Headers) and are linked into
+`vendor/vulkan-headers` as a git submodule: Copyright 2014-2026 The Khronos Group Inc.; one of the files
+(`vk_layer.h`) also Copyright 2015-2023 Valve Corporation and LunarG, Inc. The files used here are under the Apache
+License 2.0 or the MIT License, whichever you prefer (SPDX-License-Identifier: Apache-2.0 OR MIT). The full texts
+are in `vendor/vulkan-headers/LICENSES/`.
 
 ## Vulkan loader
 

@@ -771,11 +771,17 @@ with the C runtime from Windows' `ucrtbase.dll`, so nothing has to be installed 
 Visual Studio with the C++ x86 tools through `vswhere.exe` and calls its `vcvars32.bat`; run from an x86 developer
 command prompt, it uses that one.
 
+The Vulkan headers are the git submodule `vendor\vulkan-headers` (https://github.com/KhronosGroup/Vulkan-Headers, branch
+`main`). `build.bat` fetches it if the clone came without it; the source as a zip file from GitHub lacks it. To move to
+the newest headers, run `git submodule update --remote vendor/vulkan-headers`, build, test, and commit the new state.
+After a pull or checkout that moves the headers, `git submodule update vendor/vulkan-headers` brings the folder up to
+date (`build.bat` only fetches it when it is missing).
+
 The layer is one translation unit: `reticulayer.cpp` holds the Vulkan hooks and includes the rest.
 
 | File | Part |
 |---|---|
-| `rl_layer.h` | the loader interface and dispatch tables |
+| `rl_layer.h` | the dispatch tables |
 | `rl_outdir.h` | the folder for logs (also included by the proxy) |
 | `rl_core.h` | logging, the recorded state, names and shared helpers |
 | `rl_config.h` | `reticulayer.ini`, the built-in defaults, each feature's state |

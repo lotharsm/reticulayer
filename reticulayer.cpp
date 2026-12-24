@@ -34,6 +34,7 @@
 #pragma comment(lib, "user32.lib")
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan_core.h>
+#include <vulkan/vk_layer.h>
 
 #include <algorithm>
 #include <cstdarg>

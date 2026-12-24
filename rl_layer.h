@@ -1,65 +1,6 @@
-// rl_layer.h: the loader interface and the dispatch tables.
+// rl_layer.h: the dispatch tables.
 // Part of reticulayer.cpp's one translation unit, included there only.
 #pragma once
-
-// ---------------------------------------------------------------------------------------------
-// Loader <-> layer interface (Vulkan-Loader docs, LoaderLayerInterface.md). Declared here so the
-// build needs only the core headers.
-// ---------------------------------------------------------------------------------------------
-typedef enum VkLayerFunction_ {
-    VK_LAYER_LINK_INFO = 0,
-    VK_LOADER_DATA_CALLBACK = 1,
-    VK_LOADER_LAYER_CREATE_DEVICE_CALLBACK = 2,
-    VK_LOADER_FEATURES = 3,
-} VkLayerFunction;
-
-typedef PFN_vkVoidFunction(VKAPI_PTR* PFN_GetPhysicalDeviceProcAddr)(VkInstance, const char*);
-
-typedef struct VkLayerInstanceLink_ {
-    struct VkLayerInstanceLink_* pNext;
-    PFN_vkGetInstanceProcAddr pfnNextGetInstanceProcAddr;
-    PFN_GetPhysicalDeviceProcAddr pfnNextGetPhysicalDeviceProcAddr;
-} VkLayerInstanceLink;
-
-typedef struct VkLayerInstanceCreateInfo {
-    VkStructureType sType;  // VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO
-    const void* pNext;
-    VkLayerFunction function;
-    union {
-        VkLayerInstanceLink* pLayerInfo;
-        void* other[2];
-    } u;
-} VkLayerInstanceCreateInfo;
-
-typedef struct VkLayerDeviceLink_ {
-    struct VkLayerDeviceLink_* pNext;
-    PFN_vkGetInstanceProcAddr pfnNextGetInstanceProcAddr;
-    PFN_vkGetDeviceProcAddr pfnNextGetDeviceProcAddr;
-} VkLayerDeviceLink;
-
-typedef struct VkLayerDeviceCreateInfo {
-    VkStructureType sType;  // VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO
-    const void* pNext;
-    VkLayerFunction function;
-    union {
-        VkLayerDeviceLink* pLayerInfo;
-        void* other;
-    } u;
-} VkLayerDeviceCreateInfo;
-
-typedef enum VkNegotiateLayerStructType {
-    LAYER_NEGOTIATE_UNINTIALIZED = 0,
-    LAYER_NEGOTIATE_INTERFACE_STRUCT = 1,
-} VkNegotiateLayerStructType;
-
-typedef struct VkNegotiateLayerInterface {
-    VkNegotiateLayerStructType sType;
-    void* pNext;
-    uint32_t loaderLayerInterfaceVersion;
-    PFN_vkGetInstanceProcAddr pfnGetInstanceProcAddr;
-    PFN_vkGetDeviceProcAddr pfnGetDeviceProcAddr;
-    PFN_GetPhysicalDeviceProcAddr pfnGetPhysicalDeviceProcAddr;
-} VkNegotiateLayerInterface;
 
 // ---------------------------------------------------------------------------------------------
 // Dispatch
