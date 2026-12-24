@@ -70,8 +70,8 @@ all the way.
 **Still not sure?** Reticulayer writes down what it does in a text file, the log file:
 
 1. Start the game once and close it again.
-2. Open the folder `reticulayer` in the game folder. If the game is installed under `C:\Program Files`, as with the EA
-   app, open `%LOCALAPPDATA%\Reticulayer` instead: paste this into the address bar of File Explorer and press Enter.
+2. Open the folder with the log files: paste `%LOCALAPPDATA%\Reticulayer` into the address bar of File Explorer and
+   press Enter. On Linux it is somewhere else, see [Where the log files are](#where-the-log-files-are).
 3. Open `reticulayer.log` with a text editor such as Notepad.
 4. Near the end, look for a line that starts with `Reticulayer` and ends with `filter override ON (Ctrl+F11 toggles)`.
    If this line also says `all 33 game shaders recognised`, everything works.
@@ -121,11 +121,10 @@ Close the game and delete these from the game folder:
 
 - `msvfw32.dll` (or `version.dll`, if you renamed it because of another mod)
 - `reticulayer.dll`, `reticulayer.ini`, and on Linux `reticulayer-wine-addon.dll`
-- `VkLayer_reticulayer.json` (Reticulayer creates this file by itself)
-- the `reticulayer` folder (the log files)
+- from versions up to 0.9.4, if you find them there: the file `VkLayer_reticulayer.json` and the folder `reticulayer`
 
-**EA app, or if the game is installed under `C:\Program Files`:** the last two are in another place. Paste
-`%LOCALAPPDATA%` into the address bar of File Explorer, press Enter and delete the folder `Reticulayer` there.
+Then paste `%LOCALAPPDATA%` into the address bar of File Explorer, press Enter and delete the folder `Reticulayer` there
+(on Linux, see [Where the log files are](#where-the-log-files-are)). It holds the log files.
 
 **Linux:** also remove the launch options. One small entry stays behind in the settings that Proton keeps for the game.
 It does nothing once the files are gone.
@@ -140,7 +139,7 @@ The game is then as it was before. If anything looks wrong in your saved games, 
 - Check that `msvfw32.dll` and `reticulayer.dll` are in the game folder, next to `Sims.exe`.
 - Press **Ctrl+F11** in the game. The picture improvements may be switched off. If that helps, also check the setting
   `enabled` in `reticulayer.ini`.
-- Look for a folder named `reticulayer` in the game folder (EA app: `%LOCALAPPDATA%\Reticulayer`). If it isn't there,
+- Look for the folder with the log files (see [Where the log files are](#where-the-log-files-are)). If it isn't there,
   Reticulayer did not start at all. Copy the files again.
 - **Linux:** check that the launch options are exactly as in [step 4](#4-copy-the-files). Both parts, `msvfw32=n,b` and
   `vulkan-1=n,b`, are needed.
@@ -161,6 +160,17 @@ themselves off, and the game still runs. To check, open the log file `reticulaye
 You can also help to find the cause: install Reticulayer again and turn off `res_1080_15x`, `native_res`,
 `fast_sprites` and `smooth_sims` (see [Settings](#settings)) one after the other, to see which one makes the difference.
 
+### Where the log files are
+
+Reticulayer keeps its log files in your own user folder, not in the game folder:
+
+- **Windows:** `%LOCALAPPDATA%\Reticulayer`. Paste this into the address bar of File Explorer and press Enter.
+- **Linux:** `steamapps/compatdata/3314060/pfx/drive_c/users/steamuser/AppData/Local/Reticulayer`, in the Steam library
+  where the game is installed.
+
+Up to version 0.9.4 they were in the folder `reticulayer` in the game folder. You can delete that old folder, and the
+file `VkLayer_reticulayer.json` next to `Sims.exe`: Reticulayer no longer uses them.
+
 ### Reporting a bug
 
 Go to the [GitHub page](https://github.com/lotharsm/reticulayer/issues), click **New issue** (you need a free GitHub
@@ -169,15 +179,14 @@ account) and write down:
 - which version of Reticulayer you use (it is in the name of the zip file);
 - what you saw and what you were doing, with a screenshot if you can.
 
-Please also add the log files. They are in the folder `reticulayer` in the game folder (EA app:
-`%LOCALAPPDATA%\Reticulayer`):
+Please also add the log files (see [Where the log files are](#where-the-log-files-are)):
 
 - `reticulayer_proxy.log`
 - `reticulayer.log`
 - on Linux also `vulkan_loader.log`
 
-The log files contain the name of your game folder, which may include your user name. If you don't want others to see
-it, open the files in a text editor and remove it.
+The log files contain the names of folders on your computer, and with them usually your user name. If you don't want
+others to see it, open the files in a text editor and remove it.
 
 If you are asked for a longer log, change the line `;verbose_log=0` in `reticulayer.ini` to `verbose_log=1` and
 play until the problem happens. Change it back afterwards, because this file gets big quickly.

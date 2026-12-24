@@ -1,6 +1,6 @@
 // ratest.cpp: the proxy's code patches (reticulayer_proxy.cpp): fast_sprites' check against the game's conversion, with
 // a stand-in for it; the search for the patched code, on made-up code; res_1080_15x on a made-up mode list; native_res
-// (its names, and both steps on this program itself); the output folder and manifest for a read-only game folder; the import slot in
+// (its names, and both steps on this program itself); the output folder and manifest; the import slot in
 // the original import table (EA's copy protection); the mouse cursors (cursors.h), with the game's files;
 // smooth_sims (smoothsims.h) on a made-up animator.
 // Built by build.bat, run by test.bat.
@@ -296,8 +296,9 @@ static bool NativeTest() {
     return namesOk && ok;
 }
 
-// A read-only game folder (here: this program's path, where no folder can be made) sends the logs to
-// %LOCALAPPDATA%\Reticulayer (here: a folder next to this program); that manifest has the layer's full path, escaped
+// The logs go to %LOCALAPPDATA%\Reticulayer (here: a folder next to this program) although the game folder (here: this
+// program's) is writable, and to <game>\reticulayer without that variable; the manifest has the layer's full path,
+// escaped
 static bool OutDirTest() {
     wchar_t self[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, self, MAX_PATH);
@@ -305,14 +306,16 @@ static bool OutDirTest() {
     dir.resize(dir.find_last_of(L'\\'));
     SetEnvironmentVariableW(L"LOCALAPPDATA", (dir + L"\\outdir-test").c_str());
     CreateDirectoryW((dir + L"\\outdir-test").c_str(), nullptr);
+    const std::wstring want = dir + L"\\outdir-test\\Reticulayer";
+    const bool local = OutDir(dir) == want && OutDir(dir) == want;  // made, then found
+    SetEnvironmentVariableW(L"LOCALAPPDATA", nullptr);
     const bool own = OutDir(dir) == dir + L"\\reticulayer";
-    const bool alt = OutDir(self) == dir + L"\\outdir-test\\Reticulayer";
     const std::string m = ManifestFor(L"C:\\Program Files\\EA Games\\The Sims \u00c4\\reticulayer.dll");
     const bool man = m.find("\"library_path\": \"C:\\\\Program Files\\\\EA Games\\\\The Sims \xc3\x84\\\\reticulayer.dll\",") !=
                      std::string::npos && m.find("reticulayer.dll") == m.rfind("reticulayer.dll");
-    printf("output folder: writable game folder %s, read-only game folder %s, full-path manifest %s\n", own ? "OK" : "FAILED",
-           alt ? "OK" : "FAILED", man ? "OK" : "FAILED");
-    return own && alt && man;
+    printf("output folder: %%LOCALAPPDATA%% %s, without it the game folder %s, manifest %s\n", local ? "OK" : "FAILED",
+           own ? "OK" : "FAILED", man ? "OK" : "FAILED");
+    return local && own && man;
 }
 
 // EA's copy protection: the import slot found in the original table (this program's own, in .rdata) is the one the

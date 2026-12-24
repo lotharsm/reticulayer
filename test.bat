@@ -12,8 +12,10 @@ if not defined SIMS_EXE set SIMS_EXE=..\Sims.exe
 if not exist test\shader_15.spv out\ovtest.exe extract "%SIMS_EXE%" test || (echo The tests need the game's shaders: set SIMS_EXE to the Sims.exe of The Sims Legacy Collection& exit /b 1)
 set M=%~dp0out\test-layer
 set INI=%M%\reticulayer.ini
-set LOG=%M%\reticulayer\reticulayer.log
-set SUM=%M%\reticulayer\reticulayer_summary.txt
+rem the layer writes to %LOCALAPPDATA%\Reticulayer: here a folder of the test's own
+set LOCALAPPDATA=%M%
+set LOG=%M%\Reticulayer\reticulayer.log
+set SUM=%M%\Reticulayer\reticulayer_summary.txt
 if not exist "%M%" mkdir "%M%"
 rem clear this suite's dumps and failure copies from an earlier run (a stale *-fail-*.txt would look like a current failure)
 del /q "%M%\pprep-fail-*.txt" "%M%\cmask-fail-*.txt" "%M%\offskip-fail-*.txt" "%M%\ptile-fail-*.txt" "%M%\skipe-fail-*.txt" "%M%\os-*.bin*" "%M%\pt-*.bin" 2>nul
@@ -524,7 +526,7 @@ rmdir "%M%\UIGraphics" "%M%\GameData"
 :nopics
 echo === the text redraw with the installed Comic Sans MS (skipped where it is not installed)
 if exist "..\UIGraphics\UIGraphics.far" (out\trtest.exe "..\UIGraphics\UIGraphics.far" selftest-installed || set FAIL=1) else echo skipped: no UIGraphics.far
-echo === proxy code patches: the fast_sprites check against the game's sprite conversion; the search for the patched code; res_1080_15x on a made-up mode list; native_res; the output folder for a read-only game folder; the original import table; the mouse cursors; smooth_sims on a made-up animator
+echo === proxy code patches: the fast_sprites check against the game's sprite conversion; the search for the patched code; res_1080_15x on a made-up mode list; native_res; the output folder; the original import table; the mouse cursors; smooth_sims on a made-up animator
 out\ratest.exe || set FAIL=1
 
 if %FAIL%==1 (echo TESTS FAILED& exit /b 1)

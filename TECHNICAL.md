@@ -15,16 +15,17 @@ system's copy, and when it is loaded:
 
 1. In any process other than the `Sims.exe` in its own folder, it does nothing more. If another copy of the proxy has
    already done the steps below in this process, neither does this one (see the fallback name below).
-2. It creates `reticulayer\` next to `Sims.exe` and writes what it does to `reticulayer\reticulayer_proxy.log`. If the
-   game cannot write there (installed under `C:\Program Files`, as the EA app does: the game runs as a normal user, who
-   may only read there), it uses `%LOCALAPPDATA%\Reticulayer` instead (`rl_outdir.h`; the layer picks its folder the
-   same way).
+2. It creates `%LOCALAPPDATA%\Reticulayer` and writes what it does to `reticulayer_proxy.log` there. Everything the
+   proxy and the layer write goes to this folder, nothing to the game folder, wherever the game is installed
+   (`rl_outdir.h`, shared by both). Only if that folder cannot be made, for example because the variable is not set,
+   they use `reticulayer\` next to `Sims.exe`.
 3. With `DISABLE_RETICULAYER=1` set, it stops here.
-4. If `reticulayer.dll` is there, it writes the layer manifest `VkLayer_reticulayer.json` next to `Sims.exe` (only
-   when its content differs; the manifest points at `.\reticulayer.dll` and names `DISABLE_RETICULAYER=1` as its
-   disable variable; if the game folder is read-only, it writes it to the folder of step 2 instead, pointing at the
-   full path of `reticulayer.dll`), then adds the manifest's folder to `VK_ADD_LAYER_PATH` and the layer to
-   `VK_INSTANCE_LAYERS`, for this process only. Under Wine it also does the steps in [Wine / Proton](#wine--proton).
+4. If `reticulayer.dll` is there, it writes the layer manifest `VkLayer_reticulayer.json` to the folder of step 2 (only
+   when its content differs; the manifest holds the full path of `reticulayer.dll` and names `DISABLE_RETICULAYER=1` as
+   its disable variable; two installs of the game share it, each start writes its own path), then adds the manifest
+   and its folder to `VK_ADD_LAYER_PATH` and the layer to `VK_INSTANCE_LAYERS`, for this process only. The file is named
+   itself because the loader (1.3.250) finds nothing in a folder whose path has letters outside ASCII, as with a user
+   name with an umlaut. Under Wine it also does the steps in [Wine / Proton](#wine--proton).
 5. It applies `res_1080_15x` (see [1920x1080 at 1.5x](#1920x1080-at-15x)), `native_res` (see
    [The screen's resolution at first start](#the-screens-resolution-at-first-start)), `fast_sprites`
    (see [Faster sprite conversion](#faster-sprite-conversion-fast_sprites)) and `smooth_sims`
@@ -547,8 +548,7 @@ the values the proxy writes as the second line of `reticulayer_proxy.log`, plus 
 | shader recognition (layer) | the 33 SPIR-V modules in `Sims.exe` (`known_shaders.h`) | tested | tested |
 
 On build B the patches' import hooks are found through the game's original import table (EA's copy protection fills
-the table late), and the logs and the layer manifest go to `%LOCALAPPDATA%\Reticulayer` (the game folder under
-`C:\Program Files` is read-only for the game).
+the table late).
 
 Under Wine / Proton the same `Sims.exe` runs; the table holds for it as far as the proxy's log shows the same lines.
 A newly tested build gets its own row in the first table and its own column in the second; a part that is not found
@@ -715,8 +715,8 @@ Ctrl+F11 works only while at least one of `smooth`, `edge_aa` and `upscale` is o
 
 ## Logs
 
-The layer writes into `reticulayer\` next to `Sims.exe`, or into `%LOCALAPPDATA%\Reticulayer` where the game cannot
-write in its own folder:
+The layer and the proxy write into `%LOCALAPPDATA%\Reticulayer` (under Proton in the game's prefix,
+`compatdata/3314060/pfx/drive_c/users/steamuser/AppData/Local/Reticulayer`):
 
 | File | Content |
 |---|---|
@@ -743,11 +743,11 @@ exports `wine_get_version`, the proxy therefore also:
 
 - writes `HKLM\SOFTWARE\Khronos\Vulkan\ExplicitLayers`, value `<path of VkLayer_reticulayer.json>` = 0 (`REG_DWORD`,
   32-bit view, in the game's prefix), unless it is already there;
-- unpacks the official 32-bit loader from `reticulayer-wine-addon.dll` to `reticulayer\vulkan-1.dll` (only when that
-  file differs) and loads it by its full path, so that the game's later load of `vulkan-1.dll` gets that module instead
-  of Wine's (modules are matched by name, so the file must be called `vulkan-1.dll`);
+- unpacks the official 32-bit loader from `reticulayer-wine-addon.dll` to `vulkan-1.dll` in the log folder (only when
+  that file differs) and loads it by its full path, so that the game's later load of `vulkan-1.dll` gets that module
+  instead of Wine's (modules are matched by name, so the file must be called `vulkan-1.dll`);
 - logs the Vulkan drivers registered in the prefix, sets `VK_LOADER_DEBUG=error,warn,layer` and copies the loader's
-  messages to `reticulayer\vulkan_loader.log`.
+  messages to `vulkan_loader.log`.
 
 `reticulayer-wine-addon.dll` has no code: it carries `vendor\vulkan-loader\vulkan-1.dll`, the Khronos Vulkan loader
 1.3.250.0 for 32-bit Windows, unchanged (so its signature still holds), and its licence as resources

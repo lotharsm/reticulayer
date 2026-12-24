@@ -4,19 +4,18 @@
 // folder before the game's own code runs (and long before the game loads vulkan-1.dll). This file works under both
 // names: msvfw32.dll is the default, version.dll the fallback for when another mod already uses msvfw32.dll (and the
 // other way round). DllMain then sets the Vulkan loader's environment variables for this process:
-//   VK_ADD_LAYER_PATH  = <game>;...                 (the layer manifest's folder, see below)
+//   VK_ADD_LAYER_PATH  = <manifest>;<its folder>;...   (the layer manifest, see below)
 //   VK_INSTANCE_LAYERS = ...;VK_LAYER_reticulayer  (enables it like an application-requested layer)
 // The Vulkan loader only finds layers through manifest files, so the manifest is part of this DLL: each start
-// writes it to <game>\VkLayer_reticulayer.json (only when its content differs), pointing at .\reticulayer.dll,
-// i.e. <game>\reticulayer.dll. Nothing to install besides the two DLLs and reticulayer.ini, all next to Sims.exe
-// (under Wine / Proton also reticulayer-wine-addon.dll, see below). Where the game cannot write in its folder
-// (installed under Program Files), the manifest goes to %LOCALAPPDATA%\Reticulayer with the layer's full path, and so
-// do the logs of both DLLs (rl_outdir.h).
+// writes it to %LOCALAPPDATA%\Reticulayer\VkLayer_reticulayer.json (only when its content differs), with the full path
+// of <game>\reticulayer.dll. The logs of both DLLs go there too (rl_outdir.h); nothing is written into the game folder.
+// Nothing to install besides the two DLLs and reticulayer.ini, all next to Sims.exe (under Wine / Proton also
+// reticulayer-wine-addon.dll, see below).
 // The file exports the functions of both DLLs, each forwarded to its own system DLL, whatever name it has. Installed
 // under both names, only the first copy loaded does anything; the other only forwards.
 //
 // It only does this inside <folder of this DLL>\Sims.exe, and not when DISABLE_RETICULAYER=1. It writes
-// what it did to <game>\reticulayer\reticulayer_proxy.log (overwritten each start).
+// what it did to reticulayer_proxy.log in that folder (overwritten each start).
 //
 // Under Wine / Proton (ntdll exports wine_get_version; nothing of this runs on Windows) two things stand in the way:
 // Wine's own vulkan-1.dll loads no Windows layers, and the game runs elevated (integrity 0x3000), so the official
@@ -49,14 +48,14 @@
 #define LAYER_JSON L"VkLayer_reticulayer.json"
 #define LAYER_DLL L"reticulayer.dll"
 
-// The layer manifest; library_path is relative to the manifest's folder.
+// The layer manifest; ManifestFor puts the layer's full path in for DLL_PATH.
 static const char kManifest[] =
     "{\n"
     "    \"file_format_version\": \"1.1.2\",\n"
     "    \"layer\": {\n"
     "        \"name\": \"VK_LAYER_reticulayer\",\n"
     "        \"type\": \"GLOBAL\",\n"
-    "        \"library_path\": \".\\\\reticulayer.dll\",\n"
+    "        \"library_path\": \"DLL_PATH\",\n"
     "        \"api_version\": \"1.3.231\",\n"
     "        \"implementation_version\": \"3\",\n"
     "        \"description\": \"Reticulayer: filter override for The Sims Legacy Collection (reticulayer.ini); written by the Reticulayer proxy\",\n"
@@ -64,14 +63,13 @@ static const char kManifest[] =
     "    }\n"
     "}\n";
 
-// The manifest for another folder than the game's: library_path = the full path of dll (UTF-8, JSON-escaped).
+// The manifest for the layer dll (its full path, written as UTF-8, JSON-escaped).
 static std::string ManifestFor(const std::wstring& dll) {
     std::string m = kManifest, path;
     char u[MAX_PATH * 6];
     const int n = WideCharToMultiByte(CP_UTF8, 0, dll.c_str(), (int)dll.size(), u, sizeof u, nullptr, nullptr);
     for (int i = 0; i < n; ++i) path += u[i] == '\\' ? std::string("\\\\") : std::string(1, u[i]);
-    const std::string rel = ".\\\\reticulayer.dll";
-    return m.replace(m.find(rel), rel.size(), path);
+    return m.replace(m.find("DLL_PATH"), 8, path);
 }
 
 // Writes data to path unless the file already holds exactly that. Returns false if it could not.
@@ -1075,24 +1073,20 @@ static void Activate(HMODULE self) {
     say(L"Reticulayer proxy " TEXT(RL_VERSION) L" %ls %04d-%02d-%02d %02d:%02d:%02d in %ls", buf + dir.size() + 1, st.wYear, st.wMonth,
         st.wDay, st.wHour, st.wMinute, st.wSecond, exe);
     say(L"%ls", SimsVersion(exe).c_str());
-    if (outDir != dir + L"\\reticulayer") say(L"the game folder is read-only: logs in %ls", outDir.c_str());
-    // the manifest: next to Sims.exe, or (game folder read-only) beside the logs, with the layer's full path
-    auto manifest = [&]() -> std::wstring {
-        if (WriteIfDifferent(layerDir + L"\\" LAYER_JSON, kManifest, sizeof kManifest - 1)) return layerDir;
-        const std::string m = ManifestFor(layerDir + L"\\" LAYER_DLL);
-        return WriteIfDifferent(outDir + L"\\" LAYER_JSON, m.data(), m.size()) ? outDir : std::wstring();
-    };
-    std::wstring manDir;
+    const std::wstring manifest = outDir + L"\\" LAYER_JSON;
+    const std::string m = ManifestFor(layerDir + L"\\" LAYER_DLL);
 
     if (GetEnv(L"DISABLE_RETICULAYER") == L"1") {
         say(L"DISABLE_RETICULAYER=1: layer not enabled");
     } else if (GetFileAttributesW((layerDir + L"\\" LAYER_DLL).c_str()) == INVALID_FILE_ATTRIBUTES) {
         say(L"%ls not found: layer not enabled", (layerDir + L"\\" LAYER_DLL).c_str());
-    } else if ((manDir = manifest()).empty()) {
-        say(L"%ls could not be written: layer not enabled", (outDir + L"\\" LAYER_JSON).c_str());
+    } else if (!WriteIfDifferent(manifest, m.data(), m.size())) {
+        say(L"%ls could not be written: layer not enabled", manifest.c_str());
     } else {
-        say(L"manifest %ls", (manDir + L"\\" LAYER_JSON).c_str());
-        std::wstring path = AddToList(L"VK_ADD_LAYER_PATH", manDir, true);
+        say(L"manifest %ls", manifest.c_str());
+        // the file itself too: the loader does not find it in a folder with letters outside ASCII (a user name with an
+        // umlaut); the folder for a loader that takes only folders
+        std::wstring path = AddToList(L"VK_ADD_LAYER_PATH", manifest + L";" + outDir, true);
         std::wstring layers = AddToList(L"VK_INSTANCE_LAYERS", LAYER_NAME, false);
         say(L"VK_ADD_LAYER_PATH=%ls", path.c_str());
         say(L"VK_INSTANCE_LAYERS=%ls", layers.c_str());
@@ -1103,7 +1097,7 @@ static void Activate(HMODULE self) {
         const auto wv = reinterpret_cast<WineVer>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version"));
         if (wv) {
             say(L"Wine %hs: registry entry and bundled loader instead", wv());
-            WineSetup(dir, outDir, manDir + L"\\" LAYER_JSON, say);
+            WineSetup(dir, outDir, manifest, say);
         }
     }
     if (GetEnv(L"DISABLE_RETICULAYER") != L"1") {

@@ -10,7 +10,7 @@
 // Logging
 // ---------------------------------------------------------------------------------------------
 static std::wstring g_dllDir;  // the folder of this DLL: the game folder (reticulayer.ini)
-static std::wstring g_outDir;  // <game>\reticulayer or the per-user folder (logs, shader dumps; rl_outdir.h)
+static std::wstring g_outDir;  // %LOCALAPPDATA%\Reticulayer (logs, shader dumps; rl_outdir.h)
 static std::mutex g_logMtx;
 static FILE* g_log = nullptr;
 static DWORD g_t0 = 0;
