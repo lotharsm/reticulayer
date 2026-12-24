@@ -504,15 +504,17 @@ matches; so does a game on another monitor than the primary one (the `monitor` c
 
 ### Finding the game's code
 
-`fast_sprites` and `native_res` find every place they change or rely on by its bytes in `Sims.exe`'s code (its `.text`
-section; `native_res`'s name: `.rdata`), not at a fixed address, so they survive an update that only moves the code.
-Only the bytes the loader or the linker sets (absolute addresses, call and jump targets) may differ; the rest must match
-exactly, including the struct and stack offsets the proxy's code relies on. Each pattern must be found exactly once,
-otherwise that patch is left out and the log says why. On top of that:
+`fast_sprites`, `smooth_sims` and `native_res` find every place they change or rely on by its bytes in `Sims.exe`'s
+code (its `.text` section; `native_res`'s name: `.rdata`), not at a fixed address, so they survive an update that only
+moves the code. Only the bytes the loader or the linker sets (absolute addresses, call and jump targets) may differ; the
+rest must match exactly, including the struct and stack offsets the proxy's code relies on. Each pattern must be found
+exactly once, otherwise that patch is left out and the log says why. On top of that:
 
 - `fast_sprites`: the whole conversion (every offset `FastPix` reads, the pixel arithmetic, and that it writes only the
   output), the whole colour-key test and the thunk that calls it, and exactly one call of the conversion in all the
   code, followed by the caller popping the arguments (as `FastPix` needs).
+- `smooth_sims` (test key): the pose and draw functions of both animator classes, eight more places for the functions
+  and offsets relied on, and in `.rdata` the one class table each that holds those functions at their slots.
 - `native_res`: the name `1024x768 (4:3)` with its ending zero in `.rdata`, and the whole fallback function (a
   `push` of exactly that name's address, the call that makes the text, the return) in `.text`.
 
@@ -537,6 +539,7 @@ the values the proxy writes as the second line of `reticulayer_proxy.log`, plus 
 | `res_1080_15x` (proxy) | the import `EnumDisplayMonitors` and the mode list its callback fills | in game under Proton: the 1.5x UI at 1920x1080, confirmed working (2026-12-22), and on Windows (2026-12-23); the game's list function, run on its own, gave a list in which only 1920x1080 was changed (2026-12-22); the earlier code patch: the 1.5x UI at 1920x1080 (2026-12-10) | in game on Windows: the 1.5x UI at 1920x1080, confirmed working (2026-12-23); the earlier code patch was applied (log, 2026-12-19) |
 | `fast_sprites` (proxy) | the sprite conversion, the colour-key test and its thunk (`.text`) | in game: 0 pixels differ from the game's conversion (2026-12-13, again 2026-12-17) | in game: 0 pixels differ (2026-12-19) |
 | `native_res` (proxy) | the default mode name (`.rdata`) and the fallback that gives it (`.text`) | in game: the first start at the screen's resolution, under Proton (2026-12-18) and on Windows (2026-12-23); both found once, at VA 0x97EDAC and 0x4325E0 (2026-12-18) | in game on Windows: the first start at the screen's 1920x1080, confirmed working (2026-12-19) |
+| `smooth_sims` (proxy, test key, off) | two animator classes, the skeleton and the tick clock (`.text`, `.rdata`) | found once each, tables at VA 0x991960 and 0x9907D4; in game: Sims and pets move 60 times a second instead of 24 (2026-12-23) | not tested |
 | SimsModLoader call (proxy) | a `ret` byte in `.text`, the `winmm` import `timeGetTime` | in game with SimsModLoader 1.4.7: every mod loads (2026-12-12) | not tested |
 | mouse cursors (proxy) | the import `LoadCursorFromFileA` and the cursor files (by hash) | all 50 files known and drawn by the test harness; seen in the game (2026-12-23) | the cursor files are the same; not yet run in game |
 | shader recognition (layer) | the 33 SPIR-V modules in `Sims.exe` (`known_shaders.h`) | in game: all 33 recognised | in game: all 33 recognised (2026-12-19) |
@@ -605,6 +608,41 @@ game's bytes. Measured 2026-12-13 at 4K on the Mayer lot (zooming across all lev
 - 3 884 sprites, 19.3 million pixels: 0 pixels differ; 34 ms against the game's 341 ms.
 - Level changes paused 39-71 ms instead of 84-106 ms.
 
+## Smoother Sims (`smooth_sims`, test key)
+
+Off by default and not in the shipped ini; `smooth_sims=1` in `[filter]` turns it on. The game poses each Sim once per
+tick (42 ms at speed 1, about 24 a second) but draws up to 60 frames a second, each from the last tick's pose. With the
+key, every drawn frame shows a pose between the last two ticks (`proxy\smoothsims.h`):
+
+- After an animator's pose function the proxy keeps its bones' positions and rotations and its place in the lot, for the
+  last two ticks. The hooks are the pose (+0x50) and draw (+0x78) entries in the class tables of the two animator
+  classes: `SAnimator` (Sims, VA 0x991960) and `Animator` (other objects with a skeleton, VA 0x9907D4). An object in a
+  hand is placed by the game once per tick; it is blended by the same amount, so that it stays in the hand (seen in the
+  game with a book).
+- Around the draw function the blend goes into the skeleton, then the tick's own pose is put back. The game skins on the
+  CPU at every draw, so it uses the blend; the simulation never sees it, and no tick changes. How far the blend is comes
+  from the game's own clock: the milliseconds collected towards the next tick, divided by a tick's length. A second
+  timer must be full, too, before the game runs a tick, and after a change of speed it can lag behind the first; the one
+  further behind counts. (With the first alone the motion stood still for a frame or two before such a late tick.)
+- When a walking or turning animation ends, the game moves the Sim's place and moves the skeleton back in one tick. So
+  the top bones are blended by where they are in the lot, not each value on its own.
+- Drawn as posed: while paused (the clock goes round but no tick is counted), without two ticks in a row (just placed,
+  or not posed every tick), after a jump of more than a tile or a quarter turn, and when something changed the pose
+  since the tick.
+- Not covered: whatever has no skeleton. Cars are sprites and still move once per tick.
+
+Measured in the game (2026-12-23, 60 frames a second, key off and on with the same orders): at speed 1, 24 and 60
+changes of the picture a second. At speeds 2 and 3 there is about a tick or more per frame, so the picture changes in
+every frame without the key too; at speed 2 the steps get more even, at speed 3 there is no visible difference. The game
+time is the same with both. A blended draw takes about 5 microseconds; two Sims, three pets and a visitor need 7 of them
+per frame. Going through a door and sitting down on a chair, compared step by step with the key off, show no fault;
+sitting on a bench and carrying a book show none in the frames looked at. With about a dozen people on a Downtown lot
+there are 14 to 18 blended draws per frame, 6 to 8 microseconds each: about 0.1 ms per frame.
+
+The price is that Sims are shown up to one tick (42 ms) late. With `smooth_sims=2`, `reticulayer_proxy.log` gets every
+10 seconds how many draws were blended, the time each took, and why the others were not. `ratest.exe` runs the hooks on
+a made-up animator.
+
 ## Settings
 
 `reticulayer.ini` sits next to `Sims.exe`. Every value a feature uses is built in (the `kDef...` constants in
@@ -623,7 +661,8 @@ game's bytes. Measured 2026-12-13 at 4K on the Mayer lot (zooming across all lev
 The three proxy keys and `ui_redraw` (the import that loads the mouse cursors) are the only ones that change the game's
 own code or memory. Debug keys, off unless set to a number other than 0 and not in the shipped ini: `gpu_timing` (one
 frame's GPU time per draw kind and pass, every 3 s), `frame_stats` (frame rate and frame times once a second) and,
-read by the proxy, `fast_sprites_check` (every sprite compared with the game's conversion) and `cursor_size` (the mouse
+read by the proxy, `smooth_sims` (see [Smoother Sims](#smoother-sims-smooth_sims-test-key)), `fast_sprites_check` (every
+sprite compared with the game's conversion) and `cursor_size` (the mouse
 cursors drawn at this size, 33 to 256).
 
 Ctrl+F11 (while a game window has the focus) switches every feature below except `panel_scale`, the three swapchain
@@ -783,7 +822,8 @@ every icon of `caticons.h` from the game's files, compares it with the icon, and
 runs the proxy's `fast_sprites` check against a stand-in for the game's conversion, the code search on made-up code,
 `res_1080_15x` on a made-up mode list, and `native_res`: its names for a few screen sizes, and both its steps on
 `ratest.exe` itself (a copy of the game's fallback function). It also loads every cursor file of the game through the
-hook, and compares each drawing with its file. The run ends with `ALL TESTS PASSED`.
+hook, compares each drawing with its file, and runs `smooth_sims` on a made-up animator. The run
+ends with `ALL TESTS PASSED`.
 
 The harness is set apart by environment variables: `RETICULAYER_FORCE=1` activates the layer outside `Sims.exe` and
 makes it read `[test]`; with `RETICULAYER_GAME_INI=1` it reads `[filter]` as the game does. The test copy loads through

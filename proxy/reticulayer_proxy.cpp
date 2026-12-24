@@ -319,7 +319,7 @@ static void WineSetup(const std::wstring& dir, const std::wstring& outDir, const
     }
 }
 
-// ---- Finding the game's code (fast_sprites, native_res) ----
+// ---- Finding the game's code (fast_sprites, smooth_sims, native_res) ----
 // Every place a code patch changes or relies on is found by its bytes in Sims.exe's .text, not at a fixed address, so
 // the patches survive an update that only moves the code. A pattern is two hex digits per byte, "??" for any byte: only
 // where the loader or the linker writes an address (absolute addresses, rel32 targets). Everything else is exact,
@@ -749,6 +749,8 @@ static void FastPixApply() {
         ProxyLogLater(L"fast_sprites: applied (conversion at +0x%X, its call at +0x%X): sprite pixels converted by the proxy (the first %ld with and %ld without the colour-key test checked against the game's)", rc, rs, kPixCheck, kPixCheck);
 }
 
+#include "smoothsims.h"
+
 // ---- native_res (native_res=0 turns it off): with no resolution saved, the screen's own one ----
 // The game saves its resolution as the mode's name ("3840x2160 (16:9)") in UserData\Options.iff. Without one (first
 // start: the template Options.iff holds none) it takes the text "1024x768 (4:3)" from its .rdata (Sims.exe 1.10.7 VA
@@ -838,6 +840,7 @@ static bool HookCursors() {
 // the keys that patch the game at the late hook, for the log
 static std::wstring LateNames() {
     const std::wstring s = std::wstring(g_fastPix ? L", fast_sprites" : L"") +
+                           (g_smoothWant ? L", smooth_sims" : L"") +
                            (g_nativeWant ? L", native_res's fallback" : L"");  // (its first step is done at start)
     return s.empty() ? s : s.substr(2);
 }
@@ -847,6 +850,7 @@ static void LatePatches() {
     if (!InterlockedExchange(&g_lateWaiting, 0)) return;
     LetModLoaderCheck();
     FastPixApply();
+    SmoothApply();
     bool notRestored = false;
     const char* why = nullptr;
     if (g_nativeWant) {
@@ -982,6 +986,9 @@ static void GamePatches(const std::wstring& ini, Say say) {
     g_fastPix = GetPrivateProfileIntW(L"filter", L"fast_sprites", 1, ini.c_str()) ? (GetPrivateProfileIntW(L"filter", L"fast_sprites_check", 0, ini.c_str()) ? 2 : 1) : 0;
     if (g_fastPix) say(L"fast_sprites: on (applied at the game's first display call)");
     else say(L"fast_sprites: off (fast_sprites=0)");
+    const int smooth = GetPrivateProfileIntW(L"filter", L"smooth_sims", 0, ini.c_str());
+    g_smoothWant = smooth != 0, g_smoothLog = smooth == 2;
+    if (g_smoothWant) say(L"smooth_sims: on (test key; applied at the game's first display call)");
     if (GetPrivateProfileIntW(L"filter", L"enabled", 1, ini.c_str()) && GetPrivateProfileIntW(L"filter", L"ui_redraw", 1, ini.c_str())) {
         g_cursorSize = std::max(0, (int)GetPrivateProfileIntW(L"filter", L"cursor_size", 0, ini.c_str()));
         if (HookCursors()) say(L"mouse cursors: redrawn when the game loads them (ui_redraw)");

@@ -1,7 +1,8 @@
 // ratest.cpp: the proxy's code patches (reticulayer_proxy.cpp): fast_sprites' check against the game's conversion, with
 // a stand-in for it; the search for the patched code, on made-up code; res_1080_15x on a made-up mode list; native_res
 // (its names, and both steps on this program itself); the output folder and manifest for a read-only game folder; the import slot in
-// the original import table (EA's copy protection); the mouse cursors (cursors.h), with the game's files.
+// the original import table (EA's copy protection); the mouse cursors (cursors.h), with the game's files;
+// smooth_sims (smoothsims.h) on a made-up animator.
 // Built by build.bat, run by test.bat.
 #include "reticulayer_proxy.cpp"
 
@@ -408,10 +409,167 @@ static bool CursorTest(const char* sheet) {
     return ok;
 }
 
+// smooth_sims on a made-up animator, laid out as the game's: the class tables found in made-up constants, the hooks run
+// through them, and what a draw sees against the poses that belong there. The stand-ins compute the bones' places with
+// the game's own arithmetic (1.10.7 VA 0x6D2F10), written out here apart from the code under test.
+struct FakeSkel {
+    BYTE anim[0x300] = {}, holder[0x80] = {}, skel[0x100] = {}, bone[4][0x190] = {};
+    BYTE* list[5] = {bone[0], bone[1], nullptr, bone[2], bone[3]};  // top -> 1 -> 2 and 3
+};
+static FakeSkel* g_fakeAnim;
+static SmoothPose g_fakeNext, g_fakeSeen;  // the pose the next tick gives; the skeleton as the last draw had it
+static float g_fakeWorld[4][7];            // the bones' places in the skeleton: position, rotation
+
+static void FakeBone(int i, const float* pos, const float* q) {
+    const float* l = reinterpret_cast<float*>(g_fakeAnim->bone[i] + 0x48);
+    const float x = l[3], y = l[4], z = l[5], w = l[6], X = q[0], Y = q[1], Z = q[2], W = q[3], n = -W;
+    float* o = g_fakeWorld[i];
+    o[6] = -(n * w - X * x - Y * y - Z * z);
+    o[5] = Y * x + Z * w - X * y + n * z;
+    o[4] = Y * w - Z * x + n * y + X * z;
+    o[3] = n * x + X * w + Z * y - Y * z;
+    o[0] = (X * X + W * W - Y * Y - Z * Z) * l[0] + (2 * X * Y - 2 * Z * W) * l[1] + (2 * Z * X + 2 * Y * W) * l[2] + pos[0];
+    o[1] = (W * W - X * X + Y * Y - Z * Z) * l[1] + (2 * Z * W + 2 * X * Y) * l[0] + (2 * Y * Z - 2 * X * W) * l[2] + pos[1];
+    o[2] = (2 * X * Z - 2 * Y * W) * l[0] + (2 * Y * Z + 2 * X * W) * l[1] + (W * W - X * X - Y * Y + Z * Z) * l[2] + pos[2];
+    for (BYTE* c = SmoothPtr(g_fakeAnim->bone[i], 0x40); c; c = SmoothPtr(c, 0x38)) FakeBone((int)((c - g_fakeAnim->bone[0]) / 0x190), o, o + 3);
+}
+static int __fastcall FakeWorld(BYTE*, void*, UINT_PTR) {
+    const float p[3] = {}, q[4] = {0, 0, 0, 1};
+    FakeBone(0, p, q);
+    return 0;
+}
+static int __fastcall FakePlace(BYTE* anim, void*, UINT_PTR m) { return memcpy(anim + 0x38, reinterpret_cast<void*>(m), 0x44), 0; }
+static int __fastcall FakePose(BYTE* anim, void*, UINT_PTR) {
+    for (int i = 0; i < 5; ++i)
+        if (g_fakeAnim->list[i]) memcpy(g_fakeAnim->list[i] + 0x48, &g_fakeNext.bone[i], 28);
+    return memcpy(anim + 0x38, g_fakeNext.root, 0x44), 7;
+}
+static int __fastcall FakeDraw(BYTE* anim, void*, UINT_PTR) { return SmoothRead(anim, g_fakeAnim->skel, &g_fakeSeen), 9; }
+
+static bool SmoothTest() {
+    // the search: every function once in made-up code, the tables in made-up constants
+    std::vector<BYTE> code(1 << 14, 0xCC);
+    std::vector<DWORD> con(400, 0x11111111);
+    const char* pats[] = {kSmoothPose0, kSmoothDraw0, kSmoothPose1, kSmoothDraw1, kSmoothPlace, kSmoothWorld,
+                          kSmoothClock, kSmoothLoop, kSmoothRot, kSmoothPos, kSmoothList, kSmoothTimer};
+    DWORD at[12];
+    for (int i = 0; i < 12; ++i) PutCode(&code[at[i] = 300 + 1000 * i], pats[i], 0x55);
+    auto va = [&](int i) { return (DWORD)(UINT_PTR)&code[at[i]]; };
+    for (int k = 0; k < 2; ++k) {
+        DWORD* v = &con[20 + 100 * k];
+        v[0x50 / 4] = va(2 * k), v[0x78 / 4] = va(2 * k + 1), v[0xB8 / 4] = va(4);
+    }
+    SmoothSites s{};
+    auto find = [&] { return SmoothFind(code.data(), (DWORD)code.size(), reinterpret_cast<BYTE*>(con.data()), (DWORD)con.size() * 4, &s); };
+    bool ok = !find() && s.table[0] == &con[20] && s.table[1] == &con[120] && s.world == &code[at[5]] && s.clock == &code[at[6]];
+    con[20 + 0xB8 / 4] ^= 4, ok &= find() != nullptr, con[20 + 0xB8 / 4] ^= 4;  // a table with another place function
+    for (int i = 0; i < 12; ++i) code[at[i] + 1] ^= 1, ok &= find() != nullptr, code[at[i] + 1] ^= 1;
+    ok &= !find();
+    const bool found = ok;
+
+    FakeSkel f;
+    g_fakeAnim = &f;
+    SmoothPtr(f.anim, 8) = f.holder, SmoothPtr(f.holder, 4) = f.skel;
+    SmoothPtr(f.skel, 0x78) = f.bone[0];
+    SmoothPtr(f.skel, 0x7C) = reinterpret_cast<BYTE*>(f.list), SmoothPtr(f.skel, 0x80) = reinterpret_cast<BYTE*>(f.list + 5);
+    SmoothPtr(f.bone[0], 0x40) = f.bone[1], SmoothPtr(f.bone[1], 0x40) = f.bone[2], SmoothPtr(f.bone[2], 0x38) = f.bone[3];
+    BYTE sim[0x200] = {}, app[0x40] = {}, *appp = app;
+    SmoothPtr(app, 0x1C) = sim;
+    DWORD& tick = *reinterpret_cast<DWORD*>(sim + 0x98);
+    int &ms = *reinterpret_cast<int*>(sim + 0xBC), &len = *reinterpret_cast<int*>(sim + 0xC0);
+    DWORD* second = reinterpret_cast<DWORD*>(sim + 0xC4);
+    len = second[1] = 42, second[0] = 1000, tick = 1000;  // the second timer full: the first one counts
+    g_smoothApp = &appp;
+    g_smooth = {};
+    g_smooth.pose[0] = reinterpret_cast<BYTE*>((UINT_PTR)&FakePose), g_smooth.draw[0] = reinterpret_cast<BYTE*>((UINT_PTR)&FakeDraw);
+    g_smooth.place = reinterpret_cast<BYTE*>((UINT_PTR)&FakePlace), g_smooth.world = reinterpret_cast<BYTE*>((UINT_PTR)&FakeWorld);
+
+    // a pose: the place turned by turn around y at x, z; bone 1 turned by lean around y, too, and off by its position
+    auto pose = [&](float x, float z, float turn, float lean, float px, float pz, float arm) {
+        SmoothPose p{};
+        p.n = 5;
+        SmoothXf r = {{0, sinf(turn / 2), 0, cosf(turn / 2)}, {x, 0.5f, z}, 0.9f};
+        SmoothMatrix(r, p.root);
+        for (SmoothBone& b : p.bone) b.rot[3] = 1;
+        const float l[4] = {0, -sinf(lean / 2), 0, cosf(lean / 2)}, a[4] = {-sinf(arm / 2), 0, 0, cosf(arm / 2)};  // (stored inverted)
+        memcpy(p.bone[1].rot, l, 16), memcpy(p.bone[3].rot, a, 16);
+        p.bone[0].pos[1] = 1, p.bone[1].pos[0] = px, p.bone[1].pos[2] = pz, p.bone[3].pos[0] = 0.4f, p.bone[4].pos[1] = 0.8f;
+        p.bone[2] = {};  // the null entry
+        return p;
+    };
+    auto step = [&](const SmoothPose& p) {  // one tick, as the game's: every object, then the count
+        g_fakeNext = p, ms = 0;
+        ok &= SmoothPoseHook<0>(f.anim, nullptr, 0) == 7;
+        ++tick;
+    };
+    auto draw = [&](int at) {
+        SmoothPose before{}, after{};
+        SmoothRead(f.anim, f.skel, &before), ms = at;
+        ok &= SmoothDrawHook<0>(f.anim, nullptr, 0) == 9;
+        SmoothRead(f.anim, f.skel, &after);
+        ok &= !memcmp(before.root, after.root, 64) && !memcmp(before.bone, after.bone, sizeof(SmoothBone) * 5);  // the tick's pose is back
+    };
+    auto lot = [&](const SmoothPose& p, int i, float* o) {  // where bone i of p is in the lot
+        for (int k = 0; k < 5; ++k)
+            if (f.list[k]) memcpy(f.list[k] + 0x48, &p.bone[k], 28);
+        FakeWorld(nullptr, nullptr, 1);
+        for (int c = 0; c < 3; ++c) o[c] = g_fakeWorld[i][0] * p.root[c] + g_fakeWorld[i][1] * p.root[4 + c] + g_fakeWorld[i][2] * p.root[8 + c] + p.root[12 + c];
+    };
+    auto off = [](const float* a, const float* b) { return fabsf(a[0] - b[0]) + fabsf(a[1] - b[1]) + fabsf(a[2] - b[2]); };
+
+    // walking: at 21 of 42 ms the body is half way, the arm at half its swing
+    const SmoothPose w0 = pose(10, 5, 0.3f, 0, 0, 0, 0), w1 = pose(10.4f, 5.2f, 0.3f, 0, 0, 0, 0.4f), wm = pose(10.2f, 5.1f, 0.3f, 0, 0, 0, 0.2f);
+    float a[3], b[3], worst = 0;
+    step(w0);
+    draw(10);
+    const bool first = !memcmp(g_fakeSeen.root, w0.root, 64);  // one tick only: as posed
+    step(w1);
+    draw(21);
+    SmoothPose seen = g_fakeSeen;
+    for (int i = 0; i < 4; ++i) lot(seen, i, a), lot(wm, i, b), worst = std::max(worst, off(a, b));
+    for (int c = 0; c < 4; ++c) worst = std::max(worst, fabsf(seen.bone[3].rot[c] - wm.bone[3].rot[c]));
+    const bool walk = worst < 1e-3f;
+    lot(w1, 0, a);  // put the skeleton back as posed
+    // the first timer full, the second half way: the tick still waits for it, so half way, not the tick's own pose
+    second[0] = 21, draw(50), second[0] = 1000;
+    const bool waits = fabsf(g_fakeSeen.root[12] - 10.2f) < 1e-3f;
+    // the clock runs on, then goes round without a new tick (paused): the last tick's own pose, and it stays
+    draw(51), draw(3);
+    const bool paused = !memcmp(g_fakeSeen.root, w1.root, 64);
+    draw(20);
+    const bool stays = !memcmp(g_fakeSeen.root, w1.root, 64);
+
+    // the end of a turn: the place takes over 0.8 rad and an offset from bone 1; seen from the lot nothing moves
+    const float t = 0.8f, px = 1.2f, pz = -0.5f;
+    const SmoothPose c0 = pose(3, 3, 0, t, px, pz, 0), c1 = pose(3 + 0.9f * px, 3 + 0.9f * pz, t, 0, 0, 0, 0);
+    step(c0), step(c1);
+    float still = 0;
+    for (int m = 0; m < 42; m += 7) {
+        draw(m);
+        seen = g_fakeSeen;
+        for (int i = 1; i < 4; ++i) lot(seen, i, a), lot(c0, i, b), still = std::max(still, off(a, b));
+        lot(c1, 0, a);
+    }
+    const bool commit = still < 1e-3f && g_smoothDraws[kSmoothBlended] == 8;
+    // placed elsewhere, a tick left out, a bone changed since the tick: drawn as it is
+    step(pose(20, 3, t, 0, 0, 0, 0)), draw(20);
+    const bool jump = g_smoothDraws[kSmoothJump] == 1 && g_fakeSeen.root[12] == 20;
+    ++tick, step(pose(20.1f, 3, t, 0, 0, 0, 0)), draw(20);
+    const bool gap = g_smoothDraws[kSmoothGap] == 2 && g_fakeSeen.root[12] == 20.1f;
+    step(pose(20.2f, 3, t, 0, 0, 0, 0)), f.bone[3][0x48] ^= 1, draw(20);
+    const bool changed = g_smoothDraws[kSmoothChanged] == 1;
+    g_smoothApp = nullptr;
+    ok = ok && first && walk && waits && paused && stays && commit && jump && gap && changed;
+    printf("smooth_sims: search %s; one tick: %s; half way: off by %.5f; second timer: %s; paused: %s; end of a turn: moves by %.5f; jump, gap, changed bone: %s%s\n",
+           found ? "ok" : "WRONG", first ? "as posed" : "WRONG", worst, waits ? "waited for" : "WRONG", paused && stays ? "the tick's pose" : "WRONG", still,
+           jump && gap && changed ? "as posed" : "WRONG", ok ? "" : " FAILED");
+    return ok;
+}
+
 int main(int argc, char** argv) {
     if (argc == 2) return !CursorTest(argv[1]);
     const bool cursorsOk = CursorTest(nullptr);
     const bool pixOk = PixTest();
-    const bool codeOk = CodeTest() & FinderTest() & ModeListTest() & NativeTest() & OutDirTest() & OrigImportTest();
+    const bool codeOk = CodeTest() & FinderTest() & ModeListTest() & NativeTest() & OutDirTest() & OrigImportTest() & SmoothTest();
     return !(pixOk && codeOk && cursorsOk);
 }

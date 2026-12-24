@@ -524,7 +524,7 @@ rmdir "%M%\UIGraphics" "%M%\GameData"
 :nopics
 echo === the text redraw with the installed Comic Sans MS (skipped where it is not installed)
 if exist "..\UIGraphics\UIGraphics.far" (out\trtest.exe "..\UIGraphics\UIGraphics.far" selftest-installed || set FAIL=1) else echo skipped: no UIGraphics.far
-echo === proxy code patches: the fast_sprites check against the game's sprite conversion; the search for the patched code; res_1080_15x on a made-up mode list; native_res; the output folder for a read-only game folder; the original import table; the mouse cursors
+echo === proxy code patches: the fast_sprites check against the game's sprite conversion; the search for the patched code; res_1080_15x on a made-up mode list; native_res; the output folder for a read-only game folder; the original import table; the mouse cursors; smooth_sims on a made-up animator
 out\ratest.exe || set FAIL=1
 
 if %FAIL%==1 (echo TESTS FAILED& exit /b 1)
