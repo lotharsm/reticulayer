@@ -318,7 +318,7 @@ static bool CatalogCheck(const std::wstring& farPath, const wchar_t* bin, const 
     }
     every = every && good == n;
     printf("catalog: %d of %d icons drawn in %llu ms -> %s\n", good, n, (unsigned long long)(GetTickCount64() - start), good == n ? "ok" : "FAIL");
-    // the same through the thread, an unknown icon first: it waits until the Downloads folder is read, the known one does not
+    // the same through the thread, an unknown icon first: it waits until Own has read its folders, the known one not
     auto unknown = std::make_shared<ct::Job>(), known = std::make_shared<ct::Job>();
     unknown->game = known->game = files.game, unknown->sc = known->sc = 3, known->src = up, unknown->src = changed;
     ct::Post(unknown), ct::Post(known);
@@ -342,18 +342,33 @@ static bool CatalogCheck(const std::wstring& farPath, const wchar_t* bin, const 
     printf("catalog: 20 icons at once in %llu ms\n", (unsigned long long)took);
     printf("catalog: through the thread (%s; %s) -> %s\n", known->note.c_str(), unknown->note.c_str(), thread ? "ok" : "FAIL");
     every = every && thread;
-    // the game's own Downloads folder as if it held unknown objects
+    // the usual way also finds direction 4: the game's own beds, where caticons.h says they lie
+    int beds = 0;
+    for (auto& k : ct::kIcons) {
+        if (strcmp(k.how, "d4")) continue;
+        const std::string name = ct::FileOf(k);
+        const ct::File& f = files.Get(std::wstring(name.begin(), name.end()));
+        ct::Image s;
+        ct::Spot at;
+        beds += ct::Files::Upload(f.bmp.at(k.id), up) && ct::Usual(f, k.id, up.data(), true, s, at) &&
+                fabsf(at.z - k.z) < 0.01f && fabsf(at.x - k.x) < 1 && fabsf(at.y - k.y) < 1;
+    }
+    printf("catalog: %d icons seen from direction 4 found the usual way -> %s\n", beds, beds >= 12 ? "ok" : "FAIL");
+    every = every && beds >= 12;
+    // the game's own Downloads folder as if it held unknown objects, and The Sims: Seasons if it is installed
     const ULONGLONG t0 = GetTickCount64();
-    int fit = 0;
+    int fit[2] = {}, all[2] = {};
     for (auto& k : files.own) {
         const ct::File& f = files.Get(k.file);
         ct::Image s;
         ct::Spot at;
-        fit += ct::Files::Upload(f.bmp.at(k.id), up) && ct::Usual(f, k.id, up.data(), true, s, at);
+        const bool seasons = !k.file.compare(0, 15, L"ExpansionPack8\\");
+        ++all[seasons];
+        fit[seasons] += ct::Files::Upload(f.bmp.at(k.id), up) && ct::Usual(f, k.id, up.data(), true, s, at);
     }
-    const bool usual = files.own.size() < 60 || fit >= 45;  // (fewer files: some were removed)
-    printf("catalog: %d of the %d icons in Downloads fit the usual way, %llu ms -> %s\n", fit, (int)files.own.size(),
-           (unsigned long long)(GetTickCount64() - t0), usual ? "ok" : "FAIL");
+    const bool usual = (all[0] < 60 || fit[0] >= 45) && fit[1] >= all[1] * 3 / 4;  // (fewer than 60: some were removed)
+    printf("catalog: %d of the %d icons in Downloads and %d of the %d of Seasons fit the usual way, %llu ms -> %s\n", fit[0],
+           all[0], fit[1], all[1], (unsigned long long)(GetTickCount64() - t0), usual ? "ok" : "FAIL");
     return every && usual;
 }
 

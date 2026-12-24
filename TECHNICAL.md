@@ -387,17 +387,22 @@ less: to 111 pixels at 3x. Nothing is invented and no picture is shipped. The co
    state of it (`o` in the list), the object is drawn over the plain background instead.
 4. **Swap.** The result becomes the image's twin and is drawn as the other pictures' twins are, without the filter.
 
-Icons of downloaded objects are not in the list. For an unknown 74x37 image the layer reads the `.iff` and `.far` files
-under `Downloads` and `GameData\UserObjects` once per session and looks for the icon there. It then tries the usual way
-(direction 16, the whole object, centred, each state, shifts of up to one texel) and uses the result only if it matches
-the icon: a mean difference below 12 of 255 and no 5x5 patch off by 30 or more. Tried on the 122 icons that the
-game's own `Downloads` folder has, 66 pass; the others would keep the filter.
+Icons of downloaded objects and of the mod The Sims: Seasons are not in the list. For an unknown 74x37 image the layer
+reads the `.iff` and `.far` files under `GameData\UserObjects`, `Downloads` and `ExpansionPack8` (Seasons) once per
+session and looks for the icon there. It then tries the usual way (direction 16, else 4, as for beds; the whole
+object, centred, each state, shifts of up to one texel) and uses the result only if it matches the icon: a mean
+difference below 12 of 255 and no 5x5 patch off by 30 or more. Tried on the 122 icons that the game's own `Downloads`
+folder has, 67 pass; the others would keep the filter. Of the 231 icons of Seasons, 200 pass. Of the others, 20 belong
+to things that no catalog sells, 10 to objects whose pictures are hardly larger than the icon, and one (a wicker
+basket) differs too much. Seasons' badges on the icons are separate pictures drawn over them, so they do not get in
+the way.
 
-All of this runs on up to four threads of its own, below normal priority, which exist only while there is work: about 5
-ms per icon at 3x, about 35 ms for a page of 20. Until an icon is ready, the filter draws it. The `Downloads` files are
-read one at a time by one of the threads while no other icon waits. A drawing is kept by the icon's content and scale,
-so opening a catalog again, or a new image of the same icon, does not draw it again; above 32 MB (about 340 icons at 3x)
-those not shown for longest are dropped. An icon that cannot be drawn is tried once.
+All of this runs on up to four threads of its own, below normal priority, which exist only while there is work: about
+5 ms per icon at 3x, about 35 ms for a page of 20. Until an icon is ready, the filter draws it. Those files are read
+one at a time by one of the threads while no other icon waits, and trying the usual way takes about 25 ms per icon. A
+drawing is kept by the icon's content and scale, so opening a catalog again, or a new image of the same icon, does not
+draw it again; above 32 MB (about 340 icons at 3x) those not shown for longest are dropped. An icon that cannot be
+drawn is tried once.
 
 Not in the list: 42 Buy icons (most belong to small objects whose pictures are no larger than the icon), three
 wallpapers without a matching picture, and what no catalog sells (gifts, awards, souvenirs, magic charms). The icons of

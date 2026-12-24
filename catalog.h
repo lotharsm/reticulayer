@@ -3,7 +3,8 @@
 // An icon is a 74x37 BMP_ chunk in the object's file: two states of 37x37 texels side by side, normal and highlighted.
 // The game's makers got it by shrinking the object's pictures of the closest zoom. Those are in the same file, so this
 // does the same again with less shrinking. caticons.h says for each icon of the game which pictures make it and where
-// they lie (numbers only); objects in the Downloads folder are tried the usual way (Usual) and kept if they fit.
+// they lie (numbers only). Downloaded objects and those of The Sims: Seasons are tried the usual way (Usual) and kept
+// if they fit.
 // Everything here runs on up to four threads of its own (Post), so the game never waits for it.
 //
 // An icon's line: its file (archive|file, or a loose file; |file: in the archive of the line above), the BMP_ chunk's
@@ -546,15 +547,17 @@ static bool Fits(const Cell& icon, const std::vector<float>& p, float* score) {
     return mean < 12 && worst < 30;
 }
 
-// The game makers' usual way, for objects not in caticons.h: direction 16, all of it, shrunk until its larger side is 37
-// texels, in the middle; each state until one fits the icon. False = none does, or the object is hardly larger than that.
+// The game makers' usual way, for objects not in caticons.h: direction 16, else 4 (beds), all of it, shrunk until its
+// larger side is 37 texels, in the middle; each state until one fits the icon. False = none does, or the object is
+// hardly larger than that.
 static bool Usual(const File& f, int id, const uint8_t* src, bool bgr, Image& s, Spot& at) {
     const Cell icon = ReadCell(src, bgr, 0);
     int states = 1;
     for (auto& q : f.obj) states = std::max(states, q.states);
-    for (int state = 0; state < std::min(states, 40); ++state) {
+    states = std::min(states, 40);
+    for (int n = 0; n < states * 2; ++n) {
         How how;
-        how.state[0] = state;
+        how.dir = n < states ? 16 : 4, how.state[0] = n % states;
         if (!Compose(f, id, how, s)) continue;
         int x0 = s.w, y0 = s.h, x1 = 0, y1 = 0;
         for (int i = 0; i < s.w * s.h; ++i)
@@ -562,7 +565,7 @@ static bool Usual(const File& f, int id, const uint8_t* src, bool bgr, Image& s,
                 x0 = std::min(x0, i % s.w), x1 = std::max(x1, i % s.w + 1), y0 = std::min(y0, i / s.w), y1 = i / s.w + 1;
         if (!x1) continue;
         const float z = std::min(1.0f, kN / (float)std::max(x1 - x0, y1 - y0));
-        if (z > 0.83f && !state) return false;
+        if (z > 0.83f && !how.state[0]) return false;
         float best = 1e9f;
         bool fits = false;
         for (float dy : {0.0f, -1.0f, 1.0f, -0.5f, 0.5f})
@@ -597,7 +600,7 @@ static bool Near(uint64_t a, uint64_t b) {
 }
 
 // The game's files, as a worker needs them: the directories of the archives read so far, the last file taken from them
-// (many objects share one), and the icons in the Downloads folder.
+// (many objects share one), and the icons of downloaded objects and of Seasons.
 struct Files {
     std::wstring game;  // the game's folder, with a \ at the end
     std::map<std::wstring, std::map<std::string, tr::FarEntry>> archives;
@@ -677,7 +680,7 @@ struct Files {
             if (i % 4 < 3 && abs(up[i] - src[i / 4 * 4 + (bgr ? i % 4 : 2 - i % 4)]) > 8) return false;
         return true;
     }
-    // the files under a folder (downloaded objects), into todo
+    // the files under a folder, into todo
     void List(const std::wstring& dir) {
         WIN32_FIND_DATAW fd;
         HANDLE h = FindFirstFileW((game + dir + L"*").c_str(), &fd);
@@ -729,12 +732,12 @@ static int Known(Files& files, const uint8_t* src, bool bgr, float sc, std::vect
     return 0;
 }
 
-// The same for the icons of downloaded objects, in the files read so far, from the one with number next on; 0 = in none of
-// them, and there are more to read (ReadNext).
+// The same for the icons of downloaded objects and of The Sims: Seasons (ExpansionPack8), in the files read so far,
+// from the one with number next on; 0 = in none of them, and there are more to read (ReadNext, the last folder first).
 static int Own(Files& files, const uint8_t* src, bool bgr, float sc, std::vector<uint8_t>& px, std::string& note, size_t& next) {
     if (!files.listed) {
         files.listed = true;
-        files.List(L"Downloads\\"), files.List(L"GameData\\UserObjects\\");
+        for (auto dir : {L"ExpansionPack8\\", L"Downloads\\", L"GameData\\UserObjects\\"}) files.List(dir);
     }
     const uint64_t sig = Signature(src, bgr);
     Image s;
@@ -744,11 +747,11 @@ static int Own(Files& files, const uint8_t* src, bool bgr, float sc, std::vector
         Spot at;
         note.clear();
         for (wchar_t c : k.file) note += c < 128 ? (char)c : '?';
-        note += " " + std::to_string(k.id) + ", downloaded";
+        note += " " + std::to_string(k.id);
         if (!Usual(files.Get(k.file), k.id, src, bgr, s, at)) return note += ": its pictures do not fit the icon", 2;
         return Mix(src, bgr, sc, std::move(s), at, false, px), 1;
     }
-    note = "not in the list, nor an icon of a downloaded object";
+    note = "not in the list, nor an icon of a downloaded or Seasons object";
     return files.todo.empty() ? 2 : 0;
 }
 
@@ -768,10 +771,10 @@ struct Queue {
     static const int kThreads = 4;
     SRWLOCK lock = SRWLOCK_INIT;
     std::deque<std::shared_ptr<Job>> jobs;
-    std::vector<std::shared_ptr<Job>> unknown;  // icons of downloaded objects, perhaps: until their file has been read
+    std::vector<std::shared_ptr<Job>> unknown;  // not in the list: until their file has been read
     bool busy[kThreads] = {};                   // threads running
     bool reading = false;                       // one of them has own
-    Files files[kThreads], own;                 // each thread's; the downloaded objects'
+    Files files[kThreads], own;                 // each thread's; for the unknown icons
 };
 static Queue& TheQueue() {
     static Queue& q = *new Queue;
@@ -792,7 +795,7 @@ static bool Try(Job& job, F&& f) {
     return r != 0;
 }
 
-// thread n: the jobs; without any, one of the threads looks for the unknown icons, a downloaded file at a time
+// thread n: the jobs; without any, one of the threads looks for the unknown icons, a file at a time
 static unsigned __stdcall Work(void* n) {
     Queue& q = TheQueue();
     const int me = (int)(INT_PTR)n;
