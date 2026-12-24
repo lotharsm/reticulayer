@@ -88,12 +88,13 @@ static void WriteSummary(const char* reason) {
             snprintf(line, sizeof line,
                      "text redraw: twins made %llu, live %u, draws through a twin %llu%s; text draws by measured scale: %s; "
                      "magnified without a twin %llu (twin not made yet %llu, no set %llu); "
-                     "big-font text draws (atlases outside the font-atlas rule) %llu; images no font matched %llu (%llu ms); picture draws through a twin %llu, through the filter instead %llu; catalog icons drawn %u, left as they are %u\n\n",
+                     "big-font text draws (atlases outside the font-atlas rule) %llu; images no font matched %llu (%llu ms); picture draws through a twin %llu, through the filter instead %llu; catalog icons drawn %u, left as they are %u; round menu boxes drawn %llu, left as they are %llu\n\n",
                      (unsigned long long)g_twinsMade, (unsigned)live, (unsigned long long)g_twinDraws, at.c_str(),
                      seen.empty() ? "none" : seen.c_str(),
                      (unsigned long long)(g_textNoTwinWait + g_textNoTwinSet), (unsigned long long)g_textNoTwinWait, (unsigned long long)g_textNoTwinSet,
                      (unsigned long long)g_bigFontDraws, (unsigned long long)g_noFontN, (unsigned long long)g_noFontMs,
-                     (unsigned long long)g_picDraws, (unsigned long long)g_picFiltered, drawn, stay);
+                     (unsigned long long)g_picDraws, (unsigned long long)g_picFiltered, drawn, stay, (unsigned long long)g_boxDraws,
+                     (unsigned long long)g_boxLeft);
             out += line;
         }
         if (g_panelScale) {

@@ -84,8 +84,8 @@ Enlarged three times.
   game's.
 - **A sharper interface.** The buttons and symbols of the control panel (with the Buy catalog, the camera and the
   album), of the neighborhood and family screens and of message boxes are drawn fresh with smooth lines. The objects in
-  the Buy and Build catalogs show much more detail. Photos and painted pictures stay as they are. Small panels such as
-  the clock and the needs are sharp too.
+  the Buy and Build catalogs show much more detail. The boxes of the round menu have smooth corners. Photos and painted
+  pictures stay as they are. Small panels such as the clock and the needs are sharp too.
 - **Smooth mouse pointers.** The hand, the arrows and the game's other mouse pointers have clean edges on screens where
   Windows makes them bigger.
 - **Bigger buttons and text at 1920x1080.** Everything is 1.5 times as large, so it is easier to see and click.

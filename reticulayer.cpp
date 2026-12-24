@@ -19,7 +19,8 @@
 //    - #15 upscale (upscale=) and the world twin: the 1:1 world copy with the edge filters (edge_aa, edge_depth,
 //      edge_crease, seam_blend, hole_fill) and their compute passes (flags, products, mask).
 //    - text redraw (text_redraw=, textredraw.h): magnified text drawn again from fonts.
-//    - UI redraw (ui_redraw=, picredraw.h, catalog.h): known UI pictures and catalog icons drawn again from shapes.
+//    - UI redraw (ui_redraw=, picredraw.h, catalog.h, rl_box.h): known UI pictures, catalog icons and the round menu's
+//      boxes drawn again from shapes.
 //    - panel scale (panel_scale=): small UI render targets rendered at the UI scale into twins.
 //    - sprite cache (sprite_cache=): the patched shader of floors, walls and #26 objects worked out once per texture.
 //    - picture cache (picture_cache=): still #15 pictures enlarged once.
@@ -76,6 +77,7 @@
 #include "rl_edge.h"
 #include "rl_spcache.h"
 #include "rl_panel.h"
+#include "rl_box.h"
 #include "rl_debug.h"
 
 // binds ds at set si in place of the game's set (with the game's dynamic offsets) and records it as bound
@@ -763,7 +765,7 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyPipeline(VkDevice device, VkPip
         alt = Take(g_altPipe, (uint64_t)p);
         worldP = Take(g_worldPipe, (uint64_t)p);
         if (VkPipeline v = Take(g_worldDepthPipe, (uint64_t)p).pipe) dd->DestroyPipeline(device, v, nullptr);
-        for (auto* pm : {&g_portPipe, &g_spReadPipe})
+        for (auto* pm : {&g_portPipe, &g_spReadPipe, &g_boxPipe})
             if (VkPipeline v = Take(*pm, (uint64_t)p)) dd->DestroyPipeline(device, v, nullptr);
     }
     if (alt) dd->DestroyPipeline(device, alt, nullptr);
@@ -972,6 +974,14 @@ static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkCreateGraphicsPipelines(VkDevice d
                         g_portPipe[(uint64_t)p[i]] = tp;
                     }
                     Log("upscale portraits: P%d twin %s%s", pi.id, ok ? "created" : "FAILED", straightBlend ? " (straight alpha)" : "");
+                }
+            }
+            // ui_redraw=: the round menu's boxes are drawn with a blending twin (rl_box.h)
+            if (g_picRedraw) {
+                if (VkPipeline bp = MakeBoxPipe(Dev(device), cache, ci[i], pi)) {
+                    std::lock_guard<std::mutex> l(g_st);
+                    g_boxPipe[(uint64_t)p[i]] = bp;
+                    Log("round menu: P%d twin created", pi.id);
                 }
             }
             // Blend / depth / multisample state, to explain how sprite edges are composited.
@@ -2108,8 +2118,18 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdDraw(VkCommandBuffer cb, uint32_t v
     DeviceData* dd = Dev(cb);
     VkPipeline restore = VK_NULL_HANDLE;
     VkPipeline twin = OnDraw(dd, cb, &restore, vc, false, fv);
+    BoxDraw box;
+    const bool round = vc == kBoxGameVerts && ic == 1 && OnBoxDraw(dd, cb, fv, &box);
+    if (round) twin = box.pipe, restore = box.back;
     if (twin) dd->CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, twin);
-    dd->CmdDraw(cb, vc, ic, fv, fi);
+    if (round) {
+        const VkDeviceSize zero = 0;
+        dd->CmdBindVertexBuffers(cb, 0, 1, &g_boxVb, &zero);
+        dd->CmdDraw(cb, kBoxVerts, 1, box.first, fi);
+        dd->CmdBindVertexBuffers(cb, 0, 1, &box.gameVb, &box.gameOff);
+    } else {
+        dd->CmdDraw(cb, vc, ic, fv, fi);
+    }
     GtStamp(dd, cb, kGtDraw);
     if (twin) dd->CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, restore);
 }
@@ -2429,6 +2449,12 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyDevice(VkDevice device, const V
         g_straightModule.clear();
         for (auto& kv : g_portPipe) dd->DestroyPipeline(device, kv.second, nullptr);
         g_portPipe.clear();
+        for (auto& kv : g_boxPipe) dd->DestroyPipeline(device, kv.second, nullptr);
+        g_boxPipe.clear();
+        if (g_boxVb) dd->DestroyBuffer(device, g_boxVb, nullptr);
+        if (g_boxMem) dd->FreeMemory(device, g_boxMem, nullptr);
+        g_boxVb = VK_NULL_HANDLE, g_boxMem = VK_NULL_HANDLE, g_boxPtr = nullptr, g_boxTried = false;
+        for (BoxSlot& b : g_boxSlots) b = BoxSlot{};
         for (auto& kv : g_portModule) dd->DestroyShaderModule(device, kv.second, nullptr);
         g_portModule.clear();
         for (auto& kv : g_portStraightModule) dd->DestroyShaderModule(device, kv.second, nullptr);

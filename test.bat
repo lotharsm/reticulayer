@@ -485,6 +485,18 @@ set RETICULAYER_GAME_INI=
 call :has ", verbose log" "game ini: verbose_log=1 not read"
 call :has "vkCreateShaderModule:" "verbose log: no object lines"
 
+echo === ui_redraw: the boxes of the round menu with round corners (at 3x and 1.5x, upside down on a clear target, all places taken; other draws and 1x untouched)
+call :ini "text_redraw=1" "ui_redraw=1"
+%OVT% roundbox test\shader_05.spv test\shader_04.spv || set FAIL=1
+call :sum "round menu boxes drawn 272, left as they are 349" "round menu: other draws taken for a box, or boxes missed"
+call :clean
+rem ui_redraw=0: the game's own boxes
+call :ini "text_redraw=1" "ui_redraw=0"
+%OVT% roundbox test\shader_05.spv test\shader_04.spv >nul && (echo FAIL: the round menu test passes with ui_redraw=0: it does not see the corners& set FAIL=1)
+call :sum "round menu boxes drawn 0, left as they are 0" "the round menu test with ui_redraw=0 did not run to its end"
+call :has "vkCreateGraphicsPipelines: P" "no log of the round menu test with ui_redraw=0"
+call :hasnot "round menu:" "round menu twins with ui_redraw=0"
+
 echo === text redraw self-test (needs the game's UIGraphics\UIGraphics.far one folder up; skipped without it)
 if exist "..\UIGraphics\UIGraphics.far" (out\trtest.exe "..\UIGraphics\UIGraphics.far" selftest || set FAIL=1) else echo skipped: no UIGraphics.far
 echo === ui_redraw: every picture of uipictures.txt found and redrawn, then three and a speech bubble drawn through the layer (needs UIGraphics.far and Sprites.iff too)

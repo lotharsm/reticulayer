@@ -403,6 +403,25 @@ Not in the list: 42 Buy icons (most belong to small objects whose pictures are n
 wallpapers without a matching picture, and what no catalog sells (gifts, awards, souvenirs, magic charms). The icons of
 the expansion packs' floors and wallpapers are not `BMP_` chunks: the game draws them itself.
 
+### Round menu boxes (`ui_redraw`)
+
+The blue boxes of the round menu (the one that opens at a click on an object or a Sim) are no pictures. The game draws
+each as nine plain rectangles in one draw of 54 vertices, with `#05` / `#04` and no blending: a middle, and two strips
+one unit thick along each side, the outer ones shorter. That leaves stairs of 5, 3, 2, 1 and 1 units at each corner. The
+layer (`rl_box.h`) draws one shape instead:
+
+1. **Recognize.** Only a draw of 54 vertices of one opaque colour that are exactly these nine rectangles, for a box at
+   whole units and at least 15 units wide and high, is replaced; any other draw stays the game's.
+2. **Draw.** The sides stay on the pixels that the game's rectangles cover. The corners are a circle of 7.5 units, the
+   one that fits the stairs best, with 12 segments per corner and a soft edge one screen pixel wide. The shape is drawn
+   by the game's shaders, through a twin of the game's pipeline that blends. The target's alpha gets the larger value,
+   so that an opaque target stays at 255 (values just below it are marks in the world image, see `seam_blend`).
+3. **Keep.** The vertices lie in a buffer of the layer's own with room for 256 boxes (1.8 MB). A box that is drawn again
+   uses the same ones; a place is used for another box once no frame has drawn it for 120 frames. Without a free place
+   the game's own box is drawn.
+
+At 1x and with the filters off (Ctrl+F11) the game's own box is drawn. `reticulayer_summary.txt` counts both kinds.
+
 ### Mouse cursors (`ui_redraw`)
 
 The game's 51 mouse cursors are files in `UIGraphics\Shared\cursors`: 32x32, black, white and transparent. The game
@@ -657,7 +676,7 @@ a made-up animator.
 | Key | Read by | Effect of `0` |
 |---|---|---|
 | `enabled` | the layer, when the game creates its device | the filters start off (Ctrl+F11 still turns them on), and `panel_scale` is off |
-| `ui_redraw` | the layer, when the game creates its device; the proxy, at start | the pictures of the control panel, the neighborhood screens and the message boxes go through the upscale filter, the speech bubbles and their symbols through the one of `#23`; the mouse cursors are the game's own |
+| `ui_redraw` | the layer, when the game creates its device; the proxy, at start | the pictures of the control panel, the neighborhood screens and the message boxes go through the upscale filter, the speech bubbles and their symbols through the one of `#23`; the round menu's boxes and the mouse cursors are the game's own |
 | `res_1080_15x` | the proxy, at start | the 1920x1080 setting keeps the game's small 1x UI |
 | `native_res` | the proxy, at start | with no resolution saved, the game starts at 1024x768 |
 | `fast_sprites` | the proxy, at start | the game converts its sprite pixels itself |
@@ -699,7 +718,7 @@ the feature's full value (shader lists, strengths, fixed values); a missing key 
 | `upscale_branch` | skip the filter where not magnified | `upscale` |
 | `text_redraw` | UI text from the font outline | `upscale` (its twin is what the draws bind) |
 | `text_redraw_simoleon` | the Simoleon from its own outline | `text_redraw` |
-| `ui_redraw` | known UI pictures and speech bubbles from shapes, catalog icons from the objects' pictures | `text_redraw`; the bubbles also `smooth` for `#23` |
+| `ui_redraw` | known UI pictures, speech bubbles and the round menu's boxes from shapes, catalog icons from the objects' pictures | `text_redraw`; the bubbles also `smooth` for `#23` |
 | `panel_scale` | small UI targets at the UI scale | |
 | `edge_aa` | edge smoothing on the world copy | |
 | `edge_aa_energy` | energy-weighted tensor | `edge_aa` |
@@ -797,6 +816,7 @@ The layer is one translation unit: `reticulayer.cpp` holds the Vulkan hooks and 
 | `rl_text.h` | the font atlas and picture twins |
 | `rl_panel.h` | `panel_scale` |
 | `rl_spcache.h` | `sprite_cache`, `picture_cache` |
+| `rl_box.h` | the round menu's boxes |
 | `rl_gputiming.h` | `gpu_timing` |
 | `rl_debug.h` | Ctrl+F9 logging and vertex dumps |
 | `spvpatch.h` | the SPIR-V patcher and the compute passes |
@@ -824,6 +844,8 @@ script also checks the layer's log for the expected lines. The setups cover:
 - panel scale at whole and fractional scales, with a depth attachment, panels made and destroyed with no present, a
   panel read back, and off;
 - the sprite cache (frames read from copies must match the frame drawn with the twin);
+- the round menu's boxes at 3x, 1.5x and 1x (the corners against a circle, every other pixel the game's), and draws of
+  54 vertices that are no such box;
 - the filters off, `defaults=0`, no ini, the shipped `reticulayer.ini`, and the game's `[filter]` reading (feature keys
   ignored, `enabled=0`).
 

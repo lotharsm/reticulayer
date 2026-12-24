@@ -126,14 +126,14 @@ int main(int argc, char** argv) {
     if (argc < 5) {
         printf("usage: ovtest <layer dir> <shader_16.spv> <shader_15.spv> <mode> [#29 #21 #30 #26 #22 #27 #28 #32 #31 #23 .spv]\n"
                "modes: nearest smooth outline soften endnear fsr upscale edgeaa edgedepth edgecrease edgeseam edgehole\n"
-               "       depthflags panel spcache piccache edgebig spritebig\n"
+               "       depthflags panel spcache piccache edgebig spritebig; roundbox <shader_05.spv> <shader_04.spv>\n"
                "   or: ovtest extract <Sims.exe> <folder>   (writes the game's shaders as shader_NN.spv)\n");
         return 2;
     }
     {  // a misspelt mode would otherwise run with every mode flag false, i.e. as nearest, without a word
         static const char* const kModes[] = {"nearest", "smooth",    "outline",    "soften",   "endnear",  "fsr",
                                              "upscale", "edgeaa",    "edgedepth",  "edgecrease", "edgeseam", "edgehole",
-                                             "depthflags", "panel", "spcache", "piccache", "edgebig", "spritebig"};
+                                             "depthflags", "panel", "spcache", "piccache", "roundbox", "edgebig", "spritebig"};
         bool known = false;
         for (const char* m : kModes) known |= !strcmp(argv[4], m);
         if (!known) {
@@ -2237,6 +2237,188 @@ int main(int argc, char** argv) {
         failures += off > 2;
         printf("piccache upload the picture uploaded again shows its new texels (off by at most %d) -> %s\n", off, off > 2 ? "FAIL" : "ok");
         printf("piccache time   GPU ms: frame A %.2f, B %.2f, C %.2f\n", t[0], t[1], t[2]);
+        if (failures) return printf("%d FAILURE(S)\n", failures), 1;
+        printf("ALL TESTS PASSED\n");
+        return 0;
+    }
+    // roundbox (ui_redraw=1): the round menu's boxes, as the game draws them (nine rectangles, 54 vertices, #05 / #04,
+    // no blending), at 3x, 1.5x and 1x, with the override off (the game's own drawing) and on. On: the corners are the
+    // circle (model: its area in each pixel), everything else is exactly the game's: the sides, the alpha (255), draws
+    // of 54 vertices that are no box, the plain draw right after a box (no new vertex buffer or pipeline), all of 1x.
+    if (!strcmp(argv[4], "roundbox")) {
+        typedef void (*SetOv)(int);
+        HMODULE lm = GetModuleHandleW(L"reticulayer.dll");
+        SetOv setOv = lm ? (SetOv)GetProcAddress(lm, "reticulayerTestSetOverride") : nullptr;
+        if (!setOv || argc < 7) return printf("FAIL roundbox: test export or shaders missing\n"), 1;
+        struct BV {
+            float p[3];
+            uint32_t c;
+        };
+        struct Box {
+            int x, y, w, h;
+            uint32_t col;
+            int spoil;  // 0: a box; 1: one rectangle a unit off; 2: two colours; 3: half transparent; 4: a triangle
+                        // twice; 5: too narrow
+        };
+        const uint32_t blue = 0xFF882800, red = 0xFF2010C0;
+        const Box boxes[] = {{20, 20, 66, 29, blue, 0},  {101, 33, 49, 29, red, 0},  {200, 21, 152, 30, blue, 0}, {21, 81, 15, 15, blue, 0},
+                             {60, 80, 66, 29, blue, 1},  {140, 80, 66, 29, blue, 2}, {220, 80, 66, 29, 0x80882800, 3}, {300, 80, 66, 29, blue, 4},
+                             {20, 130, 14, 29, blue, 5}};
+        const int nb = (int)(sizeof boxes / sizeof boxes[0]);
+        std::vector<BV> verts;
+        auto rect = [&](float x0, float y0, float x1, float y1, uint32_t c) {  // (the game's order)
+            const BV q[6] = {{{x0, y0, 0}, c}, {{x1, y0, 0}, c}, {{x1, y1, 0}, c}, {{x1, y1, 0}, c}, {{x0, y1, 0}, c}, {{x0, y0, 0}, c}};
+            verts.insert(verts.end(), q, q + 6);
+        };
+        for (const Box& b : boxes) {
+            const size_t at = verts.size();
+            const float L = b.x + 1.875f, T = b.y + 1.875f, R = b.x + b.w - 1.875f, B = b.y + b.h - 1.875f;
+            rect(L, T, R, B, b.col);
+            for (int i = 1; i < 3; ++i) {
+                const float in = i == 1 ? 1.0f : 3.0f, k = (float)i;
+                rect(L + in, T - k, R - in, T - k + 1, b.col);
+                rect(L + in, B + k - 1, R - in, B + k, b.col);
+                rect(L - k, T + in, L - k + 1, B - in, b.col);
+                rect(R + k - 1, T + in, R + k, B - in, b.col);
+            }
+            if (b.spoil == 1) for (int i = 48; i < 54; ++i) verts[at + i].p[0] += 1;
+            if (b.spoil == 2) for (int i = 6; i < 12; ++i) verts[at + i].c = red;
+            if (b.spoil == 4) for (int i = 3; i < 6; ++i) verts[at + i] = verts[at + i - 3];
+            rect(b.x + 4.0f, b.y + b.h + 5.0f, b.x + 12.0f, b.y + b.h + 9.0f, 0x40302010);  // the plain draw after it
+        }
+        VkBuffer vb;
+        void* p;
+        CHECK(makeBuffer(verts.size() * sizeof(BV) + 64, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &vb, &p));
+        memcpy((uint8_t*)p + 64, verts.data(), verts.size() * sizeof(BV));
+        VkPipelineShaderStageCreateInfo stB[2] = {st[0], st[1]};
+        for (int k = 0; k < 2; ++k) {
+            const std::vector<uint32_t> code = ReadSpv(argv[5 + k]);
+            smci.codeSize = code.size() * 4, smci.pCode = code.data();
+            if (code.empty()) return printf("FAIL reading %s\n", argv[5 + k]), 1;
+            CHECK(vkCreateShaderModule(dev, &smci, nullptr, &stB[k].module));
+        }
+        VkVertexInputBindingDescription bB{0, sizeof(BV), VK_VERTEX_INPUT_RATE_VERTEX};
+        VkVertexInputAttributeDescription aB[2] = {{0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0}, {1, 0, VK_FORMAT_R8G8B8A8_UNORM, 12}};
+        VkPipelineVertexInputStateCreateInfo vB = vis;
+        vB.pVertexBindingDescriptions = &bB, vB.vertexAttributeDescriptionCount = 2, vB.pVertexAttributeDescriptions = aB;
+        VkGraphicsPipelineCreateInfo gB = gpci;
+        gB.pStages = stB, gB.pVertexInputState = &vB;
+        VkPipeline pipeB;
+        CHECK(vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &gB, nullptr, &pipeB));
+        const uint32_t TW = 1200, TH = 540;
+        VkImage tgt;
+        VkImageView vTgt;
+        CHECK(makeImage(TW, TH, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, &tgt, &vTgt));
+        VkFramebufferCreateInfo fB = fci;
+        fB.pAttachments = &vTgt, fB.width = TW, fB.height = TH;
+        VkFramebuffer fbB;
+        CHECK(vkCreateFramebuffer(dev, &fB, nullptr, &fbB));
+        VkBuffer rbB;
+        void* rbPtr;
+        CHECK(makeBuffer((VkDeviceSize)TW * TH * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &rbB, &rbPtr));
+        struct Setup {
+            float scale, dx;  // dx: the viewport's place
+            bool flip;        // upside down (the matrix), from the target's lower edge
+            int alpha;        // the target's before
+        };
+        auto frame = [&](const Setup& u, std::vector<uint8_t>& out) -> VkResult {
+            const float scale = u.scale;
+            const int bg[4] = {51, 102, 153, u.alpha};
+            VkResult r;
+            if ((r = vkBeginCommandBuffer(cb, &cbbi))) return r;
+            VkClearValue clear{};
+            for (int c = 0; c < 4; ++c) clear.color.float32[c] = bg[c] / 255.0f;
+            VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+            rb.renderPass = rp, rb.framebuffer = fbB, rb.renderArea = {{0, 0}, {TW, TH}};
+            rb.clearValueCount = 1, rb.pClearValues = &clear;
+            vkCmdBeginRenderPass(cb, &rb, VK_SUBPASS_CONTENTS_INLINE);
+            const VkDeviceSize off = 64;
+            const float sy = u.flip ? -1.0f : 1.0f, push[16] = {2.0f / 1280, 0, 0, 0, 0, sy * 2 / 720, 0, 0, 0, 0, 1, 0, -1, -sy, 0, 1};
+            const VkViewport vpt{u.dx, u.flip ? TH - 720 * scale : 0, 1280 * scale, 720 * scale, 0, 1};
+            const VkRect2D sc{{0, 0}, {TW, TH}};
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeB);
+            vkCmdBindVertexBuffers(cb, 0, 1, &vb, &off);
+            vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_VERTEX_BIT, 0, 64, push);
+            vkCmdSetViewport(cb, 0, 1, &vpt);
+            vkCmdSetScissor(cb, 0, 1, &sc);
+            for (int i = 0; i < nb; ++i) {
+                vkCmdDraw(cb, 54, 1, i * 60, 0);
+                vkCmdDraw(cb, 6, 1, i * 60 + 54, 0);
+            }
+            vkCmdEndRenderPass(cb);
+            VkBufferImageCopy bic{};
+            bic.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            bic.imageExtent = {TW, TH, 1};
+            vkCmdCopyImageToBuffer(cb, tgt, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, rbB, 1, &bic);
+            if ((r = vkEndCommandBuffer(cb))) return r;
+            if ((r = vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE))) return r;
+            if ((r = vkDeviceWaitIdle(dev))) return r;
+            out.assign((uint8_t*)rbPtr, (uint8_t*)rbPtr + (size_t)TW * TH * 4);
+            return VK_SUCCESS;
+        };
+        for (const Setup& u : {Setup{3, 0, false, 255}, Setup{1.5f, 0, false, 255}, Setup{1, 0, false, 255}, Setup{3, 7.25f, true, 0}}) {
+            const float scale = u.scale;
+            const int bg[4] = {51, 102, 153, u.alpha};
+            std::vector<uint8_t> f[3];
+            for (int k = 0; k < 3; ++k) {  // the game's own, round, round again (the vertices of the frame before)
+                setOv(k != 0);
+                CHECK(frame(u, f[k]));
+            }
+            std::vector<uint8_t> want = f[0];
+            std::vector<uint8_t> corner((size_t)TW * TH);
+            int changed = 0;
+            for (const Box& b : boxes) {
+                if (b.spoil || scale == 1) continue;
+                // the box's pixels, as the game covers them
+                auto px = [&](float x) { return (int)ceilf(x * scale + u.dx - 0.5f); };
+                auto py = [&](float y) { return (int)ceilf((u.flip ? TH - y * scale : y * scale) - 0.5f); };
+                const int x0 = px(b.x - 0.125f), x1 = px(b.x + b.w + 0.125f);
+                const int ya = py(b.y - 0.125f), yb = py(b.y + b.h + 0.125f), y0 = std::min(ya, yb), y1 = std::max(ya, yb);
+                const float r = 7.5f * scale;
+                for (int y = y0; y < y1; ++y)
+                    for (int x = x0; x < x1; ++x) {
+                        const float mx = x < x0 + r ? x0 + r : x1 - r, my = y < y0 + r ? y0 + r : y1 - r;
+                        if ((x >= x0 + r && x + 1 <= x1 - r) || (y >= y0 + r && y + 1 <= y1 - r)) continue;
+                        int in = 0;
+                        for (int s = 0; s < 256; ++s) {
+                            const float sx = x + (s % 16 + 0.5f) / 16, sy = y + (s / 16 + 0.5f) / 16;
+                            const bool out = (sx < x0 + r || sx > x1 - r) && (sy < y0 + r || sy > y1 - r);
+                            in += !out || (sx - mx) * (sx - mx) + (sy - my) * (sy - my) <= r * r;
+                        }
+                        const size_t at = (size_t)y * TW + x;
+                        corner[at] = in > 0 && in < 256 ? 2 : 1;
+                        for (int c = 0; c < 4; ++c)
+                            want[at * 4 + c] = (uint8_t)lroundf(bg[c] + ((int)(b.col >> 8 * c & 255) - bg[c]) * in / 256.0f);
+                        changed += corner[at] == 2;
+                    }
+            }
+            int bad = 0, soft = 0, again = 0;
+            for (size_t i = 0; i < want.size(); ++i) {
+                const int d = abs((int)f[1][i] - (int)want[i]);
+                if (corner[i / 4] == 2 && (i % 4 != 3 || u.alpha != 255)) soft = std::max(soft, d);
+                else bad += d > (corner[i / 4] == 1 && i % 4 != 3 ? 1 : 0);  // an opaque target's alpha: always exact
+                again += f[1][i] != f[2][i];
+            }
+            // the edge ramp against the true area of the pixel: at most a tenth of the largest distance
+            const bool same = f[0] == f[1], ok = !bad && soft <= 25 && !again && (scale == 1 ? same : !same && changed > 100);
+            failures += !ok;
+            printf("roundbox %.1fx%s  %d pixels on a round edge, off by at most %d; %d other values wrong, "
+                   "%d differ in the next frame -> %s\n",
+                   scale, u.flip ? " upside down, on a clear target" : "", changed, soft, bad, again, ok ? "ok" : "FAIL");
+        }
+        // the layer's 256 places (12 taken above) filled by the same four boxes at 61 more places on the target: then new
+        // boxes are the game's own, and those with a place stay round
+        std::vector<uint8_t> full, own, last, again;
+        setOv(1);
+        for (int n = 1; n <= 61; ++n) CHECK(frame(Setup{3, (float)n, false, 255}, last));
+        CHECK(frame(Setup{3, 62, false, 255}, full));
+        CHECK(frame(Setup{3, 61, false, 255}, again));
+        setOv(0);
+        CHECK(frame(Setup{3, 62, false, 255}, own));
+        const bool okFull = full == own && again == last;
+        failures += !okFull;
+        printf("roundbox places  all taken: new boxes the game's own, the others still round -> %s\n", okFull ? "ok" : "FAIL");
+        vkDestroyDevice(dev, nullptr);  // (the layer frees its boxes and writes its summary)
         if (failures) return printf("%d FAILURE(S)\n", failures), 1;
         printf("ALL TESTS PASSED\n");
         return 0;

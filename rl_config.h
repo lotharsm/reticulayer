@@ -108,6 +108,8 @@ static std::vector<std::pair<uint64_t, AtlasTwin>> g_twinGrave;  // (frame from 
 static std::vector<std::pair<uint64_t, Shadow>> g_shadowGrave;  // shadow sets replaced at a refill (FillShadow)
 static uint64_t g_twinDraws = 0, g_twinsMade = 0, g_picDraws = 0, g_bigFontDraws = 0;  // big fonts: text draws outside the size rule
 static uint64_t g_picFiltered = 0;  // ui_redraw=: magnified draws of a known picture that did not read its twin (filtered)
+// ui_redraw=: magnified 54-vertex draws of plain colour (rl_box.h): round menu boxes drawn round, left as they are
+static uint64_t g_boxDraws = 0, g_boxLeft = 0;
 static uint64_t g_noFontN = 0, g_noFontMs = 0;  // candidates no font matched, and the time spent on them
 static std::map<uint32_t, uint64_t> g_twinDrawsAt;       // draws through a twin, per scale
 static std::map<int, uint64_t> g_textScaleDraws;          // magnified text draws per measured scale (x100), twin or not
