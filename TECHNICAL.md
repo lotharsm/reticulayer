@@ -265,8 +265,8 @@ twins, shared with the UI text above).
   a roof pattern, the options symbols with the check box, the round choice button and the slider, and the two scroll
   arrows;
 - the Buy catalog (104): the symbols of its categories (26), of the groups inside them (51), the round back buttons
-  (25), and the frame behind each icon of the Buy and Build catalogs (2), whose dark blue corners the game makes
-  transparent;
+  (25), and the frame behind each icon of the Buy and Build catalogs (2: with four states, whose dark blue corners the
+  game makes transparent, and with one state, whose corners stay dark blue);
 - the camera and the album (18): the frame sizes, the qualities, the album button, the round choice buttons and the
   album page's buttons;
 - the family and Create-a-Sim screens (23): the buttons, the lit personality bars, the bar of points left, and the unlit
