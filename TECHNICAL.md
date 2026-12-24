@@ -378,7 +378,7 @@ less: to 111 pixels at 3x. Nothing is invented and no picture is shipped. The co
 3. **Fit to the icon.** The background and the shadow come from the icon, enlarged with EASU on the CPU. The
    difference between the shrunk object and the icon, averaged over 3x3 texels, corrects the colours. Where the two
    differ a lot (an effect or a part that the pictures do not have), the enlarged icon stays. The highlighted half gets
-   its own contrast, measured on the object's texels. For 18 icons that show an older look of their object or another
+   its own contrast, measured on the object's texels. For 19 icons that show an older look of their object or another
    state of it (`o` in the list), the object is drawn over the plain background instead.
 4. **Swap.** The result becomes the image's twin and is drawn as the other pictures' twins are, without the filter.
 
