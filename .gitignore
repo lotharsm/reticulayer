@@ -1,4 +1,4 @@
-# build output, test runs and local backups
+# build output and test runs
 out/
 # the game's shaders: never shipped; test.bat extracts them from the user's own Sims.exe (ovtest extract)
 test/shader_*.spv

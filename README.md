@@ -129,6 +129,7 @@ in the file `reticulayer.ini`:
 - the bigger buttons and text at 1920x1080
 - the right screen size at the first start
 - the shorter pauses when you zoom
+- the smoother movement of Sims and pets
 
 See [Settings](GUIDE.md#settings) in the Player guide.
 

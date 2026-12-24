@@ -5,8 +5,9 @@ else in Reticulayer is under the MIT License (see `LICENSE`).
 
 ## AMD FidelityFX Super Resolution 1 (FSR 1)
 
-Reticulayer uses AMD's method for making pictures bigger without making them blurry. The code in `spvpatch.h` is based
-on AMD's file `ffx_fsr1.h` (https://github.com/GPUOpen-Effects/FidelityFX-FSR), which has this licence:
+Reticulayer uses AMD's method for making pictures bigger without making them blurry. The code for this in `spvpatch.h`,
+`catalog.h` and the test program `ovtest.cpp` is based on AMD's file `ffx_fsr1.h`
+(https://github.com/GPUOpen-Effects/FidelityFX-FSR), which has this licence:
 
 ```
 Copyright (c) 2021 Advanced Micro Devices, Inc. All rights reserved.
@@ -51,7 +52,8 @@ the full text is in `vendor/vulkan-loader/LICENSE.txt`. Both are included in `re
 
 ## The Sims Legacy Collection
 
-Reticulayer contains no files from the game. Its tests need some parts of the game; they take them from the copy of the
-game on your own computer. The redrawn buttons, symbols and mouse pointers follow the look of the game's own
+Reticulayer contains no files from the game. The screenshots in `docs/screenshots` show the game's artwork, which
+belongs to its owner and is not under the MIT License. The tests need some parts of the game; they take them from the
+copy of the game on your own computer. The redrawn buttons, symbols and mouse pointers follow the look of the game's own
 pictures. The MIT License covers only the work done for Reticulayer. It gives you no rights to the game, its artwork or
 its trademarks. Reticulayer is an unofficial fan project. The Sims is a trademark of its owner.

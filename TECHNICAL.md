@@ -33,23 +33,26 @@ system's copy, and when it is loaded:
    (see [Mouse cursors](#mouse-cursors-ui_redraw)), with or without the layer.
 
 **Fallback name `version.dll`.** For when another mod already uses `msvfw32.dll`, the same file also works renamed to
-`version.dll` (earlier the default name). `Sims.exe` imports that DLL too, it is not a KnownDLL either. The
-proxy exports the functions of both DLLs (`proxy\version.def`), each forwarded to its own system DLL, whatever name it
-is installed under. With both names installed, the first copy loaded marks the process (`RETICULAYER_PROXY` = the
-process id) and the other one only forwards. `msvfw32.dll` is the default because other mods rarely use it, while
-`version.dll` is a common proxy name. The other imports were checked as candidates too: the rest are
-KnownDLLs (`kernel32`, `user32`, `gdi32`, `shell32`, `ole32`,
+`version.dll`. `Sims.exe` imports that DLL too, it is not a KnownDLL either. The proxy exports the functions of both
+DLLs (`proxy\version.def`), each forwarded to its own system DLL, whatever name it is installed under. With both names
+installed, the first copy loaded marks the process (`RETICULAYER_PROXY` = the process id) and the other one only
+forwards. `msvfw32.dll` is the default because other mods rarely use it, while `version.dll` is a common proxy name. The
+other imports were checked as candidates too: the rest are KnownDLLs (`kernel32`, `user32`, `gdi32`, `shell32`, `ole32`,
 `oleaut32`, `advapi32`, `imm32`), the game's own `steam_api.dll`, or widely used by other mods with many more exports
 (`winmm.dll` 192, `wininet.dll` 327, `dwmapi.dll` with 74 exports by ordinal only). The game does not load `ddraw.dll`.
 
 The layer itself checks the process again: it is active only in the `Sims.exe` next to it (or when the test harness
 forces it). In any other process it passes every call straight through.
 
-The layer never modifies the game's Vulkan objects. It creates its own twins (patched shader modules, pipelines,
-images, descriptor sets) and binds them in place of the game's while recording. To know what to bind, it records what
-it needs about the game's buffers, images, samplers, pipelines and descriptor sets as the game creates them. One
-exception, at device creation: it adds the `dualSrcBlend` feature when the GPU has it (written into the game's own
-`VkPhysicalDeviceFeatures2` when its chain has one).
+The layer never modifies the game's Vulkan objects. It creates its own twins (patched shader modules, pipelines, images,
+descriptor sets) and binds them in place of the game's while recording. To know what to bind, it records what it needs
+about the game's buffers, images, samplers, pipelines and descriptor sets as the game creates them. It changes what the
+game asks for or is told in three places:
+
+- at device creation it adds the `dualSrcBlend` feature when the GPU has it (written into the game's own
+  `VkPhysicalDeviceFeatures2` when its chain has one);
+- small colour targets that can be copied from can be copied into as well (for the panels, see `RtReadBackUsage`);
+- the surface reports at least 3 images (see [Three swapchain images](#three-swapchain-images)).
 
 ## The game's shaders
 
@@ -70,7 +73,7 @@ The game samples its textures with `NEAREST` filtering, so magnified art shows h
 ## Features
 
 Every feature runs as built in; the key in brackets switches it only in the test harness (see [Settings](#settings)).
-Only the three proxy features and `ui_redraw` have a player setting.
+Only the four proxy features and `ui_redraw` have a player setting.
 
 ### Sprites (`#21`, `#22`, `#23`, `#26`, `#27`, `#28`, `#31`)
 
@@ -300,7 +303,7 @@ each shape's colour is solved from the picture itself (least squares, so that th
 picture), which also gives every button state its own. For the shaded parts (`PanelBack`, the bars, and the piece of the
 bar that each of its buttons contains) only the outline is a shape: the shading is the picture itself, smoothly
 enlarged, with its dithering averaged out along the row. The Vacation Island logo keeps the soft shading inside its
-shapes the same way, each shape from its own texels. 93 pictures (`#` in their shapes) get a thin edge half a texel
+shapes the same way, each shape from its own texels. 86 pictures (`#` in their shapes) get a thin edge half a texel
 wide: in the originals the outermost texels are blended with the panel the picture was painted on, which reads as a dark
 outline on anything lighter, most visibly around disabled buttons.
 
@@ -417,8 +420,8 @@ file's hot spot scaled along.
   with smooth edges cannot do that.
 - Ctrl+F11 does not switch the cursors, since the game loads them once. `ui_redraw=0` and `enabled=0` do, at the next
   start.
-- `reticulayer_proxy.log` says at start whether the hook is set and, at exit, how many cursors were drawn and at what
-  size.
+- `reticulayer_proxy.log` says at start whether the hook is set. How many cursors were drawn, and at what size, follows
+  only if the game unloads the proxy when it ends, which it normally does not.
 
 ### UI panels (`panel_scale`)
 
@@ -521,11 +524,11 @@ exactly once, otherwise that patch is left out and the log says why. On top of t
 - `native_res`: the name `1024x768 (4:3)` with its ending zero in `.rdata`, and the whole fallback function (a
   `push` of exactly that name's address, the call that makes the text, the return) in `.text`.
 
-The search takes about 17 ms, once, at the game's first display call. In `Sims.exe` 1.10.7 it finds the same places as
-the fixed addresses used before (VA 0x679C30, 0x67A7F0, 0x7396B0, 0x406070); checked once by hand, the same with the
-image relocated to another base. `native_res`'s patterns match once each, at VA 0x97EDAC and 0x4325E0. The builds tried
-so far: see [Tested game versions](#tested-game-versions). The test harness (`ratest.exe`) places the patterns in
-made-up code: found where placed, and refused with each rule broken once.
+The search takes about 17 ms, once, at the game's first display call. In `Sims.exe` 1.10.7 the places of `fast_sprites`
+are at VA 0x679C30, 0x67A7F0, 0x7396B0 and 0x406070; the search does not depend on the image's base address.
+`native_res`'s patterns match once each, at VA 0x97EDAC and 0x4325E0. The builds tried so far: see [Tested game
+versions](#tested-game-versions). The test harness (`ratest.exe`) places the patterns in made-up code: found where
+placed, and refused with each rule broken once.
 
 ## Tested game versions
 
@@ -577,32 +580,31 @@ raises its count to their `minImageCount` and caps it at `maxImageCount` (standa
 colour+depth framebuffer per image it gets. The layer reports a `minImageCount` of at least 3 from
 `vkGetPhysicalDeviceSurfaceCapabilitiesKHR`, so the game asks for 3 images itself and makes a framebuffer for each.
 Nothing in `Sims.exe` changes, so a game update that keeps this standard step keeps the feature. A surface whose
-`maxImageCount` is 1 or 2 is left alone. (Asking the driver for 3 behind the game's back, in `vkCreateSwapchainKHR`,
-left the third image without a framebuffer, and the game crashed.) `reticulayer.log` says once what the surface reported
-and what the game was given, or, if the game made a swapchain without asking for the surface's capabilities this way,
-that it was not applied. Measured at 4K with vsync, paused: on the Mayer lot (the count then set by a code
-patch) far and middle 30 -> 60 fps, closest 60; through the layer on the Charming lot far, middle and
-closest 60 fps, against 30-60, 30 and 30 with 2 images. It costs up to one frame more latency and one more swapchain
-image.
+`maxImageCount` is 1 or 2 is left alone. (Raising the count only in `vkCreateSwapchainKHR` is not enough: the game then
+has no framebuffer for the third image and crashes.) `reticulayer.log` says once what the surface reported and what the
+game was given, or, if the game made a swapchain without asking for the surface's capabilities this way, that it was not
+applied. Measured at 4K with vsync, paused, on the Charming lot: far, middle and closest zoom 60 fps, against 30-60, 30
+and 30 with 2 images. It costs up to one frame more latency and one more swapchain image.
 
 ## Faster sprite conversion (`fast_sprites`)
 
 Key `fast_sprites`, applied by the proxy at the game's first display call (with `res_1080_15x`, after SimsModLoader's
-check); `fast_sprites=0` turns it off. A zoom level change converts every sprite of
-the new level: each pixel is a palette index and an alpha byte, which the game turns into premultiplied 32-bit colour at
-5-6-5 precision (in `Sims.exe` 1.10.7 at VA 0x679C30), with a virtual call per pixel to a colour-key test (magenta at
-full alpha is left out). Measured in Magic Town, that conversion was about 55 % of a 0.66-0.85 s level-change pause,
-file reading about 2 %. The proxy points the function's one call (VA 0x67A7F0) at its own `FastPix`, which gives the
-same bytes: the colour-key test inline when the sprite uses the game's own (thunk VA 0x406070 calling VA 0x7396B0); any
-other test goes to the game's conversion. Pixels with full alpha (above 0xF8) or none (below 2) come from a 256-entry
-table per sprite. The call, the conversion, the thunk and the test are found by their bytes first (see [Finding the
-game's code](#finding-the-games-code)); otherwise the proxy leaves the game alone and logs why. The search pins the
+check); `fast_sprites=0` turns it off. A zoom level change converts every sprite of the new level: each pixel is a
+palette index and an alpha byte, which the game turns into premultiplied 32-bit colour at 5-6-5 precision (in `Sims.exe`
+1.10.7 at VA 0x679C30), with a virtual call per pixel to a colour-key test (magenta at full alpha is left out). Measured
+in Magic Town, that conversion was about 55 % of a 0.66-0.85 s level-change pause, file reading about 2 %. The proxy
+points the function's one call (VA 0x67A7F0) at its own `FastPix`, which gives the same bytes: the colour-key test
+inline when the sprite uses the game's own (thunk VA 0x406070 calling VA 0x7396B0); any other test goes to the game's
+conversion. Pixels with full alpha (above 0xF8) or none (below 2) come from a 256-entry table per sprite. The call, the
+conversion, the thunk and the test are found by their bytes first (see [Finding the game's
+code](#finding-the-games-code)); otherwise the proxy leaves the game alone and logs why. The search pins the
 conversion's code, not the data it reads (palette and pixels as the game stores them). So the first 64 sprites with the
 colour-key test and the first 64 without it also go through the game's own conversion, into a copy, and every pixel is
 compared (once; 11 ms for 64 sprites in game). If one differs, that sprite gets the game's bytes, every later sprite
-goes to the game's conversion, and the log says so. That checks only the pixel values those sprites hold. At exit
-`reticulayer_proxy.log` gets the sprite and pixel counts, the time, and what the check found. The test harness checks
-this with a stand-in for the game's conversion that differs in one pixel (`ratest.exe`).
+goes to the game's conversion, and the log says so. That checks only the pixel values those sprites hold. The test
+harness checks this with a stand-in for the game's conversion that differs in one pixel (`ratest.exe`). The totals
+(sprites, pixels, times, differences) go to `reticulayer_proxy.log` only if the game unloads the proxy when it ends,
+which it normally does not.
 
 `fast_sprites_check=1` (debug) checks every sprite instead, and times both conversions; every differing sprite gets the
 game's bytes. Measured at 4K on the Mayer lot (zooming across all levels):
@@ -761,7 +763,8 @@ exports `wine_get_version`, the proxy therefore also:
 
 `build.bat` compiles everything with MSVC for x86 into `out\`:
 
-- `reticulayer.dll` from `reticulayer.cpp`, with `reticulayer.def` (exports) and `reticulayer.rc` (the font);
+- `reticulayer.dll` from `reticulayer.cpp`, with `reticulayer.def` (exports) and `reticulayer.rc` (the font and the
+  packed picture shapes);
 - `msvfw32.dll` from `proxy\reticulayer_proxy.cpp` and `proxy\version.def` (also works renamed to `version.dll`);
 - `ovtest.exe` from `ovtest.cpp`;
 - `trtest.exe` from `trtest.cpp`;
@@ -804,8 +807,8 @@ The layer is one translation unit: `reticulayer.cpp` holds the Vulkan hooks and 
 | `caticons.h` | what each catalog icon is made of |
 | `known_shaders.h` | the game's 33 shaders |
 
-The proxy is one too: `proxy\reticulayer_proxy.cpp` includes `cursors.h` (the mouse cursors) and `cursorart.h` (their
-shapes).
+The proxy is one too: `proxy\reticulayer_proxy.cpp` includes `smoothsims.h` (`smooth_sims`) and `cursors.h` (the mouse
+cursors), which includes `cursorart.h` (their shapes).
 
 ### Tests
 
@@ -826,20 +829,20 @@ script also checks the layer's log for the expected lines. The setups cover:
 
 `trtest.exe selftest` then redraws the game's fonts at whole and fractional scales and checks the Simoleon; it needs the
 game's `UIGraphics\UIGraphics.far` one folder up and is skipped without it. The same goes for `trtest.exe pictures`,
-which finds and redraws every picture of `uipictures.txt` and hands three (one of them a speech bubble) to `ovtest` to
-draw through the layer; it also needs `GameData\Sprites.iff` and the four object archives. `trtest.exe catalog` draws
-every icon of `caticons.h` from the game's files, compares it with the icon, and hands one to `ovtest`. `ratest.exe`
-runs the proxy's `fast_sprites` check against a stand-in for the game's conversion, the code search on made-up code,
-`res_1080_15x` on a made-up mode list, and `native_res`: its names for a few screen sizes, and both its steps on
-`ratest.exe` itself (a copy of the game's fallback function). It also loads every cursor file of the game through the
-hook, compares each drawing with its file, and runs `smooth_sims` on a made-up animator. The run
-ends with `ALL TESTS PASSED`.
+which finds and redraws every picture of `uipictures.txt` and hands four (one of them a speech bubble, one redrawn only
+in parts) to `ovtest` to draw through the layer; it also needs `GameData\Sprites.iff` and the four object archives.
+`trtest.exe catalog` draws every icon of `caticons.h` from the game's files, compares it with the icon, and hands one to
+`ovtest`. `ratest.exe` runs the proxy's `fast_sprites` check against a stand-in for the game's conversion, the code
+search on made-up code, `res_1080_15x` on a made-up mode list, and `native_res`: its names for a few screen sizes, and
+both its steps on `ratest.exe` itself (with a small stand-in for the game's fallback function). It also loads every
+cursor file of the game through the hook, compares each drawing with its file, and runs `smooth_sims` on a made-up
+animator. The run ends with `ALL TESTS PASSED`.
 
 The harness is set apart by environment variables: `RETICULAYER_FORCE=1` activates the layer outside `Sims.exe` and
 makes it read `[test]`; with `RETICULAYER_GAME_INI=1` it reads `[filter]` as the game does. The test copy loads through
 `test\VkLayer_reticulayer_test.json` as `VK_LAYER_reticulayer_test`.
 
-The game's shaders are not in this repository. When `test\shader_15.spv` is missing, `test.bat` runs
-`ovtest extract <Sims.exe> test`, which finds all 33 modules in `Sims.exe` (from `SIMS_EXE`, else `..\Sims.exe`) by
-their size and hash in `known_shaders.h` and writes them as `shader_NN.spv`. The modules are stored unencrypted, so
-this works with Steam's wrapped `Sims.exe` as well.
+The game's shaders are not in this repository. When `test\shader_15.spv` is missing, `test.bat` runs `ovtest extract
+<Sims.exe> test`, which finds all 33 modules in `Sims.exe` (from `SIMS_EXE`, else `..\Sims.exe`) by their size and hash
+in `known_shaders.h` and writes them as `shader_NN.spv`. The modules are stored unencrypted in both the Steam and the EA
+app build.

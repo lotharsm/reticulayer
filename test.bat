@@ -60,7 +60,7 @@ call :run fsr "%SM8%" "outline=%L8%" "fsr=%L8%"
 for %%S in (21 22 23 26 27 28 31) do call :hasr "smooth: patched #%%S, .* module created, outline, FSR 1$" "#%%S is not FSR 1"
 call :hasr "frag #23 sets=[0-9] (smooth twin created)" "no #23 twin pipeline"
 
-echo === smooth + outline + soften + fsr (the game setup with FSR 1)
+echo === smooth + outline + soften + fsr (soft edges and FSR 1 together)
 call :run soften "%SM7%" "outline=21 26 27 28 31" "soften=15 22" "fsr=%L7%"
 call :hasr "smooth: patched #22, .* module created, outline, soft edges, depth bias, FSR 1$" "#22 is not soft + FSR 1"
 
@@ -424,7 +424,7 @@ echo === defaults=0 and nothing else (no filter)
 > "%INI%" (echo [test]& echo defaults=0)
 %OVT% nearest %GAME% || set FAIL=1
 
-echo === no ini: the built-in defaults (the confirmed setup, upscale=15 included)
+echo === no ini: the built-in defaults (upscale=15 included)
 call :fresh
 del "%INI%"
 %OVT% upscale %GAME% || set FAIL=1
@@ -487,7 +487,7 @@ call :has "vkCreateShaderModule:" "verbose log: no object lines"
 
 echo === text redraw self-test (needs the game's UIGraphics\UIGraphics.far one folder up; skipped without it)
 if exist "..\UIGraphics\UIGraphics.far" (out\trtest.exe "..\UIGraphics\UIGraphics.far" selftest || set FAIL=1) else echo skipped: no UIGraphics.far
-echo === ui_redraw: every picture of uipictures.txt found and redrawn, then two and a speech bubble drawn through the layer (needs UIGraphics.far and Sprites.iff too)
+echo === ui_redraw: every picture of uipictures.txt found and redrawn, then three and a speech bubble drawn through the layer (needs UIGraphics.far and Sprites.iff too)
 if not exist "..\UIGraphics\UIGraphics.far" (echo skipped: no UIGraphics.far& goto nopics)
 out\trtest.exe "..\UIGraphics\UIGraphics.far" pictures "%M%\picture.bin" || set FAIL=1
 echo === ui_redraw: every catalog icon of caticons.h found and drawn; one of them through the layer too (needs the game's files)
@@ -696,7 +696,7 @@ rem one run: %2 the key, %3 OVTEST_OFF
 :osrun
 if exist "%M%\os-%2.bin" del "%M%\os-%2.bin"
 if exist "%M%\os-%2.bin.off" del "%M%\os-%2.bin.off"
-call :ini "edge_aa=1" "edge_aa_energy=1" "edge_depth=1" "edge_crease=1 0" "world_any_size=1" %CS% "crease_flags=1" "edge_aa_prepass=1" "crease_mask=2" "edge_defer_copy=1" "pass_tiles=1" "edge_off_skip=%2"
+call :ini "edge_aa=1" "edge_aa_energy=1" "edge_depth=1" "edge_crease=1 0" "world_any_size=1" %CS% "crease_flags=1" "edge_aa_prepass=1" "crease_mask=1" "edge_defer_copy=1" "pass_tiles=1" "edge_off_skip=%2"
 set OVTEST_DUMP=%M%\os-%2.bin
 set OVTEST_OFF=%3
 %OVT% %1 %GAME% > "%M%\offskip-out.txt" || call :outfail "%M%\offskip-out.txt" "%M%\offskip-fail-%1-%2.txt" "%1 edge_off_skip=%2"
@@ -733,7 +733,7 @@ exit /b 0
 rem one run: %4 the key, %5 edge_aa, %6 edge_depth (a run off 1 fails the harness's own model, which knows 1 only: not counted)
 :ptrun
 if exist "%M%\pt-%4-%5-%6.bin" del "%M%\pt-%4-%5-%6.bin"
-call :ini "edge_aa=%5" %CE% "edge_depth=%6" %CI% "world_any_size=1" %CS% "crease_flags=1" "edge_aa_prepass=%2" "crease_mask=2" %CD% "pass_tiles=%4"
+call :ini "edge_aa=%5" %CE% "edge_depth=%6" %CI% "world_any_size=1" %CS% "crease_flags=1" "edge_aa_prepass=%2" "crease_mask=1" %CD% "pass_tiles=%4"
 set OVTEST_DUMP=%M%\pt-%4-%5-%6.bin
 set PTR=0
 %OVT% %1 %GAME% > "%M%\ptile-out.txt" || set PTR=1
@@ -755,7 +755,7 @@ exit /b 0
 rem edge_defer_copy: %1 mode, %2 the extra pass (OVTEST_EXTRA_PASS 0-7, listed in ovtest.cpp worldPass), %3 the key
 :skipe
 call :world %1
-call :ini "edge_aa=1" "edge_depth=1" %CI% "world_any_size=1" %CS% "crease_flags=1" "edge_aa_prepass=1" "crease_mask=2" "edge_defer_copy=%3"
+call :ini "edge_aa=1" "edge_depth=1" %CI% "world_any_size=1" %CS% "crease_flags=1" "edge_aa_prepass=1" "crease_mask=1" "edge_defer_copy=%3"
 set OVTEST_EXTRA_PASS=%2
 %OVT% %1 %GAME% > "%M%\skipe-out.txt" || call :outfail "%M%\skipe-out.txt" "%M%\skipe-fail-%1-%2-%3.txt" "%1 extra pass %2 edge_defer_copy=%3"
 set OVTEST_EXTRA_PASS=
@@ -789,21 +789,21 @@ exit /b 0
 
 rem the override line of a run with the built-in defaults (split: findstr strings must stay short)
 :defaults
-call :has "filter override: ON, targets: smooth #21 set 0 binding 0, smooth #22 set 0 binding 0, smooth #23 set 0 binding 0," "built-in defaults, part 1 of 7 missing"
-call :has " smooth #26 set 0 binding 0, smooth #27 set 0 binding 0, smooth #28 set 0 binding 0, smooth #31 set 0 binding 0;" "built-in defaults, part 2 of 7 missing"
-call :has "; outline #21 #22 #23 #26 #27 #28 #31; soft edges #22" "built-in defaults, part 3 of 7 missing"
-call :has " soft edges #22 (depth bias 4 px + 0.002); end bias #22 (0 px + 2e-05 at the near end);" "built-in defaults, part 4 of 7 missing"
-call :has " FSR 1 #21 #22 #23 #26 #27 #28 #31 (sprite sharpen 0.25) (wall gauss 0.7); EASU coherence #26 #27 #28 #31;" "built-in defaults, part 5 of 7 missing"
-call :has "; EASU alpha #23; corner alpha #26 #27 #28; seam marks #21 #22 #26 #27 #28; hole marks #26 #27 #28; upscale (FSR 1 where magnified) #15 (from 1.25x," "built-in defaults, part 6a missing"
-call :has " #15 (from 1.25x, sharpen 1, soft 0.3, branch, portraits sharpen 0 soft 0.4 on 180x135);" "built-in defaults, part 6c missing"
+call :has "filter override: ON, targets: smooth #21 set 0 binding 0, smooth #22 set 0 binding 0, smooth #23 set 0 binding 0," "built-in defaults, smooth #21-#23 missing"
+call :has " smooth #26 set 0 binding 0, smooth #27 set 0 binding 0, smooth #28 set 0 binding 0, smooth #31 set 0 binding 0;" "built-in defaults, smooth #26-#31 missing"
+call :has "; outline #21 #22 #23 #26 #27 #28 #31; soft edges #22" "built-in defaults, outline missing"
+call :has " soft edges #22 (depth bias 4 px + 0.002); end bias #22 (0 px + 2e-05 at the near end);" "built-in defaults, soft edges or end bias missing"
+call :has " FSR 1 #21 #22 #23 #26 #27 #28 #31 (sprite sharpen 0.25) (wall gauss 0.7); EASU coherence #26 #27 #28 #31;" "built-in defaults, FSR 1 or coherence missing"
+call :has "; EASU alpha #23; corner alpha #26 #27 #28; seam marks #21 #22 #26 #27 #28; hole marks #26 #27 #28; upscale (FSR 1 where magnified) #15 (from 1.25x," "built-in defaults, alpha or marks missing"
+call :has " #15 (from 1.25x, sharpen 1, soft 0.3, branch, portraits sharpen 0 soft 0.4 on 180x135);" "built-in defaults, upscale missing"
 call :has "(gate 0.15), Simoleon from its own outline; UI redraw: known UI pictures drawn from shapes; panel scale" "built-in defaults, the Simoleon missing"
-call :has " on 180x135); edge AA 1 along straight edges (coherence 0.6-0.8 energy-weighted, energy 0.0003-0.001) on the world copy (not the UI)" "built-in defaults, part 6e missing"
-call :has ", and creases 1 (angle 0.17), depth flags from a compute pass, edge AA products from a compute pass (16-bit), blur weights from a compute pass (16-bit), the flag and mask passes reading through group tiles, the depth copy recorded late" "built-in defaults, part 7 of 8 missing"
-call :has ", the depth copy recorded late (dropped when the world pass repeats), the depth copy and its passes left out while the override is off, and seams blended where two marked piece ends meet, and enclosed 1-2 pixel holes filled;" "built-in defaults, part 7a missing"
-call :has "holes filled; text redraw: from the font outline at the UI scale (1.25-8x, measured per draw)" "built-in defaults, part 7b missing"
+call :has " on 180x135); edge AA 1 along straight edges (coherence 0.6-0.8 energy-weighted, energy 0.0003-0.001) on the world copy (not the UI)" "built-in defaults, edge AA missing"
+call :has ", and creases 1 (angle 0.17), depth flags from a compute pass, edge AA products from a compute pass (16-bit), blur weights from a compute pass (16-bit), the flag and mask passes reading through group tiles, the depth copy recorded late" "built-in defaults, creases or the compute passes missing"
+call :has ", the depth copy recorded late (dropped when the world pass repeats), the depth copy and its passes left out while the override is off, and seams blended where two marked piece ends meet, and enclosed 1-2 pixel holes filled;" "built-in defaults, late copy, seams or holes missing"
+call :has "holes filled; text redraw: from the font outline at the UI scale (1.25-8x, measured per draw)" "built-in defaults, text redraw missing"
 call :has "edge_skip_1x: the world edge filters are skipped where the game draws at 1x" "built-in defaults, edge_skip_1x missing"
 call :has "sprite cache: #21 #22 #26 copies per texture (16-bit colour)" "built-in defaults, sprite_cache missing"
-call :has "drawn from shapes; panel scale: small UI targets rendered at the UI scale (reticulayer.ini, Ctrl+F11 toggles)" "built-in defaults, part 8 of 8 missing"
+call :has "drawn from shapes; panel scale: small UI targets rendered at the UI scale (reticulayer.ini, Ctrl+F11 toggles)" "built-in defaults, panel scale missing"
 call :has "upscale: #15 from 1.25x: premultiplied created" "no upscale twin"
 call :has "world: #15 patched, module created (edge AA 1, energy-weighted;" "no world edge AA module"
 exit /b 0

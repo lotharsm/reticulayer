@@ -74,8 +74,8 @@ all the way.
    press Enter. On Linux, and with version 0.9.4 or older, it is somewhere else: see
    [Where the log files are](#where-the-log-files-are).
 3. Open `reticulayer.log` with a text editor such as Notepad.
-4. Near the end, look for a line that starts with `Reticulayer` and ends with `filter override ON (Ctrl+F11 toggles)`.
-   If this line also says `all 33 game shaders recognised`, everything works.
+4. Near the end, look for a line that has `Reticulayer` right after the time in square brackets and ends with `filter
+   override ON (Ctrl+F11 toggles)`. If this line also says `all 33 game shaders recognised`, everything works.
 
 ## Settings
 
@@ -122,7 +122,8 @@ Close the game and delete these from the game folder:
 
 - `msvfw32.dll` (or `version.dll`, if you renamed it because of another mod)
 - `reticulayer.dll`, `reticulayer.ini`, and on Linux `reticulayer-wine-addon.dll`
-- from versions up to 0.9.4, if you find them there: the file `VkLayer_reticulayer.json` and the folder `reticulayer`
+- from versions up to 0.9.4, if you find them there: the file `VkLayer_reticulayer.json`, the folder `reticulayer`, and
+  on Linux the file `reticulayer-wine.dll`
 
 Then paste `%LOCALAPPDATA%` into the address bar of File Explorer, press Enter and delete the folder `Reticulayer` there
 (on Linux, see [Where the log files are](#where-the-log-files-are)). It holds the log files.
@@ -148,9 +149,9 @@ The game is then as it was before. If anything looks wrong in your saved games, 
 ### It worked before, but not after a game update
 
 The update probably changed something that Reticulayer doesn't know yet. The improvements that no longer fit then switch
-themselves off, and the game still runs. To check, open the log file `reticulayer.log` (see
-[Checking that it works](#checking-that-it-works)) and look near the end for a line that starts with
-`WARNING Reticulayer`. If you find one, please report it (see below).
+themselves off, and the game still runs. To check, open the log file `reticulayer.log` (see [Checking that it
+works](#checking-that-it-works)) and look near the end for a line that has `WARNING Reticulayer` after the time in
+square brackets. If you find one, please report it (see below).
 
 ### The game does not start, or crashes
 

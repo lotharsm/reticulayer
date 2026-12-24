@@ -27,8 +27,9 @@
 //   spcache     sprite_cache (test.bat, built-in setup): #26 sprites drawn three times, frames B and C
 //               reading the copies, compared with frame A
 //   piccache    picture_cache (built-in setup): a screen of #15 pictures at 3x, likewise
-//   edgebig     the world edge filters at full size (built-in setup): a world pass and its 1:1 copy, timed, likewise
-//   spritebig   a screen of floors (#21) and walls (#22), timed, likewise
+//   edgebig     the world edge filters at full size (built-in setup): a world pass and its 1:1 copy, timed; the
+//               filters must change the picture
+//   spritebig   a screen of floors (#21) and walls (#22), timed; the last run must match the first
 //
 // Passes 1-3 (every mode but upscale, depthflags, panel, spcache, piccache, edgebig and spritebig, which return before them) render the game's
 // own #16/#15 pair (textured quad) into a 64x3 target from a 2x1 black|white texture read through a NEAREST sampler,
@@ -84,7 +85,7 @@ static VkDevice dev;
 #define DFN(name) auto name = (PFN_##name)vkGetDeviceProcAddr(dev, #name)
 
 // ovtest extract <Sims.exe> <folder>: writes the game's SPIR-V modules as <folder>\shader_NN.spv, found in the exe by the
-// size and FNV-1a hash in known_shaders.h. The repository carries no game code; test.bat runs this once.
+// size and FNV-1a hash in known_shaders.h. The shaders are not in the repository; test.bat runs this once.
 static int Extract(const char* exe, const char* dir) {
     std::vector<uint8_t> b;
     if (FILE* f = fopen(exe, "rb")) {
@@ -1566,9 +1567,10 @@ int main(int argc, char** argv) {
         if ((r = vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE))) return r;
         return vkDeviceWaitIdle(dev);
     };
-    // ui_redraw=1: a picture from the game's files (picture.bin, .bin2, .bin3: trtest writes them, the image as the game
-    // uploads it and its drawing), drawn at 3x by pipe: the target rows must be exactly the redrawn twin (made at the
-    // start of a command buffer after the first draw). gain: what the shader multiplies red and blue, and green, by.
+    // ui_redraw=1: a picture from the game's files (picture.bin, .bin2, .bin3 and the catalog icon .bin5: trtest
+    // writes them, the image as the game uploads it and its drawing), drawn at 3x by pipe: the target rows must be
+    // exactly the redrawn twin (made at the start of a command buffer after the first draw). gain: what the shader
+    // multiplies red and blue, and green, by.
     // rowPtr (rowVbs' vertices, struct V): then twice as wide too, as the middle part of a button: the same twin.
     // Without the file: nothing.
     auto pictureCheck = [&](const char* name, const char* tag, VkPipeline pipe, VkPipeline other, VkPipelineLayout layout, VkBuffer vb,
@@ -2197,7 +2199,7 @@ int main(int argc, char** argv) {
             out.assign((uint8_t*)rbPtr, (uint8_t*)rbPtr + (size_t)TW * TH * 4);
             return VK_SUCCESS;
         };
-        // the pixels whose colour or alpha differs by more than `over` levels, in the rectangle (all: the whole image)
+        // frames A-D: the images, the layer's counters before each and after the last, the GPU times
         std::vector<uint8_t> f[4];
         uint64_t n[5][4];
         double t[4];
@@ -2241,9 +2243,9 @@ int main(int argc, char** argv) {
     }
     // edgebig: the world edge filters at full size (3840x2160, or OVTEST_SIZE=<w>x<h>): a world pass with an uploaded depth
     // (a sloped ground with rough patches, 260 turned boxes standing on it with a crease down the front, some of them
-    // marked as piece ends) and the 1:1 copy, twice (the layer learns the depth in the first). The second copy goes to
-    // OVTEST_DUMP. OVTEST_PIC=<file> (raw RGBA, the same size) replaces the drawn picture. Prints the GPU time of the
-    // passes after the world pass and of the world copy, the best of 5.
+    // marked as piece ends) and the 1:1 copy, OVTEST_RUNS times (6; the layer learns the depth in the first). The last
+    // copy goes to OVTEST_DUMP. OVTEST_PIC=<file> (raw RGBA, the same size) replaces the drawn picture. Prints the GPU
+    // time of the passes after the world pass and of the world copy, the best of the runs after the first.
     if (!strcmp(argv[4], "edgebig")) {
         DFN(vkCreateQueryPool);
         DFN(vkCmdResetQueryPool);
@@ -4296,8 +4298,8 @@ int main(int argc, char** argv) {
         // Pass 8: premultiplied edge with #26. Colour white | (128,128,128,128) | clear | clear, depth 0|0|255|0.
         // Alpha / coverage in every row: 255 for x < 16, 128 for x = 16..31, discarded (0) after. Colour: the
         // smoothed rows must match the nearest row 1 (#26 multiplies by a tint of ~1.031, so white at half
-        // alpha is 132, not 128). The first smooth patch averaged premultiplied colours as if they were
-        // straight and drew up to 215 here: a rim brighter than the sprite.
+        // alpha is 132, not 128). Averaging the premultiplied colours as if they were
+        // straight would give up to 215 here: a rim brighter than the sprite.
         VkDescriptorSet s26g[2];
         CHECK(vkAllocateDescriptorSets(dev, &dsai, s26g));
         dii[0].imageView = viewG;

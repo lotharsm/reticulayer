@@ -416,16 +416,16 @@ static std::map<uint64_t, uint64_t> g_edImgs;  // world image -> the depth image
 static std::map<uint64_t, EdCopy> g_edCopies;  // world depth image -> our copy
 static std::vector<std::pair<uint64_t, EdCopy>> g_edGrave;  // copies of destroyed depth images (Reap, kGraveFrames)
 static uint64_t g_edCopyCount = 0, g_edDraws = 0, g_edFallback = 0;
-// edge_defer_copy=1 (built in; with edge_depth): the depth copy and its flag, mask and
-// products passes after a world pass are recorded late, at the end of the command buffer or just before something
-// there could change the depth or discard the world images (a transfer into the depth, a barrier from the undefined layout, another pass that attaches
+// edge_defer_copy=1 (built in; with edge_depth): the depth copy and its flag, mask and products passes after a world
+// pass are recorded late, at the end of the command buffer or just before something there could change the depth or
+// discard the world images (a transfer into the depth, a barrier from the undefined layout, another pass that attaches
 // them or has a depth attachment, secondary command buffers, the game's compute state). Layout changes by the game's
 // barriers are followed (the copy reads the images in their layout then); a change of the world image's colour is
 // not waited for (the products pass then reads the colour the world copy reads). When the same world pass begins
 // again first, the waiting copy is dropped: that pass's own copy replaces it before anything read it. With a pie menu
 // open the game draws a second pass into the world image each frame (after a colour-only pass, barriers that move the
-// world depth to a shader-read layout and back, and a blit of the dimmed circle into it), and everything ran twice;
-// now once.
+// world depth to a shader-read layout and back, and a blit of the dimmed circle into it); without this the copy and its
+// passes would run twice.
 static bool g_edDefer = false;
 static uint64_t g_edDeferred = 0, g_edDropped = 0, g_edDeferMiss = 0;
 static std::map<std::string, uint64_t> g_edFlushWhy;  // what made the waiting parts be recorded (for the summary)
@@ -473,8 +473,8 @@ static bool g_upscaleBranch = false;  // upscale_branch= (built in 1): skip the 
 static float g_upscaleSoft = 0;     // upscale_soft=: how far the upscale twins move towards bilinear (softer edges)
 static uint64_t g_smoothDraws = 0, g_shadowAllocs = 0, g_shadowRefills = 0, g_shadowFails = 0;
 
-// Built-in defaults: the setup confirmed in game. Each feature runs with the value here; only the test harness
-// switches it or changes the value (see Ini below).
+// Built-in defaults. Each feature runs with the value here; only the test harness switches it or changes the value (see
+// Ini below).
 static const wchar_t kDefSmooth[] = L"21:0.0 22:0.0 23:0.0 26:0.0 27:0.0 28:0.0 31:0.0";
 static const wchar_t kDefOutline[] = L"21 22 23 26 27 28 31";
 static const wchar_t kDefSoften[] = L"22";
@@ -494,7 +494,7 @@ static const wchar_t kDefEdgeCrease[] = L"1";   // edge_crease (creases from the
 // crease_mask (built in): blur branches and weights from a compute pass, 16-bit
 // crease_flags (built in): depth flags from a compute pass; same image, less GPU time
 // pass_tiles (built in): flag and mask passes read through group-shared tiles; same image
-// sprite_cache (built in): #26 copies per texture, 16-bit; tie bias
+// sprite_cache (built in): #21, #22 and #26 copies per texture, 16-bit; tie bias
 // picture_cache (built in): still pictures enlarged once, 8-bit
 // edge_off_skip (built in): no depth copy or passes with the override off; same image
 static const wchar_t kDefSeamBlend[] = L"21 22 26 27 28";  // seam_blend on floors, walls and objects

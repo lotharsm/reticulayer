@@ -250,8 +250,9 @@ static bool ModeListTest() {
     return ok;
 }
 
-// native_res on this program itself: a copy of the game's DefaultModeName (same bytes; it pushes this program's
-// "1024x768 (4:3)", the only one in its .rdata) and the helper it calls (ecx: where the text goes)
+// native_res on this program itself: a stand-in for the game's DefaultModeName with the bytes NativeApply looks for (it
+// pushes this program's "1024x768 (4:3)", the only one in its .rdata) and the helper it calls (ecx: where the text
+// goes)
 static const char kTestDefault[] = "1024x768 (4:3)";
 static const char* g_taken = nullptr;
 static void __fastcall TakeName(const char** out, int, const char* s) { *out = s; }
@@ -271,7 +272,7 @@ extern "C" __declspec(naked) const char** __cdecl TestDefaultModeName(const char
 }
 
 // The name by the game's rule for a few screens; then both steps on this program: the default text blanked, the
-// copy of DefaultModeName giving the primary monitor's name
+// stand-in for DefaultModeName giving the primary monitor's name
 static bool NativeTest() {
     const struct {
         int w, h;

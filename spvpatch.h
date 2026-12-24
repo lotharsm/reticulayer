@@ -54,7 +54,7 @@ struct Rule {
     bool outline = false;
     // With outline: soft edges. Pixels with coverage >= 0.5 stay opaque; outside them alpha falls from 1 to 0
     // within one screen pixel: clamp((coverage - 0.5) / fwidth(coverage) + 1, 0, 1). Walls only: an object's alpha
-    // test cuts the ramp, and objects cannot take a depth bias (their soft pixels hid the next tile of a
+    // test cuts the ramp, and objects cannot take a depth bias (their soft pixels would hide the next tile of a
     // multi-tile object).
     bool soften = false;
     // With soften: soft edge pixels write their depth farther away, so a sprite drawn just after them at
@@ -274,8 +274,7 @@ static inline uint32_t FloatBits(float f) {
 }
 
 // PatchSmooth's *extraDone: one bit per part that was asked for (in the Rule) and applied. The layer (reticulayer.cpp) tests
-// them to reject a twin or to log what it got. Bits 1u << 1, 2, 8 and 15 belonged to removed filters; 1u << 3, 5, 6 and
-// 7 are free.
+// them to reject a twin or to log what it got. Bits not listed are free.
 enum ExtraDone : unsigned {
     kExCoherence = 1u << 0,      // fsrCoherence (fsr_coherence=)
     kExUpSoft = 1u << 4,         // pictureSoft (upscale_soft=)
@@ -2614,7 +2613,7 @@ static inline int PatchSmooth(std::vector<uint32_t>& code, uint32_t set, uint32_
 
 // pass_tiles= : the texels an 8x8 group of a compute pass reads, loaded once into group-shared memory. Entry k
 // (0 <= k < tw * th) holds the texel at the group's origin + (ox, oy) + (k % tw, k / tw), clamped into the image as
-// each read was before, so the values are the same; each invocation loads entries lidx, lidx + 64, ..., the group
+// each read without tiles is, so the values are the same; each invocation loads entries lidx, lidx + 64, ..., the group
 // waits (OpControlBarrier), and then a read at tile offset o is entry base + o (base = ly * tw + lx). TileDecl goes
 // before the function (types, the shared array, the LocalInvocationId variable and every integer constant 0..tw * th,
 // so that none is made inside the function); TileLoad at the top of the function; TileRead per read.

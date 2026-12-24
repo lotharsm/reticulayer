@@ -446,12 +446,13 @@ static void SpOnBegin(DeviceData* dd, VkCommandBuffer cb) {
     }
 }
 
-// each present: graves, late submits, eviction (not drawn for 600 frames; above 512 MB the least recently drawn), the report
+// each present: graves, copies wanted in secondary command buffers, eviction (not drawn for 600 frames; above 512 MB the
+// least recently drawn), the report
 static void SpPresent(DeviceData* dd, uint64_t frame) {
     std::lock_guard<std::mutex> l(g_st);
     const double tp0 = SpNowMs();
     Reap(g_spGrave, frame, [&](SpCopy& c) { SpFree(dd, c); });
-    for (auto& w : g_spWant)  // a submit not seen (another submit path): made 3 frames on
+    for (auto& w : g_spWant)  // drawn in a secondary command buffer (SpSubmitted sees none): made 3 frames on
         if (!w.ready && frame >= w.frame + 3) w.ready = true;
     for (auto it = g_spCopies.begin(); it != g_spCopies.end();) {  // a bake not submitted 3 frames on: lost
         auto nx = std::next(it);

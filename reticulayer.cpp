@@ -11,19 +11,24 @@
 //      reticulayer.log          events (instance, device, samplers, pipelines, swapchain)
 //      reticulayer_summary.txt  aggregated draw table, rewritten periodically and at exit
 //
-// 2. Filter override (reticulayer.ini next to the DLL: [filter]: enabled; every feature runs with the built-in
-//    defaults kDef... (the test harness switches them in [test], see Ini); Ctrl+F11 toggles in game):
+// 2. Filter override (reticulayer.ini next to the DLL, [filter]: enabled, ui_redraw, verbose_log and the debug keys;
+//    every other feature runs with the built-in defaults kDef... (the test harness switches them in [test], see Ini);
+//    Ctrl+F11 toggles in game):
 //    - sprite twins (smooth=, outline, FSR, alpha, seam and hole marks): the game's fragment shader is patched
 //      (spvpatch.h) and a twin pipeline bound in place of the game's.
 //    - #15 upscale (upscale=) and the world twin: the 1:1 world copy with the edge filters (edge_aa, edge_depth,
 //      edge_crease, seam_blend, hole_fill) and their compute passes (flags, products, mask).
 //    - text redraw (text_redraw=, textredraw.h): magnified text drawn again from fonts.
+//    - UI redraw (ui_redraw=, picredraw.h, catalog.h): known UI pictures and catalog icons drawn again from shapes.
 //    - panel scale (panel_scale=): small UI render targets rendered at the UI scale into twins.
-//    - sprite cache (sprite_cache=): the #26 objects' patched shader worked out once per texture.
+//    - sprite cache (sprite_cache=): the patched shader of floors, walls and #26 objects worked out once per texture.
+//    - picture cache (picture_cache=): still #15 pictures enlarged once.
 //    - debug: the Ctrl+F9 log sequence, gpu_timing=, frame_stats=.
-//    Game handles are never modified; the layer binds its own twins and copies instead. Exceptions: dualSrcBlend is
-//    added to the device features for seam_blend / hole_fill (written into the game's own VkPhysicalDeviceFeatures2
-//    when its chain has one).
+//    Game handles are never modified; the layer binds its own twins and copies instead. What the game asks for or is
+//    told is changed in three places: dualSrcBlend is added to the device features for seam_blend / hole_fill (written
+//    into the game's own VkPhysicalDeviceFeatures2 when its chain has one); small colour targets that can be read back
+//    get the transfer-destination usage as well (RtReadBackUsage); and the surface reports a minImageCount of at least
+//    3 where its maximum allows it (Layer_vkGetPhysicalDeviceSurfaceCapabilitiesKHR).
 //
 // One translation unit: this file holds the hooks; the rl_*.h parts it includes below hold the rest (TECHNICAL.md,
 // "Build and test", lists them).
@@ -2241,9 +2246,8 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyImage(VkDevice device, VkImage 
         auto t = g_rtImgs.find((uint64_t)img);
         // freed at once: the game may destroy an image only once its submitted work on it is done (Vulkan spec), and its
         // twin was used only in that work. The first-launch expansion import destroys some 500 panels between two
-        // submits, so twins kept until a fence after the next submit held 200 MB and more.
-        // shortcut: trusts the game to follow that rule (it has in every run); a game that breaks it would need the
-        // twins kept until a fence again
+        // submits, so twins kept until a fence after the next submit would hold 200 MB and more.
+        // shortcut: trusts the game to follow that rule; a game that breaks it would need the twins kept until a fence
         if (t != g_rtImgs.end()) {
             FreeRtImg(Dev(device), t->second), ++g_rtFreed;
             g_rtImgs.erase(t);
@@ -2329,8 +2333,8 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkCmdClearDepthStencilImage(VkCommandBuf
     EdTouch(cb, (uint64_t)img, "a transfer into the world images");
     Dev(cb)->CmdClearDepthStencilImage(cb, img, il, v, n, r);
     // panel_scale=: the clear is repeated on the twin, as colour clears are. A panel drawn with depth testing (the
-    // game's event inset, a small 3D view, clears its depth this way and loads it in the pass) otherwise draws into a
-    // twin depth that was never cleared, and nothing passes the depth test: the inset stayed grey.
+    // game's event inset, a small 3D view, clears its depth this way and loads it in the pass) would otherwise draw
+    // into a twin depth that was never cleared: nothing would pass the depth test, and the inset would stay grey.
     // A shared depth twin (GetRtDepth) is not cleared here: the value is kept and the twin pass clears it.
     if (g_panelScale && v) {
         std::lock_guard<std::mutex> l(g_st);
@@ -2694,8 +2698,8 @@ static VKAPI_ATTR void VKAPI_CALL Layer_vkDestroyInstance(VkInstance instance, c
 // asks for (FIFO), its CPU work and the GPU's run one after the other; once both together pass one refresh, every frame
 // waits for a second vblank (30 fps). The game raises its count to minImageCount (capped at maxImageCount) and makes
 // one colour+depth framebuffer per image it gets, so it asks for 3 itself and draws into all of them; nothing in
-// Sims.exe changes. (Asking the driver for 3 behind the game's back left the third image without a framebuffer, and the
-// game crashed.) A surface whose maxImageCount is 1 or 2 is left alone.
+// Sims.exe changes. (Raising the count only in vkCreateSwapchainKHR is not enough: the game then has no framebuffer for
+// the third image and crashes.) A surface whose maxImageCount is 1 or 2 is left alone.
 static VKAPI_ATTR VkResult VKAPI_CALL Layer_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice pd, VkSurfaceKHR surface,
                                                                                        VkSurfaceCapabilitiesKHR* caps) {
     InstanceData* id = Inst(pd);

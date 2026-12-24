@@ -4,8 +4,8 @@
 //        the Simoleon (text_redraw_simoleon) off and on for several fonts and scales
 //        (with the bundled Comic Relief; selftest-installed: the same with the installed Comic Sans MS)
 //        trtest <UIGraphics.far> pictures <picture.bin> [png folder]: every picture of uipictures.txt is found and
-//        redrawn at 3x and 2.8125x, changed ones are refused; picture.bin gets one of them for ovtest (width, height,
-//        texels, texels at 3x)
+//        redrawn at 3x and 2.8125x, changed ones are refused; picture.bin, .bin2, .bin3 and .bin4 get one each for
+//        ovtest (width, height, texels, texels at 3x)
 //        trtest <UIGraphics.far> catalog <picture.bin> [png folder]: every icon of caticons.h is found in the game's files
 //        and drawn at 3x, a changed one is refused, and the icons in the Downloads folder are tried the usual way
 #include "catalog.h"
@@ -440,6 +440,7 @@ int wmain(int argc, wchar_t** argv) {
         tr::StartGdiplus();
         return CatalogCheck(argv[1], argv[3], argc == 5 ? argv[4] : nullptr) ? 0 : 1;
     }
-    printf("usage: trtest <far> selftest [png folder] | simoleon-installed | pictures | catalog <picture.bin> [png folder]\n");
+    printf("usage: trtest <far> selftest | selftest-installed [png folder]\n"
+               "       trtest <far> pictures | catalog <picture.bin> [png folder]\n");
     return 2;
 }

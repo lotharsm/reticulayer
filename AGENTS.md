@@ -47,16 +47,16 @@ with Proton.
 
 ## Rules for the code
 
-- **Never put anything from the game into the repository**: no shaders, pictures, sounds, fonts or program code. Read
-  it at run time from the player's own copy. Tables of numbers (sizes, hashes, sprite numbers) and the
-  screenshots in `docs/` are fine. Do not add Microsoft's Comic Sans either; an installed copy may be used, and Comic
-  Relief is bundled.
+- **Never put anything from the game into the repository**: no shaders, pictures, sounds, fonts or program code. Read it
+  at run time from the player's own copy. Tables of numbers (sizes, hashes, sprite numbers), the byte patterns by which
+  the proxy finds its places in the game's code, and the screenshots in `docs/` are fine. Do not add Microsoft's Comic
+  Sans either; an installed copy may be used, and Comic Relief is bundled.
 - **Nothing is written into the game folder.** Logs and everything else go through `OutDir` (`rl_outdir.h`).
 - **Changes to the game's code or memory** are found by their bytes or by an import's name, never by a fixed address,
   and are checked fully before anything is written. If something does not match, that feature stays off, says why in
   the log, and the game runs on.
 - **A new or changed patch of that kind** also updates "Tested game versions" in TECHNICAL.md in the same commit. Write
-  "tested" only for what was run on that build. Name only official builds of `Sims.exe`.
+  "tested" only for what was run on that build. A build there is one that Steam or the EA app installs.
 - **When the layer cannot do something**, it leaves the game's own picture as it is. It must not crash the game.
 - **Settings**: picture features get no player key in `[filter]` (`ui_redraw` is the one exception). They are always
   on, with a key in the harness's `[test]` section. TECHNICAL.md "Settings" lists all keys.
@@ -80,9 +80,9 @@ with Proton.
 
 ## Files and commits
 
-- `.gitattributes` turns off line-ending conversion. `build.bat`, `test.bat`, `known_shaders.h`,
-  `proxy/reticulayer_proxy.cpp` and `test/VkLayer_reticulayer_test.json` are CRLF, all other text files are LF. Keep
-  it that way: many tools change it without a word.
+- `.gitattributes` turns off line-ending conversion. `build.bat`, `test.bat`, `known_shaders.h` and
+  `proxy/reticulayer_proxy.cpp` are CRLF, all other text files are LF. Keep it that way: many tools change it without a
+  word.
 - One commit per task. Every commit that touches code must build and pass the tests from a clean checkout, for example a
   temporary `git worktree` with `SIMS_EXE` set.
 - Commit, push, tag, release and install into the game folder only when the user asks for it.

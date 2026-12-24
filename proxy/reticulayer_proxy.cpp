@@ -15,7 +15,7 @@
 // under both names, only the first copy loaded does anything; the other only forwards.
 //
 // It only does this inside <folder of this DLL>\Sims.exe, and not when DISABLE_RETICULAYER=1. It writes
-// what it did to reticulayer_proxy.log in that folder (overwritten each start).
+// what it did to reticulayer_proxy.log in %LOCALAPPDATA%\Reticulayer (overwritten each start).
 //
 // Under Wine / Proton (ntdll exports wine_get_version; nothing of this runs on Windows) two things stand in the way:
 // Wine's own vulkan-1.dll loads no Windows layers, and the game runs elevated (integrity 0x3000), so the official
@@ -525,7 +525,7 @@ static BOOL WINAPI R1080EnumDisplayMonitors(HDC dc, LPCRECT clip, MONITORENUMPRO
     return r;
 }
 
-// ---- The code patches (fast_sprites, native_res step 2) wait for the game's first display call ----
+// ---- The code patches (fast_sprites, smooth_sims, native_res step 2) wait for the game's first display call ----
 // Steam's DRM wrapper (section .bind) and EA's copy protection (.ooa) keep Sims.exe's code encrypted until just before
 // the game's entry point: at our DllMain no site matches yet. So the code patches wait for the game's first call of
 // EnumDisplayDevicesA or EnumDisplaySettingsA (through Sims.exe's import table); their byte searches decide there. The
@@ -581,7 +581,8 @@ static void LetModLoaderCheck() {
 // also go through the game's conversion, into a copy, and every pixel is compared: if one differs (the search pins the
 // conversion's code, not the data it reads), that sprite gets the game's bytes and every later one goes to the game's
 // conversion. That checks only the pixel values those sprites hold. fast_sprites_check=1 (debug): every sprite is
-// checked, and every differing one gets the game's bytes (reticulayer_proxy.log at exit).
+// checked, and every differing one gets the game's bytes (reticulayer_proxy.log names the first five; the totals
+// come only if the game unloads this DLL when it ends, which it normally does not).
 static const LONG kPixCheck = 64;
 static int g_fastPix = 0;  // 1 on, 2 on and every sprite checked
 static DWORD g_pixOrig = 0, g_pixThunk = 0, g_pixKey = 0;
