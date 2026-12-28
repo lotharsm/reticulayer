@@ -398,7 +398,7 @@ reads the `.iff` and `.far` files under `GameData\UserObjects`, `Downloads` and 
 of 8 (Seasons) or more, so also those of packs yet to come, once per session and looks for the icon there. It tries
 the usual way (direction 16, else 4, as for beds; the whole object, centred, each state, shifts of up to one texel) and
 uses the result only if it matches the icon: a mean difference below 12 of 255 and no 5x5 patch off by 30 or more. Tried
-on the 122 icons that the game's own `Downloads` folder has, 67 pass; the others would keep the filter. Of the 231 icons
+on the 122 icons that the game's own `Downloads` folder has, 67 pass; the others would be enlarged (below). Of the 231 icons
 of Seasons, 200 pass. Of the others, 20 belong to things that no catalog sells, 10 to objects whose pictures are hardly
 larger than the icon, and one (a wicker basket) differs too much. Seasons' badges on the icons are separate pictures
 drawn over them, so they do not get in the way.
@@ -411,6 +411,13 @@ s in the background with Seasons), and keeps only how each icon is drawn, not th
 20 of those icons takes about as long as one of the listed icons, instead of 0.3 to 0.7 s. A drawing is kept by the
 icon's content and scale, so opening a catalog again, or a new image of the same icon, does not draw it again; above 32
 MB (about 340 icons at 3x) those not shown for longest are dropped. An icon that cannot be drawn is tried once.
+
+An icon without a larger picture (such as that of Unleashed's red pet bowl, 34x22 pixels at the closest zoom) is enlarged
+instead, by `Sharpen` in `catalog.h`. It starts from the filter's own enlargement (EASU) and takes 4 small steps per unit
+of scale (12 at 3x). Each step smooths along the edges and makes them steeper across. A pixel stays between the colours of
+the four texels around it, so there are no halos, and after each step the picture is corrected so that it gives the icon
+when shrunk again. Where the edges run all ways (leaves, a rough surface), the filter's look stays, as sharpening makes
+such a surface look painted. This takes about 25 ms per icon at 3x and adds no detail: it only cleans the edges.
 
 Not in the list: 42 Buy icons (most belong to small objects whose pictures are no larger than the icon), three
 wallpapers without a matching picture, and what no catalog sells (gifts, awards, souvenirs, magic charms). The icons of

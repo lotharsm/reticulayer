@@ -4,7 +4,7 @@
 // The game's makers got it by shrinking the object's pictures of the closest zoom. Those are in the same file, so this
 // does the same again with less shrinking. caticons.h says for each icon of the game which pictures make it and where
 // they lie (numbers only). Downloaded objects and those of later packs (The Sims: Seasons) are tried the usual way
-// (Usual) and kept if they fit.
+// (Usual) and kept if they fit. An icon without a larger picture is enlarged with sharper edges (Sharpen).
 // Everything here runs on up to four threads of its own (Post), so the game never waits for it.
 //
 // An icon's line: its file (archive|file, or a loose file; |file: in the archive of the line above), the BMP_ chunk's
@@ -522,6 +522,116 @@ static void Mix(const uint8_t* src, bool bgr, float sc, Image s, const Spot& at,
     }
 }
 
+// How far the edges around each texel of an icon run one way (0-1): much on an outline, little in leaves or a rough surface
+static std::vector<float> OneWay(const Wide& c) {
+    std::vector<float> o(kN * kN);
+    for (int y = 0; y < kN; ++y)
+        for (int x = 0; x < kN; ++x) {
+            float a = 0, b = 0, d = 0;
+            for (int j = std::max(0, y - 2); j <= std::min(kN - 1, y + 2); ++j)
+                for (int i = std::max(0, x - 2); i <= std::min(kN - 1, x + 2); ++i) {
+                    const float* const l = &c.lum[(j + 2) * c.kW + i + 2];
+                    const float dx = l[1] - l[-1], dy = l[c.kW] - l[-c.kW];
+                    a += dx * dx, b += dx * dy, d += dy * dy;
+                }
+            const float t = sqrtf((a - d) * (a - d) + 4 * b * b) / (a + d + 0.02f);
+            o[y * kN + x] = std::min(std::max((t - 0.25f) / 0.35f, 0.0f), 1.0f);
+        }
+    return o;
+}
+
+// Both states of the icon src at scale sc into px, for an object without a larger picture: enlarged as the upscale filter
+// does it, then in small steps smoothed along the edges and made steeper across them. Every step stays between the colours
+// of the four texels around, so there are no halos, and is corrected so that the result shrunk again is the icon. Where the
+// edges run all ways, the filter's look stays: sharpened, a rough surface looks painted.
+static void Sharpen(const uint8_t* src, bool bgr, float sc, std::vector<uint8_t>& px) {
+    const int W = (int)tr::Scaled(kN * 2, sc), H = (int)tr::Scaled(kN, sc);
+    const float sx = W / (kN * 2.0f), sy = H / (float)kN;
+    px.assign((size_t)W * H * 4, 0);
+    for (int cell = 0; cell < 2; ++cell) {
+        const Cell icon = ReadCell(src, bgr, cell);
+        const Wide wide(icon);
+        const std::vector<float> oneWay = OneWay(wide);
+        const int x0 = cell ? (int)ceilf(kN * sx - 0.5f) : 0, w = cell ? W - x0 : (int)ceilf(kN * sx - 0.5f), n = w * H;
+        auto U = [&](int x) { return (x + x0 + 0.5f) / sx - cell * kN - 0.5f; };
+        auto V = [&](int y) { return (y + 0.5f) / sy - 0.5f; };
+        Image s;
+        s.w = w, s.h = H, s.d.resize((size_t)n * 4);
+        std::vector<float> lo(s.d.size()), hi(s.d.size());
+        std::vector<int> busy;  // the pixels with different texels around: the others stay
+        for (int i = 0; i < n; ++i) {
+            const float u = U(i % w), v = V(i / w);
+            Along(wide, u, v, &s.d[i * 4]);
+            s.d[i * 4 + 3] = 1;
+            const float* const p = &wide.c[(((int)floorf(v) + 2) * wide.kW + (int)floorf(u) + 2) * 4];
+            const __m128 a = _mm_loadu_ps(p), b = _mm_loadu_ps(p + 4), c = _mm_loadu_ps(p + wide.kW * 4), d = _mm_loadu_ps(p + wide.kW * 4 + 4);
+            _mm_storeu_ps(&lo[i * 4], _mm_min_ps(_mm_min_ps(a, b), _mm_min_ps(c, d)));
+            _mm_storeu_ps(&hi[i * 4], _mm_max_ps(_mm_max_ps(a, b), _mm_max_ps(c, d)));
+            if (memcmp(&lo[i * 4], &hi[i * 4], 12)) busy.push_back(i);
+        }
+        const std::vector<float> soft = s.d;
+        std::vector<float> lum(n), way((size_t)n * 4), half((size_t)n * 4), off(kN * kN * 3);
+        auto X = [&](int x) { return std::min(std::max(x, 0), w - 1); };
+        auto Y = [&](int y) { return std::min(std::max(y, 0), H - 1) * w; };
+        for (int step = 0; step < (int)(4 * sc + 0.5f); ++step) {
+            for (int i = 0; i < n; ++i) lum[i] = (s.d[i * 4] + s.d[i * 4 + 1] + s.d[i * 4 + 2]) / 3;
+            for (int i : busy) {
+                const int x = i % w, y = i / w;
+                const float dx = (lum[Y(y) + X(x + 1)] - lum[Y(y) + X(x - 1)]) / 2, dy = (lum[Y(y + 1) + x] - lum[Y(y - 1) + x]) / 2;
+                _mm_storeu_ps(&way[i * 4], _mm_setr_ps(dx * dx, dx * dy, dy * dy, 0));
+            }
+            auto blur = [&](const std::vector<float>& from, std::vector<float>& to, bool down) {
+                static const float share[3] = {1, 0.7165f, 0.2636f};  // e^(-d * d / 3)
+                for (int i : busy) {
+                    __m128 t = _mm_setzero_ps();
+                    for (int k = -2; k <= 2; ++k)
+                        t = _mm_add_ps(t, _mm_mul_ps(_mm_loadu_ps(&from[(size_t)(down ? Y(i / w + k) + i % w : i / w * w + X(i % w + k)) * 4]), _mm_set1_ps(share[abs(k)])));
+                    _mm_storeu_ps(&to[(size_t)i * 4], t);
+                }
+            };
+            blur(way, half, false), blur(half, way, true);
+            Image next = s;
+            for (int i : busy) {
+                const float a = way[i * 4], b = way[i * 4 + 1], d = way[i * 4 + 2], q = sqrtf((a - d) * (a - d) + 4 * b * b);
+                const float turn = q > 0 ? (a - d) / q : 1, r = q / (a + d + 30);
+                const float c = sqrtf((1 + turn) / 2), e = b < 0 ? -sqrtf((1 - turn) / 2) : sqrtf((1 - turn) / 2);  // across the edge
+                auto at = [&](float dx, float dy) {
+                    const float u = i % w + dx, v = i / w + dy;
+                    const int fx = (int)floorf(u), fy = (int)floorf(v);
+                    const __m128 p = _mm_set1_ps(u - fx), h = _mm_set1_ps(v - fy);
+                    auto g = [&](int k, int j) { return _mm_loadu_ps(&s.d[(size_t)(Y(fy + j) + X(fx + k)) * 4]); };
+                    auto mix = [](__m128 l, __m128 m, __m128 t) { return _mm_add_ps(l, _mm_mul_ps(_mm_sub_ps(m, l), t)); };
+                    return mix(mix(g(0, 0), g(1, 0), p), mix(g(0, 1), g(1, 1), p), h);
+                };
+                const __m128 v = _mm_loadu_ps(&s.d[i * 4]), two = _mm_add_ps(v, v), f = at(c, e), g = at(-c, -e);
+                float bend[4];
+                _mm_storeu_ps(bend, _mm_sub_ps(_mm_add_ps(f, g), two));
+                const float side = std::min(std::max((bend[0] + bend[1] + bend[2]) / 12, -1.0f), 1.0f);  // of the edge
+                const __m128 rise = _mm_andnot_ps(_mm_set1_ps(-0.0f), _mm_sub_ps(f, g));
+                const __m128 along = _mm_sub_ps(_mm_add_ps(at(-e, c), at(e, -c)), two);
+                _mm_storeu_ps(&next.d[i * 4], _mm_sub_ps(_mm_add_ps(v, _mm_mul_ps(along, _mm_set1_ps(r * 0.3f))), _mm_mul_ps(rise, _mm_set1_ps(r * side * 0.075f))));
+            }
+            const std::vector<float> back = Place(next, 1 / sx, 1 / sy, x0 / sx - cell * kN, 0, kN, kN);
+            for (int i = 0; i < kN * kN * 3; ++i) off[i] = icon[i] - back[i / 3 * 4 + i % 3] / std::max(back[i / 3 * 4 + 3], 0.01f);
+            for (int i : busy) {
+                float o[4] = {};
+                Between<3>(off, U(i % w), V(i / w), o);
+                const __m128 v = _mm_add_ps(_mm_loadu_ps(&next.d[i * 4]), _mm_mul_ps(_mm_loadu_ps(o), _mm_set1_ps(0.5f)));
+                _mm_storeu_ps(&s.d[i * 4], _mm_max_ps(_mm_loadu_ps(&lo[i * 4]), _mm_min_ps(_mm_loadu_ps(&hi[i * 4]), v)));
+                s.d[i * 4 + 3] = 1;
+            }
+        }
+        for (int i = 0; i < n; ++i) {
+            const int x = i % w + x0, y = i / w;
+            float k;
+            Between<1>(oneWay, U(i % w), V(y), &k);
+            uint8_t* const o = &px[((size_t)y * W + x) * 4];
+            for (int e = 0; e < 3; ++e) o[bgr ? 2 - e : e] = (uint8_t)(std::min(std::max(soft[i * 4 + e] + (s.d[i * 4 + e] - soft[i * 4 + e]) * k, 0.0f), 255.0f) + 0.5f);
+            o[3] = src[(std::min((int)((y + 0.5f) / sy), kN - 1) * kN * 2 + std::min((int)((x + 0.5f) / sx), kN * 2 - 1)) * 4 + 3];
+        }
+    }
+}
+
 // whether the shrunk picture p shows the icon: the mean difference and the worst 5 x 5 patch are small (a shadow under the
 // object counts little, as the pictures have none); score: the lower, the nearer
 static bool Fits(const Cell& icon, const std::vector<float>& p, float* score) {
@@ -838,6 +948,14 @@ static bool Try(Job& job, F&& f) {
     return r != 0;
 }
 
+// r, the result of Known, Ready or Own; an icon that would stay as it is (2) is sharpened instead
+static int OrSharpen(Job& job, int r) {
+    if (r != 2) return r;
+    Sharpen(job.src.data(), job.bgr, job.sc, job.px);
+    job.note += "; enlarged";
+    return 1;
+}
+
 // an unknown icon that Prepare has come to already: as Known
 static int Ready(Queue& q, Files& files, const uint8_t* src, bool bgr, float sc, std::vector<uint8_t>& px, std::string& note) {
     const uint64_t sig = Signature(src, bgr);
@@ -901,7 +1019,7 @@ static unsigned __stdcall Work(void* n) {
             files.game = job->game;
             if (!Try(*job, [&] {
                     const int r = Known(files, job->src.data(), job->bgr, job->sc, job->px, job->note);
-                    return r ? r : Ready(q, files, job->src.data(), job->bgr, job->sc, job->px, job->note);
+                    return OrSharpen(*job, r ? r : Ready(q, files, job->src.data(), job->bgr, job->sc, job->px, job->note));
                 }))
                 unknown.push_back(job);
         } else if (unknown.empty()) {
@@ -914,7 +1032,7 @@ static unsigned __stdcall Work(void* n) {
             size_t left = 0;
             for (auto& j : unknown) {
                 q.own.game = j->game;
-                if (!Try(*j, [&] { return Own(q.own, j->src.data(), j->bgr, j->sc, j->px, j->note, j->next); })) unknown[left++] = j;
+                if (!Try(*j, [&] { return OrSharpen(*j, Own(q.own, j->src.data(), j->bgr, j->sc, j->px, j->note, j->next)); })) unknown[left++] = j;
             }
             unknown.resize(left);
             try {

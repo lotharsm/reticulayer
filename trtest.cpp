@@ -7,7 +7,7 @@
 //        redrawn at 3x and 2.8125x, changed ones are refused; picture.bin, .bin2, .bin3 and .bin4 get one each for
 //        ovtest (width, height, texels, texels at 3x)
 //        trtest <UIGraphics.far> catalog <picture.bin> [png folder]: every icon of caticons.h is found in the game's files
-//        and drawn at 3x, a changed one is refused, and the icons in the Downloads folder are tried the usual way
+//        and drawn at 3x, a changed one is refused, one without a larger picture is enlarged, and the icons in the Downloads folder are tried the usual way
 #include "catalog.h"
 #pragma comment(lib, "gdiplus.lib")
 
@@ -342,7 +342,8 @@ static bool CatalogCheck(const std::wstring& farPath, const wchar_t* bin, const 
     unknown->game = known->game = files.game, unknown->sc = known->sc = 3, known->src = up, unknown->src = changed;
     ct::Post(unknown), ct::Post(known);
     for (int i = 0; i < 6000 && (!unknown->state || !known->state); ++i) Sleep(10);
-    bool thread = known->state == 1 && known->px == px && unknown->state == 2;
+    ct::Sharpen(changed.data(), true, 3, other);  // (in no file: enlarged)
+    bool thread = known->state == 1 && known->px == px && unknown->state == 1 && unknown->px == other;
     // a page of them at once
     std::vector<std::shared_ptr<ct::Job>> page;
     for (size_t i = 0; i < 20; ++i) {
@@ -413,10 +414,44 @@ static bool CatalogCheck(const std::wstring& farPath, const wchar_t* bin, const 
     for (auto& j : page)
         for (int i = 0; i < 6000 && !j->state; ++i) Sleep(1);
     const ULONGLONG t2 = GetTickCount64();
-    for (auto& j : page) ready = ready && DrawIcon(files, j->src.data(), true, 3, px, note) == (j->state == 1) && (j->state != 1 || px == j->px);
+    for (auto& j : page) {
+        if (!DrawIcon(files, j->src.data(), true, 3, px, note)) ct::Sharpen(j->src.data(), true, 3, px);
+        ready = ready && j->state == 1 && px == j->px;
+    }
     printf("catalog: %d icons prepared, %d of them at once in %llu ms -> %s\n", (int)q.ready.size(), (int)page.size(),
            (unsigned long long)(t2 - t1), ready ? "ok" : "FAIL");
-    return every && usual && ready;
+    // no larger picture (the red pet bowl): enlarged, at whole and fractional scales, either colour first; shrunk again it
+    // is the icon, and no colour is outside those of the texels around
+    bool sharp = ct::Files::Upload(files.Get(L"ExpansionPack5\\ExpansionPack5.far|PetFoodBowl.iff").bmp.at(2000), up) &&
+                  !DrawIcon(files, up.data(), true, 3, px, note);
+    other = up;
+    for (size_t i = 0; i < other.size(); i += 4) std::swap(other[i], other[i + 2]);
+    double worst = 0;
+    for (float sc : {1.5f, 2.8125f, 3.0f, 4.0f}) {
+        const int W = (int)tr::Scaled(74, sc), H = (int)tr::Scaled(37, sc);
+        ct::Sharpen(up.data(), true, sc, px), ct::Sharpen(other.data(), false, sc, changed);
+        sharp = sharp && px.size() == (size_t)W * H * 4 && changed.size() == px.size();
+        ct::Image s;
+        s.w = W, s.h = H, s.d.assign(px.begin(), px.end());
+        const std::vector<float> back = ct::Place(s, 74.0f / W, 37.0f / H, 0, 0, 74, 37);
+        double off = 0;
+        for (size_t i = 0; i < up.size(); ++i) off += fabs(back[i] - up[i]) / up.size();
+        worst = std::max(worst, off);
+        for (int i = 0; sharp && i < W * H * 4; ++i) {
+            const int x = i / 4 % W, y = i / 4 / W, cell = x + 0.5f >= W / 2.0f;
+            const float u = (x + 0.5f) * 74 / W - 0.5f, v = (y + 0.5f) * 37 / H - 0.5f;
+            int lo = 255, hi = 0;
+            for (int k = 0; k < 4; ++k) {
+                const int tx = std::min(std::max((int)floorf(u) + (k & 1), cell * 37), cell * 37 + 36);
+                const int ty = std::min(std::max((int)floorf(v) + (k >> 1), 0), 36), c = up[(ty * 74 + tx) * 4 + i % 4];
+                lo = std::min(lo, c), hi = std::max(hi, c);
+            }
+            sharp = px[i] >= lo && px[i] <= hi && abs(px[i] - changed[i % 4 == 3 ? i : i / 4 * 4 + 2 - i % 4]) <= 1;
+        }
+    }
+    sharp = sharp && worst < 1.5;
+    printf("catalog: without a larger picture: enlarged, %.2f of 255 from the icon at 1x -> %s\n", worst, sharp ? "ok" : "FAIL");
+    return every && usual && ready && sharp;
 }
 
 int wmain(int argc, wchar_t** argv) {
