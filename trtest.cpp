@@ -348,9 +348,9 @@ static bool CatalogCheck(const std::wstring& farPath, const wchar_t* bin, const 
         if (strcmp(k.how, "d4")) continue;
         const std::string name = ct::FileOf(k);
         const ct::File& f = files.Get(std::wstring(name.begin(), name.end()));
-        ct::Image s;
+        ct::How how;
         ct::Spot at;
-        beds += ct::Files::Upload(f.bmp.at(k.id), up) && ct::Usual(f, k.id, up.data(), true, s, at) &&
+        beds += ct::Files::Upload(f.bmp.at(k.id), up) && ct::Usual(f, k.id, up.data(), true, how, at) &&
                 fabsf(at.z - k.z) < 0.01f && fabsf(at.x - k.x) < 1 && fabsf(at.y - k.y) < 1;
     }
     printf("catalog: %d icons seen from direction 4 found the usual way -> %s\n", beds, beds >= 12 ? "ok" : "FAIL");
@@ -366,17 +366,38 @@ static bool CatalogCheck(const std::wstring& farPath, const wchar_t* bin, const 
     const ULONGLONG t0 = GetTickCount64();
     int fit[2] = {}, all[2] = {};
     for (auto& k : files.own) {
-        const ct::File& f = files.Get(k.file);
-        ct::Image s;
-        ct::Spot at;
         const bool seasons = !k.file.compare(0, 15, L"ExpansionPack8\\");
         ++all[seasons];
-        fit[seasons] += ct::Files::Upload(f.bmp.at(k.id), up) && ct::Usual(f, k.id, up.data(), true, s, at);
+        files.Fit(k);
+        fit[seasons] += k.fits == 1;
     }
     const bool usual = (all[0] < 60 || fit[0] >= 45) && fit[1] >= all[1] * 3 / 4;  // (fewer than 60: some were removed)
     printf("catalog: %d of the %d icons in Downloads and %d of the %d of Seasons fit the usual way, %llu ms -> %s\n", fit[0],
            all[0], fit[1], all[1], (unsigned long long)(GetTickCount64() - t0), usual ? "ok" : "FAIL");
-    return every && usual;
+    // the same prepared by the threads: every result equal, and a page of those icons drawn as one by one
+    ct::Prepare(files.game);
+    ct::Queue& q = ct::TheQueue();
+    for (int i = 0; i < 6000 && q.ahead; ++i) Sleep(10);
+    bool ready = !q.ahead && q.ready.size() == files.own.size();
+    page.clear();
+    for (size_t i = 0; ready && i < q.ready.size(); ++i) {
+        const ct::Files::Found &a = q.ready[i], &b = files.own[i];
+        ready = a.file == b.file && a.id == b.id && a.fits == b.fits && a.how.dir == b.how.dir && a.how.state == b.how.state &&
+                !memcmp(&a.at, &b.at, sizeof a.at);
+        if (i % 7 || page.size() == 20) continue;
+        page.push_back(std::make_shared<ct::Job>());
+        page.back()->game = files.game, page.back()->sc = 3;
+        ready = ready && ct::Files::Upload(files.Get(b.file).bmp.at(b.id), page.back()->src);
+    }
+    const ULONGLONG t1 = GetTickCount64();
+    for (auto& j : page) ct::Post(j);
+    for (auto& j : page)
+        for (int i = 0; i < 6000 && !j->state; ++i) Sleep(1);
+    const ULONGLONG t2 = GetTickCount64();
+    for (auto& j : page) ready = ready && DrawIcon(files, j->src.data(), true, 3, px, note) == (j->state == 1) && (j->state != 1 || px == j->px);
+    printf("catalog: %d icons prepared, %d of them at once in %llu ms -> %s\n", (int)q.ready.size(), (int)page.size(),
+           (unsigned long long)(t2 - t1), ready ? "ok" : "FAIL");
+    return every && usual && ready;
 }
 
 int wmain(int argc, wchar_t** argv) {

@@ -389,7 +389,7 @@ less: to 111 pixels at 3x. Nothing is invented and no picture is shipped. The co
 
 Icons of downloaded objects and of the mod The Sims: Seasons are not in the list. For an unknown 74x37 image the layer
 reads the `.iff` and `.far` files under `GameData\UserObjects`, `Downloads` and every `ExpansionPack<n>` folder with n
-of 8 (Seasons) or more, so also those of packs yet to come, once per session and looks for the icon there. It then tries
+of 8 (Seasons) or more, so also those of packs yet to come, once per session and looks for the icon there. It tries
 the usual way (direction 16, else 4, as for beds; the whole object, centred, each state, shifts of up to one texel) and
 uses the result only if it matches the icon: a mean difference below 12 of 255 and no 5x5 patch off by 30 or more. Tried
 on the 122 icons that the game's own `Downloads` folder has, 67 pass; the others would keep the filter. Of the 231 icons
@@ -397,12 +397,14 @@ of Seasons, 200 pass. Of the others, 20 belong to things that no catalog sells, 
 larger than the icon, and one (a wicker basket) differs too much. Seasons' badges on the icons are separate pictures
 drawn over them, so they do not get in the way.
 
-All of this runs on up to four threads of its own, below normal priority, which exist only while there is work: about
-5 ms per icon at 3x, about 35 ms for a page of 20. Until an icon is ready, the filter draws it. Those files are read
-one at a time by one of the threads while no other icon waits, and trying the usual way takes about 25 ms per icon. A
-drawing is kept by the icon's content and scale, so opening a catalog again, or a new image of the same icon, does not
-draw it again; above 32 MB (about 340 icons at 3x) those not shown for longest are dropped. An icon that cannot be
-drawn is tried once.
+All of this runs on up to four threads of its own, below normal priority, which exist only while there is work: about 5
+ms per icon at 3x, about 35 ms for a page of 20. Until an icon is ready, the filter draws it. Those files are read one
+at a time by one of the threads while no other icon waits, and trying the usual way takes about 25 ms per icon.
+`ct::Prepare` starts both when the game uploads the first picture of its interface, long before a catalog opens (about 9
+s in the background with Seasons), and keeps only how each icon is drawn, not the drawing (100 KB at 3x). So a page of
+20 of those icons takes about as long as one of the listed icons, instead of 0.3 to 0.7 s. A drawing is kept by the
+icon's content and scale, so opening a catalog again, or a new image of the same icon, does not draw it again; above 32
+MB (about 340 icons at 3x) those not shown for longest are dropped. An icon that cannot be drawn is tried once.
 
 Not in the list: 42 Buy icons (most belong to small objects whose pictures are no larger than the icon), three
 wallpapers without a matching picture, and what no catalog sells (gifts, awards, souvenirs, magic charms). The icons of
@@ -859,11 +861,11 @@ game's `UIGraphics\UIGraphics.far` one folder up and is skipped without it. The 
 which finds and redraws every picture of `uipictures.txt` and hands four (one of them a speech bubble, one redrawn only
 in parts) to `ovtest` to draw through the layer; it also needs `GameData\Sprites.iff` and the four object archives.
 `trtest.exe catalog` draws every icon of `caticons.h` from the game's files, compares it with the icon, and hands one to
-`ovtest`. `ratest.exe` runs the proxy's `fast_sprites` check against a stand-in for the game's conversion, the code
-search on made-up code, `res_1080_15x` on a made-up mode list, and `native_res`: its names for a few screen sizes, and
-both its steps on `ratest.exe` itself (with a small stand-in for the game's fallback function). It also loads every
-cursor file of the game through the hook, compares each drawing with its file, and runs `smooth_sims` on a made-up
-animator. The run ends with `ALL TESTS PASSED`.
+`ovtest`; it also checks that icons prepared ahead come out the same. `ratest.exe` runs the proxy's `fast_sprites` check
+against a stand-in for the game's conversion, the code search on made-up code, `res_1080_15x` on a made-up mode list,
+and `native_res`: its names for a few screen sizes, and both its steps on `ratest.exe` itself (with a small stand-in for
+the game's fallback function). It also loads every cursor file of the game through the hook, compares each drawing with
+its file, and runs `smooth_sims` on a made-up animator. The run ends with `ALL TESTS PASSED`.
 
 The harness is set apart by environment variables: `RETICULAYER_FORCE=1` activates the layer outside `Sims.exe` and
 makes it read `[test]`; with `RETICULAYER_GAME_INI=1` it reads `[filter]` as the game does. The test copy loads through

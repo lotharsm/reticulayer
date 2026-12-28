@@ -548,15 +548,15 @@ static bool Fits(const Cell& icon, const std::vector<float>& p, float* score) {
 }
 
 // The game makers' usual way, for objects not in caticons.h: direction 16, else 4 (beds), all of it, shrunk until its
-// larger side is 37 texels, in the middle; each state until one fits the icon. False = none does, or the object is
-// hardly larger than that.
-static bool Usual(const File& f, int id, const uint8_t* src, bool bgr, Image& s, Spot& at) {
+// larger side is 37 texels, in the middle; each state until one fits the icon (how, at). False = none does, or the
+// object is hardly larger than that.
+static bool Usual(const File& f, int id, const uint8_t* src, bool bgr, How& how, Spot& at) {
+    Image s;
     const Cell icon = ReadCell(src, bgr, 0);
     int states = 1;
     for (auto& q : f.obj) states = std::max(states, q.states);
     states = std::min(states, 40);
     for (int n = 0; n < states * 2; ++n) {
-        How how;
         how.dir = n < states ? 16 : 4, how.state[0] = n % states;
         if (!Compose(f, id, how, s)) continue;
         int x0 = s.w, y0 = s.h, x1 = 0, y1 = 0;
@@ -606,7 +606,14 @@ struct Files {
     std::map<std::wstring, std::map<std::string, tr::FarEntry>> archives;
     std::wstring last;
     File file;
-    struct Found { std::wstring file; int id; uint64_t sig; };
+    struct Found {
+        std::wstring file;
+        int id;
+        uint64_t sig;
+        int fits = 0;  // how it is drawn: 0 not tried yet, 1 found (how, at), 2 its pictures do not fit
+        How how;
+        Spot at{};
+    };
     std::vector<Found> own;
     bool listed = false;
     std::vector<std::wstring> todo;  // files there not read yet
@@ -695,6 +702,12 @@ struct Files {
         } while (FindNextFileW(h, &fd));
         FindClose(h);
     }
+    // all files that caticons.h does not know, into todo
+    void ListAll() {
+        listed = true;
+        ListPacks();
+        for (auto dir : {L"Downloads\\", L"GameData\\UserObjects\\"}) List(dir);
+    }
     // the files under a folder, into todo
     void List(const std::wstring& dir) {
         WIN32_FIND_DATAW fd;
@@ -727,6 +740,15 @@ struct Files {
             if (!memcmp(type, "BMP_", 4) && Upload(bmp, up)) own.push_back(Found{path, id, Signature(up.data(), true)});
         });
     }
+    // how that icon is drawn, if not tried yet
+    void Fit(Found& k) {
+        if (k.fits) return;
+        k.fits = 2;
+        const File& f = Get(k.file);
+        auto it = f.bmp.find(k.id);
+        std::vector<uint8_t> up;
+        if (it != f.bmp.end() && Upload(it->second, up) && Usual(f, k.id, up.data(), true, k.how, k.at)) k.fits = 1;
+    }
 };
 
 // The icon src (74x37 texels, 4 bytes each; bgr: blue first) at scale sc into px, in the same format, if caticons.h lists
@@ -747,25 +769,26 @@ static int Known(Files& files, const uint8_t* src, bool bgr, float sc, std::vect
     return 0;
 }
 
-// The same for the icons of downloaded objects and of later packs, in the files read so far, from the one with number
-// next on; 0 = in none of them, and there are more to read (ReadNext, the last folder first).
-static int Own(Files& files, const uint8_t* src, bool bgr, float sc, std::vector<uint8_t>& px, std::string& note, size_t& next) {
-    if (!files.listed) {
-        files.listed = true;
-        files.ListPacks();
-        for (auto dir : {L"Downloads\\", L"GameData\\UserObjects\\"}) files.List(dir);
-    }
-    const uint64_t sig = Signature(src, bgr);
+// the same for an icon of a downloaded object or a later pack, after Fit: 1 or 2
+static int Paint(Files& files, const Files::Found& k, const uint8_t* src, bool bgr, float sc, std::vector<uint8_t>& px, std::string& note) {
+    note.clear();
+    for (wchar_t c : k.file) note += c < 128 ? (char)c : '?';
+    note += " " + std::to_string(k.id);
     Image s;
+    if (k.fits != 1 || !Compose(files.Get(k.file), k.id, k.how, s)) return note += ": its pictures do not fit the icon", 2;
+    return Mix(src, bgr, sc, std::move(s), k.at, false, px), 1;
+}
+
+// The same for those icons in the files read so far, from the one with number next on; 0 = in none of them, and there are
+// more to read (ReadNext, the last folder first).
+static int Own(Files& files, const uint8_t* src, bool bgr, float sc, std::vector<uint8_t>& px, std::string& note, size_t& next) {
+    if (!files.listed) files.ListAll();
+    const uint64_t sig = Signature(src, bgr);
     for (; next < files.own.size(); ++next) {
-        const Files::Found k = files.own[next];
+        Files::Found& k = files.own[next];
         if (!Near(k.sig, sig) || !files.Is(k.file, k.id, src, bgr)) continue;
-        Spot at;
-        note.clear();
-        for (wchar_t c : k.file) note += c < 128 ? (char)c : '?';
-        note += " " + std::to_string(k.id);
-        if (!Usual(files.Get(k.file), k.id, src, bgr, s, at)) return note += ": its pictures do not fit the icon", 2;
-        return Mix(src, bgr, sc, std::move(s), at, false, px), 1;
+        files.Fit(k);
+        return Paint(files, k, src, bgr, sc, px, note);
     }
     note = "not in the list, nor an icon of a downloaded object or a later pack";
     return files.todo.empty() ? 2 : 0;
@@ -790,6 +813,8 @@ struct Queue {
     std::vector<std::shared_ptr<Job>> unknown;  // not in the list: until their file has been read
     bool busy[kThreads] = {};                   // threads running
     bool reading = false;                       // one of them has own
+    bool ahead = false;                         // Prepare: some of own is not in ready yet
+    std::vector<Files::Found> ready;            // the icons of own after Fit, for all threads
     Files files[kThreads], own;                 // each thread's; for the unknown icons
 };
 static Queue& TheQueue() {
@@ -811,18 +836,55 @@ static bool Try(Job& job, F&& f) {
     return r != 0;
 }
 
-// thread n: the jobs; without any, one of the threads looks for the unknown icons, a file at a time
+// an unknown icon that Prepare has come to already: as Known
+static int Ready(Queue& q, Files& files, const uint8_t* src, bool bgr, float sc, std::vector<uint8_t>& px, std::string& note) {
+    const uint64_t sig = Signature(src, bgr);
+    std::vector<Files::Found> alike;
+    AcquireSRWLockShared(&q.lock);
+    try {
+        for (auto& k : q.ready)
+            if (Near(k.sig, sig)) alike.push_back(k);
+    } catch (const std::exception&) {  // out of memory: without these
+    }
+    ReleaseSRWLockShared(&q.lock);
+    for (auto& k : alike)
+        if (files.Is(k.file, k.id, src, bgr)) return Paint(files, k, src, bgr, sc, px, note);
+    return 0;
+}
+
+// Prepare's next step, by the thread that has own: the folders, a file or an icon; false = that was all
+static bool Ahead(Queue& q) {
+    Files& own = q.own;
+    if (!own.listed) return own.ListAll(), true;
+    if (!own.todo.empty()) return own.ReadNext(), true;
+    const size_t n = q.ready.size();  // (only this thread changes it)
+    if (n == own.own.size()) return false;
+    own.Fit(own.own[n]);
+    Files::Found k = own.own[n];
+    AcquireSRWLockExclusive(&q.lock);
+    try {
+        q.ready.push_back(std::move(k));
+    } catch (const std::exception&) {  // out of memory: no more of them
+        own.own.resize(n);
+    }
+    ReleaseSRWLockExclusive(&q.lock);
+    return true;
+}
+
+// thread n: the jobs; without any, one of the threads looks for the unknown icons, a file at a time, or goes on with
+// Prepare
 static unsigned __stdcall Work(void* n) {
     Queue& q = TheQueue();
     const int me = (int)(INT_PTR)n;
     for (;;) {
         std::shared_ptr<Job> job;
         std::vector<std::shared_ptr<Job>> unknown;
+        bool more = true;
         AcquireSRWLockExclusive(&q.lock);
         if (!q.jobs.empty()) {
             job = std::move(q.jobs.front());
             q.jobs.pop_front();
-        } else if (!q.reading && !q.unknown.empty()) {
+        } else if (!q.reading && (!q.unknown.empty() || q.ahead)) {
             q.reading = true;
             unknown.swap(q.unknown);
         } else
@@ -833,7 +895,17 @@ static unsigned __stdcall Work(void* n) {
         if (job) {
             Files& files = q.files[me];
             files.game = job->game;
-            if (!Try(*job, [&] { return Known(files, job->src.data(), job->bgr, job->sc, job->px, job->note); })) unknown.push_back(job);
+            if (!Try(*job, [&] {
+                    const int r = Known(files, job->src.data(), job->bgr, job->sc, job->px, job->note);
+                    return r ? r : Ready(q, files, job->src.data(), job->bgr, job->sc, job->px, job->note);
+                }))
+                unknown.push_back(job);
+        } else if (unknown.empty()) {
+            try {
+                more = Ahead(q);
+            } catch (const std::exception&) {  // out of memory: the rest when it is asked for
+                more = false;
+            }
         } else {
             size_t left = 0;
             for (auto& j : unknown) {
@@ -849,11 +921,12 @@ static unsigned __stdcall Work(void* n) {
         AcquireSRWLockExclusive(&q.lock);
         q.unknown.insert(q.unknown.end(), unknown.begin(), unknown.end());
         if (!job) q.reading = false;
+        if (!more) q.ahead = false;
         ReleaseSRWLockExclusive(&q.lock);
     }
 }
 
-// hands a job to the worker threads, which run only while there are any
+// hands a job to the worker threads, which run only while there are any; none: Prepare's work
 static void Post(const std::shared_ptr<Job>& job) {
     static const int most = [] {  // (one processor is left to the game)
         SYSTEM_INFO si;
@@ -863,7 +936,7 @@ static void Post(const std::shared_ptr<Job>& job) {
     Queue& q = TheQueue();
     int me = -1;
     AcquireSRWLockExclusive(&q.lock);
-    q.jobs.push_back(job);
+    if (job) q.jobs.push_back(job);
     for (int i = 0; i < most && me < 0; ++i)
         if (!q.busy[i]) me = i, q.busy[i] = true;
     ReleaseSRWLockExclusive(&q.lock);
@@ -887,6 +960,17 @@ static void Post(const std::shared_ptr<Job>& job) {
     SetThreadPriority(t, THREAD_PRIORITY_BELOW_NORMAL);
     ResumeThread(t);
     CloseHandle(t);
+}
+
+// Finds out how the icons of downloaded objects and later packs are drawn, before a catalog shows them (once, while the
+// game loads): that takes longer than drawing them. The drawings themselves would take 100 KB each at 3x.
+static void Prepare(const std::wstring& game) {
+    Queue& q = TheQueue();
+    AcquireSRWLockExclusive(&q.lock);
+    q.own.game = game;
+    q.ahead = true;
+    ReleaseSRWLockExclusive(&q.lock);
+    Post(nullptr);
 }
 
 }  // namespace ct

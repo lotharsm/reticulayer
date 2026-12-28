@@ -351,6 +351,7 @@ static void MakeTwin(DeviceData* dd, VkCommandBuffer cb, VkBuffer buf, VkImage i
     static bool counted = false;
     if (pic && !counted) {
         counted = true;
+        ct::Prepare(g_dllDir + L"\\");  // (the game loads its interface: long before a catalog opens)
         size_t gone = 0;
         for (auto& o : pr::Originals(farPath)) gone += o.empty();
         if (gone)
