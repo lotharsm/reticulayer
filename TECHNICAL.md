@@ -357,7 +357,13 @@ The game may upload a symbol with its light colours as transparency, so an uploa
 within 12 of 255 per channel. Frames equal to another sprite's need no entry of their own.
 
 Reading the files takes about 0.2 seconds, once, when the first such image is uploaded. Drawing a picture takes up to
-0.4 seconds at 3x (the sheet with the large career symbols; most take under 0.1), once per upload.
+0.4 seconds at 3x (the sheet with the large career symbols; most take under 0.1), once per picture and scale. The game
+loads some 290 of them in one go before the neighborhood appears; drawn there one after the other they took 7 seconds,
+in which the game answered no window message. So the first picture at a scale has all those of the folders `cpanel`,
+`NghUI` and `Shared` (`pr::AtStart`) drawn ahead by the threads of the catalog icons (next section). The game cuts the
+files' colours to 5, 6 and 5 bits; that first picture shows it (`pr::Cut`), and the others are cut alike. Such a drawing
+is used only if the upload has exactly the texels it was made from; otherwise, or if it is not finished yet, the picture
+is drawn at its upload.
 
 Not redrawn: photos and painted scenes (the trolley bus, the limousine, the aquarium, the faces, the map and others; the
 catalog's objects have a way of their own, next section), the frames of message boxes (soft already), `UniversalBack`

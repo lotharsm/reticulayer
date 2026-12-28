@@ -167,6 +167,41 @@ static bool IconReady(AtlasSrc& as, uint32_t q) {
     return false;
 }
 
+// The drawing of picture p at scale q, if a thread has finished it for just these texels (it is moved to px). The first
+// call at a scale asks the threads for all pictures the game loads at every start: drawn here one by one they stop the
+// game for seconds, and Windows then takes its window for hung. One not finished yet is left to the caller. Called
+// under g_st.
+static bool DrawnAhead(const pr::Pic& p, const std::vector<uint8_t>& src, bool bgr, uint32_t q, std::vector<uint8_t>& px) {
+    static std::map<const pr::Pic*, std::shared_ptr<ct::Job>> jobs;  // at the scale last asked for
+    static std::set<uint32_t> asked;
+    if (asked.insert(q).second) {
+        for (auto& j : jobs) j.second->state = 2;
+        jobs.clear();
+        const auto& all = pr::Originals(L"");  // (read before p was found)
+        const uint32_t cut = pr::Cut(all[&p - pr::Pics().data()], src, bgr);
+        if (!cut) asked.erase(q);  // (a sprite: the next picture tells)
+        for (size_t i = 0; cut && i < all.size(); ++i) {
+            const pr::Pic& o = pr::Pics()[i];
+            if (&o == &p || all[i].empty() || !pr::AtStart(o)) continue;
+            auto job = std::make_shared<ct::Job>();
+            job->pic = &o, job->src = pr::Texels(all[i], bgr, cut), job->bgr = bgr, job->sc = QS(q);
+            jobs[&o] = job;
+            ct::Post(job);
+        }
+        if (cut) LogC("UI redraw: %u pictures are drawn ahead at %gx (colours %06X)", (unsigned)jobs.size(), QS(q), cut);
+    }
+    const auto it = jobs.find(&p);
+    if (it == jobs.end()) return false;
+    const std::shared_ptr<ct::Job> job = it->second;
+    if (job->sc != QS(q)) return false;
+    jobs.erase(it);
+    const bool fits = job->bgr == bgr && job->src == src, ok = fits && job->state.load(std::memory_order_acquire) == 1;
+    if (!fits) Log("UI redraw: %s: the upload is not quite the file: drawn again", p.name);
+    if (ok) px = std::move(job->px);
+    else job->state = 2;
+    return ok;
+}
+
 // Called under g_st.
 static void BuildTwin(DeviceData* dd, VkCommandBuffer cb, uint64_t img, uint32_t q, bool withImage = false) {
     auto ait = g_atlasSrc.find(img);
@@ -186,14 +221,16 @@ static void BuildTwin(DeviceData* dd, VkCommandBuffer cb, uint64_t img, uint32_t
         static std::map<std::pair<const pr::Pic*, uint32_t>, std::vector<uint8_t>> drawn;
         std::vector<uint8_t>& d = drawn[{as.pic, q}];
         const ULONGLONG t0 = GetTickCount64();
-        if (d.empty() && !pr::Draw(*as.pic, as.px.data(), as.fmt == VK_FORMAT_B8G8R8A8_UNORM || as.fmt == VK_FORMAT_B8G8R8A8_SRGB, QS(q), d, nullptr)) {
+        const bool bgr = as.fmt == VK_FORMAT_B8G8R8A8_UNORM || as.fmt == VK_FORMAT_B8G8R8A8_SRGB;
+        const bool ahead = d.empty() && DrawnAhead(*as.pic, as.px, bgr, q, d);
+        if (d.empty() && !pr::Draw(*as.pic, as.px.data(), bgr, QS(q), d, nullptr)) {
             as.pic = nullptr, as.failed = true;
             Log("WARNING UI redraw: shapes not readable");
             return;
         }
         px = d;
         px.resize((size_t)W * H * 4);  // (a bubble may be less high than its image)
-        note = std::string("picture ") + as.pic->name + ", drawn in " + std::to_string(GetTickCount64() - t0) + " ms";
+        note = std::string("picture ") + as.pic->name + (ahead ? ", drawn ahead" : ", drawn in " + std::to_string(GetTickCount64() - t0) + " ms");
     } else if (as.icon) {
         const auto d = g_icons.find({as.hash, q});
         if (d == g_icons.end() || d->second.job->state != 1) return (void)as.tried.erase(q);

@@ -697,6 +697,26 @@ static void Rim(const Pic& p, float sc, const std::vector<float>& rim, std::vect
 
 static const std::vector<std::vector<uint32_t>>& Originals(const std::wstring& farPath);
 
+// c (a picture of Originals) as an upload (bgr: blue first), the colour key as nothing; cut: the bits its colours keep
+static std::vector<uint8_t> Texels(const std::vector<uint32_t>& c, bool bgr, uint32_t cut = 0xffffff) {
+    std::vector<uint8_t> t;
+    t.reserve(c.size() * 4);
+    for (uint32_t v : c)
+        for (int e = 0; e < 4; ++e)
+            t.push_back(v == 0xff00ff ? 0 : e == 3 ? 255 : (uint8_t)((v & cut) >> (bgr || e == 1 ? 8 * e : 16 - 8 * e)));
+    return t;
+}
+
+// which bits an upload has kept of the colours of c: the game cuts them to 5, 6 and 5 bits; 0 = something else
+static uint32_t Cut(const std::vector<uint32_t>& c, const std::vector<uint8_t>& src, bool bgr) {
+    for (uint32_t cut : {0xf8fcf8u, 0xffffffu, 0xf8f8f8u})
+        if (Texels(c, bgr, cut) == src) return cut;
+    return 0;
+}
+
+// whether the game loads p with its interface, at every start
+static bool AtStart(const Pic& p) { return !_strnicmp(p.name, "cpanel\\", 7) || !_strnicmp(p.name, "NghUI\\", 6) || !_strnicmp(p.name, "Shared\\", 7); }
+
 // whether p's drawing (transparent outside its shapes) is laid over the filtered picture
 static bool Over(const Pic& p) { return *p.shapes == '+'; }
 
@@ -711,10 +731,7 @@ static bool Draw(const Pic& p, const uint8_t* src, bool bgr, float sc, std::vect
         if (i == SIZE_MAX || Originals(L"")[i].empty()) return false;
         Parser in{strchr(p.shapes, ' ')};
         const float a = in.Num(), x = in.Num(), y = in.Num();
-        std::vector<uint8_t> t;
-        for (uint32_t c : Originals(L"")[i])
-            for (int e = 0; e < 4; ++e) t.push_back(c == 0xff00ff ? 0 : e == 3 ? 255 : (uint8_t)(c >> (bgr || e == 1 ? 8 * e : 16 - 8 * e)));
-        return Draw(Pics()[i], t.data(), bgr, sc * a, px, err, &p, sc, x / a, y / a);
+        return Draw(Pics()[i], Texels(Originals(L"")[i], bgr).data(), bgr, sc * a, px, err, &p, sc, x / a, y / a);
     }
     const Shapes s = Parse(p.shapes);
     const int cw = p.w / p.nx, ch = p.h / p.ny, np = (int)s.paint.size();

@@ -134,6 +134,7 @@ static bool PictureCheck(const wchar_t* farPath, const wchar_t* bin, const wchar
     const auto& all = pr::Originals(farPath);
     printf("pictures: read in %llu ms\n", (unsigned long long)(GetTickCount64() - start));
     bool every = !all.empty();
+    std::vector<std::pair<const pr::Pic*, std::vector<uint8_t>>> starts;  // the pictures of the game's start, drawn
     if (!every) printf("pictures: no shapes in this program -> FAIL\n");
     const auto res = tr::Resource(L"UI_PICTURES");  // cut short anywhere: refused, not half read
     for (DWORD n = 0; n < res.second; n += 1 + res.second / 50)
@@ -149,9 +150,7 @@ static bool PictureCheck(const wchar_t* farPath, const wchar_t* bin, const wchar
             continue;
         }
         // as the game uploads it: blue first, the colour key as nothing
-        std::vector<uint8_t> up, px, frac;
-        for (uint32_t c : all[i])
-            for (int e = 0; e < 4; ++e) up.push_back(c == 0xff00ff ? 0 : e == 3 ? 255 : (uint8_t)(c >> (8 * e)));
+        std::vector<uint8_t> up = pr::Texels(all[i], true), px, frac;
         std::string note;
         const pr::Pic* const hit = pr::Find(farPath, up.data(), p.w, p.h, true, note);
         bool ok = hit && !strcmp(hit->shapes, p.shapes) &&  // (two pictures of bars are nearly alike: one drawing)
@@ -163,8 +162,11 @@ static bool PictureCheck(const wchar_t* farPath, const wchar_t* bin, const wchar
         for (size_t t = 0; t < five.size(); ++t)
             if (t % 4 != 3) five[t] &= 0xf8;
         ok = ok && pr::Find(farPath, five.data(), p.w, p.h, true, note) == &p;
+        // as the game cuts them: found, unless hardly a colour is cut; some other image: not
+        ok = ok && pr::Cut(all[i], pr::Texels(all[i], false, 0xf8fcf8), false) == 0xf8fcf8 && pr::Texels(all[i], true, pr::Cut(all[i], up, true)) == up &&
+             pr::Texels(all[i], true, pr::Cut(all[i], five, true)) == five;
         other[other.size() / 2] ^= 0x40;
-        ok = ok && !pr::Find(farPath, other.data(), p.w, p.h, true, note) && !note.empty();
+        ok = ok && !pr::Find(farPath, other.data(), p.w, p.h, true, note) && !note.empty() && !pr::Cut(all[i], other, true);
         int id = 0, size = 0;
         std::vector<uint8_t> square = up;  // a sprite in a square image, the rows below it empty: still it; not empty: not it
         if (pr::IsSprite(p, id, size)) {
@@ -191,6 +193,7 @@ static bool PictureCheck(const wchar_t* farPath, const wchar_t* bin, const wchar
         const ULONGLONG t0 = GetTickCount64();
         ok = ok && pr::Draw(p, up.data(), true, 3, px, &err) && px.size() == (size_t)p.w * p.h * 36 && err < limit;
         const ULONGLONG ms = GetTickCount64() - t0;
+        if (ok && pr::AtStart(p)) starts.push_back({&p, px});
         if (ok && *p.shapes == '@') {  // drawn as another picture, smaller: the difference from its own file, both on white
             double off = 0;
             for (int i = 0; i < p.w * p.h * 3; ++i) {
@@ -246,7 +249,23 @@ static bool PictureCheck(const wchar_t* farPath, const wchar_t* bin, const wchar
             fclose(f);
         }
     }
-    return every;
+    // those on the threads: the same; one called off is left alone
+    std::vector<std::shared_ptr<ct::Job>> jobs;
+    const ULONGLONG t1 = GetTickCount64();
+    for (auto& s : starts) {
+        jobs.push_back(std::make_shared<ct::Job>());
+        ct::Job& j = *jobs.back();
+        j.pic = s.first, j.src = pr::Texels(all[s.first - pr::Pics().data()], true), j.sc = 3;
+        if (jobs.size() == 1) j.state = 2;
+        ct::Post(jobs.back());
+    }
+    bool same = starts.size() > 300;
+    for (size_t i = 0; i < jobs.size(); ++i) {
+        for (int k = 0; k < 60000 && !jobs[i]->state; ++k) Sleep(1);
+        same = same && (i ? jobs[i]->state == 1 && jobs[i]->px == starts[i].second : jobs[i]->px.empty());
+    }
+    printf("pictures: %d of the game's start on the threads in %llu ms -> %s\n", (int)jobs.size(), (unsigned long long)(GetTickCount64() - t1), same ? "ok" : "FAIL");
+    return every && same;
 }
 
 // as the threads do it, one after the other

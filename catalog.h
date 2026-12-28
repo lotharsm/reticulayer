@@ -794,8 +794,10 @@ static int Own(Files& files, const uint8_t* src, bool bgr, float sc, std::vector
     return files.todo.empty() ? 2 : 0;
 }
 
-// an icon to draw; state: 0 waiting, 1 drawn, 2 stays as it is (from then on the job is the asker's again)
+// an icon to draw, or pic (from its texels src); state: 0 waiting, 1 drawn, 2 stays as it is (from then on the job is the
+// asker's again; the asker sets it to call a pic off)
 struct Job {
+    const pr::Pic* pic = nullptr;
     std::wstring game;
     std::vector<uint8_t> src, px;
     bool bgr = true;
@@ -892,7 +894,9 @@ static unsigned __stdcall Work(void* n) {
         const bool end = !q.busy[me];
         ReleaseSRWLockExclusive(&q.lock);
         if (end) return 0;
-        if (job) {
+        if (job && job->pic) {
+            if (!job->state) Try(*job, [&] { return pr::Draw(*job->pic, job->src.data(), job->bgr, job->sc, job->px, nullptr) ? 1 : 2; });
+        } else if (job) {
             Files& files = q.files[me];
             files.game = job->game;
             if (!Try(*job, [&] {
